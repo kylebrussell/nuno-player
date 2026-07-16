@@ -111,8 +111,11 @@ typedef struct {
     NunoColor hubColor;
     NunoColor labelColor;
     /* For WHEEL_TOUCH_BUTTONS: vertical center of the separate button row,
-     * above the wheel. Ignored for other wheel types. */
+     * above the wheel, and the row's half-width. The four round pads are
+     * spaced evenly across [centerX - halfSpan, centerX + halfSpan].
+     * Ignored for other wheel types. */
     int       buttonRowY;
+    int       buttonRowHalfSpan;
 } WheelLayout;
 
 /* ------------------------------------------------------------------ */

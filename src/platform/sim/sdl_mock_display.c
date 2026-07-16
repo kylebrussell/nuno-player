@@ -324,6 +324,74 @@ static void crDrawChassisTextEmboss(CRCanvas *cv, const char *text,
     }
 }
 
+/* --- Transport icon glyphs (variable width, 7 rows) ----------------- */
+
+/*
+ * The real wheels label the transport controls with SYMBOLS — double
+ * triangles for prev/next and a play triangle + pause bars — with only MENU
+ * spelled out. Those don't fit a 5x7 letter cell, so icons get their own
+ * wider patterns, drawn by the same supersampled emboss path as text.
+ */
+typedef struct { const char *rows[7]; } IconPattern;
+
+static const IconPattern kIconPrev = { {
+    "   X    X",
+    "  XX   XX",
+    " XXX  XXX",
+    "XXXX XXXX",
+    " XXX  XXX",
+    "  XX   XX",
+    "   X    X",
+} };
+
+static const IconPattern kIconNext = { {
+    "X    X   ",
+    "XX   XX  ",
+    "XXX  XXX ",
+    "XXXX XXXX",
+    "XXX  XXX ",
+    "XX   XX  ",
+    "X    X   ",
+} };
+
+static const IconPattern kIconPlayPause = { {
+    "X     X X",
+    "XX    X X",
+    "XXX   X X",
+    "XXXX  X X",
+    "XXX   X X",
+    "XX    X X",
+    "X     X X",
+} };
+
+static int iconWidth(const IconPattern *ic) {
+    return (int)strlen(ic->rows[0]);
+}
+
+static void crDrawIcon(CRCanvas *cv, const IconPattern *ic,
+                       int originX, int originY, int scale,
+                       CRColor c, float alpha) {
+    int cols = iconWidth(ic);
+    for (int row = 0; row < 7; ++row) {
+        for (int col = 0; col < cols; ++col) {
+            if (ic->rows[row][col] == ' ') continue;
+            for (int sy = 0; sy < scale; ++sy) {
+                for (int sx = 0; sx < scale; ++sx) {
+                    cr_blend(cv, originX + col * scale + sx,
+                                 originY + row * scale + sy, c, alpha);
+                }
+            }
+        }
+    }
+}
+
+static void crDrawIconEmboss(CRCanvas *cv, const IconPattern *ic,
+                             int x, int y, int scale,
+                             CRColor label, CRColor emboss) {
+    crDrawIcon(cv, ic, x + scale, y + scale, scale, emboss, 0.55f);
+    crDrawIcon(cv, ic, x, y, scale, label, 1.0f);
+}
+
 /* ------------------------------------------------------------------ */
 /* Screen drawing primitives (UI core target)                        */
 /* ------------------------------------------------------------------ */
@@ -557,14 +625,16 @@ void Display_RenderBackground(void) {
 
 /* --- Click wheel --------------------------------------------------- */
 
-static const char *kRowLabels[4] = { "<<", "MENU", "PLAY", ">>" };
+/* 3G row, left to right: prev, MENU, play/pause, next. Only MENU is a word
+ * (NULL icon => draw the text); the transport pads carry symbols. */
+static const IconPattern *kRowIcons[4] = { &kIconPrev, NULL, &kIconPlayPause, &kIconNext };
 static const uint8_t kRowButtons[4] = { BUTTON_PREV, BUTTON_MENU, BUTTON_PLAY, BUTTON_NEXT };
 
 static SDL_Rect rowButtonRect(int index) {
     const DeviceProfile *p = Display_GetActiveProfile();
-    int slotW = (p->wheel.outerRadius * 2) / 4;
-    int left = p->wheel.centerX - p->wheel.outerRadius;
-    SDL_Rect r = { left + index * slotW, p->wheel.buttonRowY - 9, slotW, 18 };
+    int slotW = (p->wheel.buttonRowHalfSpan * 2) / 4;
+    int left = p->wheel.centerX - p->wheel.buttonRowHalfSpan;
+    SDL_Rect r = { left + index * slotW, p->wheel.buttonRowY - 14, slotW, 28 };
     return r;
 }
 
@@ -625,34 +695,48 @@ static void buildWheelLayer(uint8_t activeButton) {
         if (activeButton == BUTTON_CENTER) {
             crWheelPressGlow(&cv, w, ss, BUTTON_CENTER);
         }
-        /* Separate button row — the iPod 3G's signature: four touch buttons
-         * with backlit-RED labels under the screen, pressed ones glowing. */
-        CRColor redLabel  = cr_rgb(0.85f, 0.17f, 0.15f);
-        CRColor redShadow = cr_rgb(0.42f, 0.05f, 0.05f);
-        CRColor pill = cr_from_nuno(p->chassis.bodyBottom);
+        /* Separate button row — the iPod 3G's signature: four ROUND touch
+         * pads spread beneath the screen, each bounded by a thin recessed
+         * ring engraved in the acrylic, labels backlit red-orange. A pressed
+         * pad's backlight flares brighter. */
+        CRColor redLabel  = cr_rgb(0.86f, 0.22f, 0.12f);
+        CRColor redShadow = cr_rgb(0.42f, 0.06f, 0.04f);
+        CRColor body = cr_from_nuno(p->chassis.bodyBottom);
+        CRColor ringDark = cr_scale(body, 0.72f);
         for (int i = 0; i < 4; ++i) {
             SDL_Rect r = rowButtonRect(i);
-            int bx = r.x * ss, by = r.y * ss, bw = r.w * ss, bh = r.h * ss;
             bool pressed = (activeButton == kRowButtons[i]);
-            CRRoundRect rr;
-            rr.cx = bx + bw * 0.5f; rr.cy = by + bh * 0.5f;
-            rr.hx = bw * 0.5f - 2 * ss; rr.hy = bh * 0.5f;
-            rr.r = bh * 0.5f;
-            if (pressed) {
-                /* soft red backlight wash behind a pressed button */
-                rr.top = cr_rgb(0.97f, 0.85f, 0.83f);
-                rr.bottom = cr_rgb(0.92f, 0.70f, 0.68f);
+            float bcx = (r.x + r.w * 0.5f) * ss;
+            float bcy = (r.y + r.h * 0.5f) * ss;
+            /* ~9mm pad, but never wider than its slot */
+            int radCanvas = r.w / 2 - 3;
+            if (radCanvas > 18) radCanvas = 18;
+            float rad = (float)radCanvas * ss;
+
+            /* Pad face: flush with the acrylic, just a whisper lighter, or a
+             * warm red wash while pressed. */
+            CRColor face = pressed ? cr_rgb(0.96f, 0.80f, 0.76f)
+                                   : cr_add(body, 0.04f);
+            cr_fill_circle(&cv, bcx, bcy, rad, face);
+            /* Engraved boundary: dark groove + bright lower lip. */
+            cr_stroke_circle(&cv, bcx, bcy, rad, 1.2f * ss, ringDark);
+            CRColor lip = cr_add(body, 0.14f);
+            lip.a = 0.6f;
+            cr_stroke_circle(&cv, bcx, bcy + 1.0f * ss, rad + 1.0f * ss,
+                             1.0f * ss, lip);
+
+            CRColor lc = pressed ? cr_rgb(0.98f, 0.32f, 0.18f) : redLabel;
+            if (kRowIcons[i]) {
+                int tw = iconWidth(kRowIcons[i]) * ss;
+                crDrawIconEmboss(&cv, kRowIcons[i],
+                                 (int)(bcx - tw / 2.0f),
+                                 (int)(bcy - 7 * ss / 2.0f), ss, lc, redShadow);
             } else {
-                rr.top = cr_add(pill, 0.05f);
-                rr.bottom = cr_add(pill, -0.05f);
+                int tw = measureChassisText("MENU") * ss;
+                crDrawChassisTextEmboss(&cv, "MENU",
+                                        (int)(bcx - tw / 2.0f),
+                                        (int)(bcy - 7 * ss / 2.0f), ss, lc, redShadow);
             }
-            rr.shade = NULL; rr.user = NULL;
-            cr_fill_round_rect(&cv, &rr);
-            int tw = measureChassisText(kRowLabels[i]) * ss;
-            CRColor lc = pressed ? cr_rgb(0.74f, 0.10f, 0.09f) : redLabel;
-            crDrawChassisTextEmboss(&cv, kRowLabels[i],
-                                    bx + (bw - tw) / 2,
-                                    by + (bh - 7 * ss) / 2, ss, lc, redShadow);
         }
     } else {
         crWheelPressGlow(&cv, w, ss, activeButton);
@@ -662,18 +746,17 @@ static void buildWheelLayer(uint8_t activeButton) {
         int ls = (w->outerRadius >= 150) ? 2 : 1;
         int gs = ss * ls;                 /* glyph scale in buffer pixels */
         int gh = 7 * gs;                  /* glyph cell height in buffer px */
-        const char *menu = "MENU", *prev = "<<", *next = ">>", *play = "PLAY";
-        crDrawChassisTextEmboss(&cv, menu,
-            w->centerX * ss - measureChassisText(menu) * gs / 2,
+        crDrawChassisTextEmboss(&cv, "MENU",
+            w->centerX * ss - measureChassisText("MENU") * gs / 2,
             (w->centerY - midR) * ss - gh / 2, gs, label, emboss);
-        crDrawChassisTextEmboss(&cv, play,
-            w->centerX * ss - measureChassisText(play) * gs / 2,
+        crDrawIconEmboss(&cv, &kIconPlayPause,
+            w->centerX * ss - iconWidth(&kIconPlayPause) * gs / 2,
             (w->centerY + midR) * ss - gh / 2, gs, label, emboss);
-        crDrawChassisTextEmboss(&cv, prev,
-            (w->centerX - midR) * ss - measureChassisText(prev) * gs / 2,
+        crDrawIconEmboss(&cv, &kIconPrev,
+            (w->centerX - midR) * ss - iconWidth(&kIconPrev) * gs / 2,
             w->centerY * ss - gh / 2, gs, label, emboss);
-        crDrawChassisTextEmboss(&cv, next,
-            (w->centerX + midR) * ss - measureChassisText(next) * gs / 2,
+        crDrawIconEmboss(&cv, &kIconNext,
+            (w->centerX + midR) * ss - iconWidth(&kIconNext) * gs / 2,
             w->centerY * ss - gh / 2, gs, label, emboss);
     }
 }

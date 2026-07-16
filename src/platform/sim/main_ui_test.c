@@ -88,9 +88,9 @@ static uint8_t mapButtonRow(int x, int y) {
         return 0;
     }
     static const uint8_t buttons[4] = { BUTTON_PREV, BUTTON_MENU, BUTTON_PLAY, BUTTON_NEXT };
-    int slotW = (w->outerRadius * 2) / 4;
-    int left = w->centerX - w->outerRadius;
-    if (y < w->buttonRowY - 12 || y > w->buttonRowY + 12) {
+    int slotW = (w->buttonRowHalfSpan * 2) / 4;
+    int left = w->centerX - w->buttonRowHalfSpan;
+    if (y < w->buttonRowY - 14 || y > w->buttonRowY + 14) {
         return 0;
     }
     for (int i = 0; i < 4; ++i) {

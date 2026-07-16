@@ -26,7 +26,12 @@
 /* ------------------------------------------------------------------ */
 
 typedef enum { THEME_MONO, THEME_COLOR } ThemeKind;
-typedef enum { BODY_WHITE, BODY_SILVER, BODY_BLACK } BodyKind;
+typedef enum {
+    BODY_WHITE,            /* white acrylic, matching white wheel (1G-3G, 5G) */
+    BODY_WHITE_GREY_WHEEL, /* white acrylic + the 4G/photo grey Click Wheel   */
+    BODY_SILVER,
+    BODY_BLACK
+} BodyKind;
 
 static ThemePalette make_theme(ThemeKind kind) {
     ThemePalette t = {0};
@@ -43,13 +48,15 @@ static ThemePalette make_theme(ThemeKind kind) {
         t.colors[COLOR_ROLE_ACCENT]      = fg;
         t.selectionGradient = false;
     } else {
-        /* White background, black text, glossy blue selection + title bar. */
+        /* Authentic colour-iPod UI (photo/5G/nano/classic): white background,
+         * black text, a brushed-silver title bar with BLACK text, and the
+         * glossy blue gradient reserved for the selection bar only. */
         t.colors[COLOR_ROLE_BACKGROUND]  = RGB(246, 247, 249);
         t.colors[COLOR_ROLE_FOREGROUND]  = RGB(22, 24, 28);
         t.colors[COLOR_ROLE_SELECTED_BG] = RGB(74, 124, 214);
         t.colors[COLOR_ROLE_SELECTED_FG] = RGB(255, 255, 255);
-        t.colors[COLOR_ROLE_TITLE_BG]    = RGB(86, 112, 170);
-        t.colors[COLOR_ROLE_TITLE_FG]    = RGB(255, 255, 255);
+        t.colors[COLOR_ROLE_TITLE_BG]    = RGB(226, 229, 234);
+        t.colors[COLOR_ROLE_TITLE_FG]    = RGB(24, 26, 30);
         t.colors[COLOR_ROLE_ACCENT]      = RGB(60, 110, 205);
         t.selectionGradient = true;
         t.selectionGradTop    = RGB(126, 170, 236);
@@ -61,7 +68,7 @@ static ThemePalette make_theme(ThemeKind kind) {
 static void apply_body(ChassisStyle *c, WheelLayout *w, BodyKind body) {
     switch (body) {
         case BODY_WHITE:
-            /* Glossy white polycarbonate (1G-5G, photo). */
+            /* Glossy white polycarbonate (1G-3G, 5G): white-on-white wheel. */
             c->bodyTop    = RGB(248, 249, 251);
             c->bodyBottom = RGB(214, 217, 223);
             c->bezelColor = RGB(150, 152, 160);
@@ -70,6 +77,17 @@ static void apply_body(ChassisStyle *c, WheelLayout *w, BodyKind body) {
             w->ringDark   = RGB(206, 209, 216);
             w->hubColor   = RGB(250, 251, 253);
             w->labelColor = RGB(96, 99, 108);
+            break;
+        case BODY_WHITE_GREY_WHEEL:
+            /* The 4G/photo wore the mini's grey Click Wheel on a white body. */
+            c->bodyTop    = RGB(248, 249, 251);
+            c->bodyBottom = RGB(214, 217, 223);
+            c->bezelColor = RGB(150, 152, 160);
+            c->material   = MATERIAL_PLASTIC_GLOSS;
+            w->ringLight  = RGB(212, 214, 219);
+            w->ringDark   = RGB(168, 171, 178);
+            w->hubColor   = RGB(222, 224, 229);
+            w->labelColor = RGB(74, 77, 86);
             break;
         case BODY_SILVER:
             /* Anodized aluminium (mini base, classic). */
@@ -114,10 +132,9 @@ static NunoColor shade(NunoColor c, int delta) {
 }
 
 /*
- * Recolour a chassis + wheel to an anodized-aluminium tint. The mini's five
- * finishes (silver/gold/pink/blue/green) shared one body; only the dye changed,
- * so we derive the top/bottom gradient, bezel and wheel ring from a single
- * mid-tone `base` colour. This makes adding a finish a one-line append.
+ * Recolour a chassis + wheel to an anodized-aluminium tint with a
+ * colour-matched wheel — how the coloured nano 4G/5G bodies looked: the
+ * Click Wheel was dyed the same colour as the extrusion around it.
  */
 static void apply_tint(ChassisStyle *c, WheelLayout *w, NunoColor base) {
     c->bodyTop    = shade(base, 30);
@@ -131,6 +148,24 @@ static void apply_tint(ChassisStyle *c, WheelLayout *w, NunoColor base) {
     int luma = (3 * base.r + 6 * base.g + base.b) / 10;
     w->labelColor = (luma >= 140) ? (NunoColor){ 52, 54, 62, 255 }
                                   : (NunoColor){ 234, 235, 240, 255 };
+}
+
+/*
+ * The iPod mini's finish was different from the coloured nanos: only the
+ * anodized shell was dyed. Every colour shared the same NEUTRAL light-grey
+ * plastic Click Wheel, with the legends (MENU/PLAY/etc.) silk-screened in the
+ * body colour. So the body takes the tint, the wheel stays grey, and the
+ * labels take a deepened version of the tint so they stay legible.
+ */
+static void apply_mini_finish(ChassisStyle *c, WheelLayout *w, NunoColor base) {
+    c->bodyTop    = shade(base, 30);
+    c->bodyBottom = shade(base, -30);
+    c->bezelColor = shade(base, -74);
+    c->material   = MATERIAL_ALUMINIUM;
+    w->ringLight  = RGB(216, 218, 222);
+    w->ringDark   = RGB(174, 177, 184);
+    w->hubColor   = RGB(226, 228, 232);
+    w->labelColor = shade(base, -66);
 }
 
 /* ------------------------------------------------------------------ */
@@ -251,9 +286,14 @@ static DeviceProfile build_spec(const DeviceSpec *d) {
     p.wheel.centerY = centerY;
     p.wheel.outerRadius = outerR;
     p.wheel.innerRadius = innerR;
-    /* 3G button row: centred in the gap between the screen and the wheel top. */
+    /* 3G button row: centred in the gap between the screen and the wheel top,
+     * with the four round pads spread almost the full face width (the real 3G
+     * row spans ~46 mm of the 61 mm body). */
     int wheelTop = centerY - outerR;
     p.wheel.buttonRowY = (screenBottom + wheelTop) / 2;
+    int halfSpan = mm_to_px(23.0f);
+    int halfSpanMax = canvasW / 2 - mm_to_px(5.0f);
+    p.wheel.buttonRowHalfSpan = halfSpan < halfSpanMax ? halfSpan : halfSpanMax;
 
     p.chassis.canvasWidth  = canvasW;
     p.chassis.canvasHeight = canvasH;
@@ -278,6 +318,13 @@ static DeviceProfile build_spec(const DeviceSpec *d) {
     p.theme = make_theme(d->themeKind);
     apply_body(&p.chassis, &p.wheel, d->body);
 
+    /* Colour LCDs (photo/5G/nano/classic) show a near-black panel surround
+     * under the front glass, regardless of body colour; only the mono panels
+     * blended into a grey bezel. */
+    if (d->colorModel == DISPLAY_COLOR_RGB) {
+        p.chassis.bezelColor = RGB(24, 25, 30);
+    }
+
     p.features = d->features;
     return p;
 }
@@ -290,7 +337,7 @@ static DeviceProfile build_mini_variant(const DeviceSpec *base, const char *id,
     d.id = id;
     d.name = name;
     DeviceProfile p = build_spec(&d);
-    apply_tint(&p.chassis, &p.wheel, tint);
+    apply_mini_finish(&p.chassis, &p.wheel, tint);
     return p;
 }
 
@@ -316,25 +363,31 @@ static DeviceProfile build_mini_variant(const DeviceSpec *base, const char *id,
  * The full click/scroll-wheel iPod lineage, described in real millimetres.
  * Body W x H, screen W x H and wheel diameter are physical; the layout pass
  * scales them all through one global PPMM so proportions stay true to life.
+ *
+ * Screen mm are the real active areas (from Apple's published diagonals +
+ * native aspect). At PPMM=4 several land exactly on their native pixel
+ * grids: the 2" mono panels come out 160x128, the mini's 1.67" panel
+ * 138x110, and the nano 5G's 2.2" panel 120x188 (half of 240x376).
  */
 static const DeviceSpec kSpecs[] = {
     /* id              name                       year  bodyW  bodyH  scrW   scrH  wheel  colour                   wheel type           theme        body         features */
     /* --- Full-size white-plastic lineage (~same body) --- */
-    { "ipod-1g",      "iPod 1G (2001)",          2001, 61.8f, 101.6f, 31.2f, 25.0f, 41.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_SCROLL,        THEME_MONO,  BODY_WHITE,  FEAT_MONO   },
-    { "ipod-2g",      "iPod 2G (2002)",          2002, 61.8f, 101.6f, 31.2f, 25.0f, 41.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_TOUCH,         THEME_MONO,  BODY_WHITE,  FEAT_MONO   },
-    { "ipod-3g",      "iPod 3G (2003)",          2003, 61.0f, 104.1f, 31.2f, 25.0f, 40.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_TOUCH_BUTTONS, THEME_MONO,  BODY_WHITE,  FEAT_MONO   },
-    { "ipod-4g",      "iPod 4G (2004)",          2004, 61.0f, 104.1f, 31.2f, 25.0f, 41.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_CLICK,         THEME_MONO,  BODY_WHITE,  FEAT_MONO   },
-    { "ipod-photo",   "iPod photo (2004)",       2004, 61.0f, 104.1f, 31.2f, 25.0f, 41.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_WHITE,  FEAT_PHOTOS },
+    { "ipod-1g",      "iPod 1G (2001)",          2001, 61.8f, 101.6f, 40.0f, 32.0f, 41.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_SCROLL,        THEME_MONO,  BODY_WHITE,  FEAT_MONO   },
+    { "ipod-2g",      "iPod 2G (2002)",          2002, 61.8f, 101.6f, 40.0f, 32.0f, 41.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_TOUCH,         THEME_MONO,  BODY_WHITE,  FEAT_MONO   },
+    { "ipod-3g",      "iPod 3G (2003)",          2003, 61.0f, 104.1f, 40.0f, 32.0f, 40.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_TOUCH_BUTTONS, THEME_MONO,  BODY_WHITE,  FEAT_MONO   },
+    { "ipod-4g",      "iPod 4G (2004)",          2004, 61.0f, 104.1f, 40.0f, 32.0f, 41.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_CLICK,         THEME_MONO,  BODY_WHITE_GREY_WHEEL, FEAT_MONO   },
+    { "ipod-photo",   "iPod photo (2004)",       2004, 61.0f, 104.1f, 40.0f, 32.0f, 41.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_WHITE_GREY_WHEEL, FEAT_PHOTOS },
     { "ipod-5g",      "iPod 5G Video (2005)",    2005, 61.8f, 103.5f, 50.8f, 38.1f, 41.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_WHITE,  FEAT_VIDEO  },
     { "ipod-classic", "iPod classic (2007)",     2007, 61.8f, 103.5f, 50.8f, 38.1f, 41.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_SILVER, FEAT_VIDEO  },
     /* --- iPod mini (anodized aluminium; smaller body) --- */
-    { "ipod-mini",    "iPod mini (2004)",        2004, 51.0f, 91.4f,  26.1f, 20.9f, 33.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_CLICK,         THEME_MONO,  BODY_SILVER, FEAT_MONO   },
+    { "ipod-mini",    "iPod mini (2004)",        2004, 51.0f, 91.4f,  34.5f, 27.5f, 36.0f, DISPLAY_COLOR_MONO_1BIT, WHEEL_CLICK,         THEME_MONO,  BODY_SILVER, FEAT_MONO   },
     /* --- iPod nano family --- */
     { "ipod-nano",    "iPod nano 1G (2005)",     2005, 40.0f, 90.0f,  30.5f, 22.9f, 26.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_BLACK,  FEAT_PHOTOS },
     { "ipod-nano2g",  "iPod nano 2G (2006)",     2006, 40.0f, 90.0f,  30.5f, 22.9f, 26.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_SILVER, FEAT_PHOTOS },
     { "ipod-nano3g",  "iPod nano 3G (2007)",     2007, 52.3f, 69.8f,  40.6f, 30.5f, 31.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_SILVER, FEAT_VIDEO  },
-    { "ipod-nano4g",  "iPod nano 4G (2008)",     2008, 38.7f, 90.7f,  30.5f, 40.6f, 25.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_BLACK,  FEAT_VIDEO  },
-    { "ipod-nano5g",  "iPod nano 5G (2009)",     2009, 38.5f, 90.7f,  28.0f, 44.0f, 25.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_BLACK,  FEAT_VIDEO  },
+    /* nano 4G/5G bodies get their anodized colour from kAlumFinishes below. */
+    { "ipod-nano4g",  "iPod nano 4G (2008)",     2008, 38.7f, 90.7f,  30.5f, 40.6f, 25.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_SILVER, FEAT_VIDEO  },
+    { "ipod-nano5g",  "iPod nano 5G (2009)",     2009, 38.5f, 90.7f,  30.0f, 47.0f, 25.0f, DISPLAY_COLOR_RGB,       WHEEL_CLICK,         THEME_COLOR, BODY_SILVER, FEAT_VIDEO  },
 };
 
 #define SPEC_COUNT (sizeof(kSpecs) / sizeof(kSpecs[0]))
@@ -345,9 +398,25 @@ static const MiniVariant kMiniVariants[] = {
     { "ipod-mini-blue",  "iPod mini Blue (2004)",  RGB(150, 178, 196) },
     { "ipod-mini-pink",  "iPod mini Pink (2004)",  RGB(214, 168, 178) },
     { "ipod-mini-green", "iPod mini Green (2004)", RGB(176, 196, 150) },
+    { "ipod-mini-gold",  "iPod mini Gold (2004)",  RGB(204, 186, 142) },
 };
 
 #define MINI_VARIANT_COUNT (sizeof(kMiniVariants) / sizeof(kMiniVariants[0]))
+
+/*
+ * Anodized-aluminium finishes applied over a built spec. The real nano 4G
+ * (nano-chromatic) and nano 5G were curved aluminium extrusions dyed through
+ * in bright colours with colour-matched Click Wheels — not the glossy black
+ * plastic of the nano 1G. Blue and green are the marquee colours Apple led
+ * the respective launches with.
+ */
+typedef struct { const char *id; NunoColor tint; } AlumFinish;
+static const AlumFinish kAlumFinishes[] = {
+    { "ipod-nano4g", RGB(104, 142, 198) }, /* nano 4G blue  */
+    { "ipod-nano5g", RGB(118, 170, 100) }, /* nano 5G green */
+};
+
+#define ALUM_FINISH_COUNT (sizeof(kAlumFinishes) / sizeof(kAlumFinishes[0]))
 
 #define PROFILE_COUNT (SPEC_COUNT + MINI_VARIANT_COUNT)
 static DeviceProfile g_profiles[PROFILE_COUNT];
@@ -370,6 +439,15 @@ static void ensure_init(void) {
     size_t i = 0;
     for (size_t s = 0; s < SPEC_COUNT; ++s) {
         g_profiles[i++] = build_spec(&kSpecs[s]);
+        DeviceProfile *p = &g_profiles[i - 1];
+        for (size_t f = 0; f < ALUM_FINISH_COUNT; ++f) {
+            if (strcmp(p->id, kAlumFinishes[f].id) == 0) {
+                apply_tint(&p->chassis, &p->wheel, kAlumFinishes[f].tint);
+                /* These are all colour panels; keep the black screen surround
+                 * that build_spec chose rather than the tint-derived bezel. */
+                p->chassis.bezelColor = RGB(24, 25, 30);
+            }
+        }
     }
     const DeviceSpec *mini = find_mini_spec();
     for (size_t v = 0; v < MINI_VARIANT_COUNT; ++v) {
