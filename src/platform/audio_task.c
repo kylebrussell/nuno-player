@@ -14,8 +14,8 @@
 
 /* minimp3 keeps about 21 KB of working data on the stack, and opening the next
  * track happens here too. */
-#define AUDIO_PRODUCER_STACK_WORDS (40u * 1024u / sizeof(StackType_t))
-#define AUDIO_PRODUCER_PRIORITY    (tskIDLE_PRIORITY + 3)  /* above input + UI */
+#define AUDIO_PRODUCER_STACK_WORDS (NUNO_DECODER_STACK_BYTES / sizeof(StackType_t))
+#define AUDIO_PRODUCER_PRIORITY    (tskIDLE_PRIORITY + 4)  /* above everything else */
 
 static TaskHandle_t s_task = NULL;
 static SemaphoreHandle_t s_sem = NULL;

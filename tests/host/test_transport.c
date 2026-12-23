@@ -1,4 +1,4 @@
-/* The device's audio ring (src/platform/dma.c), with a counting signal in place
+/* The device's audio ring (src/platform/dma.c), with a numbered signal in place
  * of the decoder and a hand-cranked I2S peripheral in place of SAI2. */
 #include "nuno/audio_buffer.h"
 #include "nuno/audio_i2s.h"
@@ -40,17 +40,22 @@ bool AudioTask_Start(void) {
 
 /* --- Fake AudioBuffer: samples count 1, 2, 3... ------------------------ */
 
-static uint16_t s_block[AUDIO_BUFFER_SIZE];
+static int32_t s_block[AUDIO_BUFFER_SIZE];
 static uint32_t s_next;
 static int s_blocks_left;
 
+/* All 32 bits take part, so a sample cut short or shifted would show. */
+static int32_t sample(uint32_t number) {
+    return (int32_t)(number * 0x9E3779B1u);
+}
+
 static void fill_block(void) {
     for (size_t i = 0; i < AUDIO_BUFFER_SIZE; ++i) {
-        s_block[i] = (uint16_t)++s_next;
+        s_block[i] = sample(++s_next);
     }
 }
 
-uint16_t *AudioBuffer_GetBuffer(void) {
+int32_t *AudioBuffer_GetBuffer(void) {
     return s_block;
 }
 
@@ -80,7 +85,7 @@ void tearDown(void) {}
 static void expect_half(int half, uint32_t first) {
     const int32_t *out = &s_ring[(size_t)half * s_words / 2u];
     for (size_t i = 0; i < s_words / 2u; ++i) {
-        TEST_ASSERT_EQUAL_HEX32((uint32_t)(uint16_t)(first + i) << 16, (uint32_t)out[i]);
+        TEST_ASSERT_EQUAL_HEX32(sample(first + (uint32_t)i), out[i]);
     }
     s_refill(half);
 }
@@ -90,7 +95,7 @@ static void expect_half(int half, uint32_t first) {
 static void test_stream_is_continuous(void) {
     TEST_ASSERT_TRUE(DMA_StartTransfer(NULL, 0u));
     TEST_ASSERT_TRUE(s_streaming);
-    /* Long enough to cross many decoder blocks and wrap 16 bits. */
+    /* Long enough to cross many decoder blocks. */
     for (uint32_t i = 0; i < 200u; ++i) {
         expect_half((int)(i & 1u), 1u + i * (uint32_t)(s_words / 2u));
     }

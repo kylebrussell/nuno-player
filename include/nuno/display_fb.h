@@ -4,21 +4,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/*
- * Display_* for real hardware: draws into an RGB565 framebuffer and hands each
- * finished frame to a panel driver.
- */
+/* Where finished frames go. See nuno/display.h for the drawing. */
 
-/* Largest screen the static framebuffer holds. */
-#define DISPLAY_FB_MAX_WIDTH  280
-#define DISPLAY_FB_MAX_HEIGHT 240
+/* The largest screen the static framebuffers hold. */
+#ifndef DISPLAY_FB_MAX_PIXELS
+#define DISPLAY_FB_MAX_PIXELS (280u * 240u)
+#endif
 
-/* Called by Display_Update(). Must return only once the frame has been sent,
- * because drawing the next one reuses the same memory. */
-typedef bool (*DisplayFbFlush)(const uint16_t *pixels);
+/* Called by Display_Update(). There are two framebuffers in turn: this one stays
+ * as it is until the call after next, so sending it may still be going on when
+ * the function returns, but must be over before the next call returns. */
+typedef void (*DisplayFbFlush)(const uint16_t *pixels);
 void DisplayFb_SetFlush(DisplayFbFlush flush);
 
-/* Row-major, no padding, width = Display_GetWidth(). */
+/* The frame last shown: row-major, no padding, Display_GetWidth() wide. */
 const uint16_t *DisplayFb_GetPixels(void);
 
 #endif /* NUNO_DISPLAY_FB_H */

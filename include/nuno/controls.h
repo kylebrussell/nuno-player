@@ -42,6 +42,7 @@ typedef struct {
     uint8_t  candidate;
     uint8_t  stable;
     uint8_t  ignored;      /* pressed before we were listening */
+    uint8_t  reported;     /* presses passed on whose release is still to come */
     uint32_t candidate_ms;
     uint32_t play_down_ms;
     bool     play_armed;

@@ -10,7 +10,7 @@
 
 /* One DMA block holds at most 65535 bytes, so a frame goes out in three. */
 #define PIXELS_PER_CHUNK (ST7789_WIDTH * 80u)
-#define CHUNK_TIMEOUT_MS 50u
+#define FRAME_TIMEOUT_MS 100u /* takes 27 */
 #define TEAR_TIMEOUT_MS  20u
 
 /* 160 MHz / 80 / 1000 = 2 kHz, too fast to see. */
@@ -19,10 +19,14 @@
 
 static SPI_HandleTypeDef s_spi;
 static DMA_HandleTypeDef s_dma;
-static SemaphoreHandle_t s_sent;
+static SemaphoreHandle_t s_link; /* free while nobody uses the SPI link */
 static SemaphoreHandle_t s_tear;
-static StaticSemaphore_t s_sent_storage;
+static StaticSemaphore_t s_link_storage;
 static StaticSemaphore_t s_tear_storage;
+
+/* What is still to be sent of a frame. */
+static const uint16_t *s_next;
+static size_t s_left;
 
 /* --- SPI link --------------------------------------------------------- */
 
@@ -58,32 +62,53 @@ static bool panel_command(uint8_t command, const uint8_t *params, size_t count) 
     return ok;
 }
 
+/* Called for the first chunk by a task, and for the others by the interrupt. */
+static bool send_chunk(void) {
+    size_t chunk = (s_left > PIXELS_PER_CHUNK) ? PIXELS_PER_CHUNK : s_left;
+    const uint16_t *pixels = s_next;
+    s_next += chunk;
+    s_left -= chunk;
+    return HAL_SPI_Transmit_DMA(&s_spi, (const uint8_t *)pixels, (uint16_t)chunk) == HAL_OK;
+}
+
+/* Only starts it: chunk_done() gives the link back at the end. */
 static bool panel_pixels(const uint16_t *pixels, size_t count) {
     set_word_size(SPI_DATASIZE_16BIT);
     set_data_mode(true);
     select_panel(true);
-    bool ok = true;
-    while (ok && count > 0u) {
-        size_t chunk = (count > PIXELS_PER_CHUNK) ? PIXELS_PER_CHUNK : count;
-        xSemaphoreTake(s_sent, 0u);
-        ok = HAL_SPI_Transmit_DMA(&s_spi, (const uint8_t *)pixels, (uint16_t)chunk) == HAL_OK &&
-             xSemaphoreTake(s_sent, pdMS_TO_TICKS(CHUNK_TIMEOUT_MS)) == pdTRUE &&
-             HAL_SPI_GetError(&s_spi) == HAL_SPI_ERROR_NONE;
-        pixels += chunk;
-        count -= chunk;
-    }
-    if (!ok) {
-        (void)HAL_SPI_Abort(&s_spi);
-    }
-    select_panel(false);
-    return ok;
+    s_next = pixels;
+    s_left = count;
+    return send_chunk();
 }
 
-static bool flush(const uint16_t *pixels) {
+/* Wait until the link is free, and keep it. */
+static void take_link(void) {
+    if (xSemaphoreTake(s_link, pdMS_TO_TICKS(FRAME_TIMEOUT_MS)) != pdTRUE) {
+        (void)HAL_SPI_Abort(&s_spi);
+        select_panel(false);
+        (void)xSemaphoreTake(s_link, 0u); /* given after all, by an interrupt just before */
+    }
+}
+
+static void give_link(void) {
+    (void)xSemaphoreGive(s_link);
+}
+
+static void flush(const uint16_t *pixels) {
+    take_link();
     /* Start just after the panel begins a refresh, so tearing stays put. */
     xSemaphoreTake(s_tear, 0u);
     (void)xSemaphoreTake(s_tear, pdMS_TO_TICKS(TEAR_TIMEOUT_MS));
-    return ST7789_Flush(pixels);
+    if (!ST7789_Flush(pixels)) {
+        (void)HAL_SPI_Abort(&s_spi);
+        select_panel(false);
+        give_link();
+    }
+}
+
+void Screen_Finish(void) {
+    take_link();
+    give_link();
 }
 
 static void give_from_isr(SemaphoreHandle_t semaphore) {
@@ -92,14 +117,21 @@ static void give_from_isr(SemaphoreHandle_t semaphore) {
     portYIELD_FROM_ISR(woken);
 }
 
+static void chunk_done(bool ok) {
+    if (!ok || s_left == 0u || !send_chunk()) {
+        select_panel(false);
+        give_from_isr(s_link);
+    }
+}
+
 void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *spi) {
     (void)spi;
-    give_from_isr(s_sent);
+    chunk_done(true);
 }
 
 void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *spi) {
     (void)spi;
-    give_from_isr(s_sent);
+    chunk_done(false);
 }
 
 void HAL_GPIO_EXTI_Rising_Callback(uint16_t pin) {
@@ -196,7 +228,7 @@ static void init_backlight(void) {
 bool Screen_Init(void) {
     static const ST7789_Bus bus = { panel_reset, panel_command, panel_pixels };
 
-    s_sent = xSemaphoreCreateBinaryStatic(&s_sent_storage);
+    s_link = xSemaphoreCreateBinaryStatic(&s_link_storage);
     s_tear = xSemaphoreCreateBinaryStatic(&s_tear_storage);
     init_backlight();
     init_pins();
@@ -204,6 +236,7 @@ bool Screen_Init(void) {
         return false;
     }
     platform_gpio_write(PLATFORM_PIN_EN_4V, true);
+    give_link();
     DisplayFb_SetFlush(flush);
     return true;
 }
@@ -218,10 +251,14 @@ void Screen_SetBacklight(uint8_t percent) {
 void Screen_SetPower(bool on) {
     if (on) {
         platform_gpio_write(PLATFORM_PIN_EN_4V, true);
+        take_link();
         (void)ST7789_Sleep(false);
+        give_link();
     } else {
         Screen_SetBacklight(0u);
+        take_link();
         (void)ST7789_Sleep(true);
+        give_link();
         platform_gpio_write(PLATFORM_PIN_EN_4V, false);
     }
 }

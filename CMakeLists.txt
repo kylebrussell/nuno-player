@@ -14,18 +14,22 @@ else()
   set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/arm-none-eabi-gcc.cmake")
 endif()
 
-project(nuno-player C)
+project(nuno-player C CXX) # C++ is for the AAC and ALAC decoders only
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules")
 
-# Audio decoder library (vendored) for FLAC support.
+# Audio decoder libraries (vendored).
 find_package(LibFLAC REQUIRED)
+find_package(LibALAC REQUIRED)
+find_package(LibFDKAAC REQUIRED)
 
 # --- Portable libraries ------------------------------------------------------
 
@@ -42,9 +46,18 @@ target_include_directories(drivers PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
+# File layouts that the tag reader and the decoders both need.
+set(TAG_SOURCES
+    src/core/text/latin.c
+    src/core/audio/mp3_frame.c
+    src/core/audio/mp4_file.c
+    src/core/audio/pcm_file.c
+)
+
 add_library(music_catalog
     src/core/audio/music_catalog.c
     src/core/audio/track_tags.c
+    ${TAG_SOURCES}
 )
 target_include_directories(music_catalog PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -54,18 +67,32 @@ target_include_directories(music_catalog PUBLIC
 add_library(core_audio
     src/core/audio/audio_pipeline.c
     src/core/audio/audio_buffer.c
+    src/core/audio/audio_eq.c
     src/core/audio/music_library.c
     src/core/audio/format_decoder.c
+    src/core/audio/aac_codec.c
+    src/core/audio/alac_codec.cpp
+    src/core/audio/decoder_flac.c
+    src/core/audio/decoder_m4a.c
+    src/core/audio/decoder_mp3.c
+    src/core/audio/decoder_pcm.c
+    src/core/audio/upsampler.c
 )
 target_include_directories(core_audio PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/external/minimp3"
 )
-target_compile_definitions(core_audio PUBLIC MINIMP3_IMPLEMENTATION)
+target_include_directories(core_audio SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/external/minimp3")
+# The device has no double-precision hardware: a double slipping into per-sample
+# code would cost more than the decoder does.
+foreach(_target music_catalog core_audio)
+  target_compile_options(${_target} PRIVATE -Wall -Wextra -Wdouble-promotion)
+endforeach()
 target_link_libraries(core_audio PUBLIC
     music_catalog
     LibFLAC::FLAC
+    LibALAC::ALAC
+    LibFDKAAC::FDKAAC
 )
 
 add_library(image STATIC
@@ -84,20 +111,29 @@ target_include_directories(usb_share PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include
 add_library(core_ui
     src/core/input/click_wheel.c
     src/core/input/controls.c
-    src/core/ui/font5x7.c
+    src/core/settings.c
+    src/core/ui/artwork.c
+    src/core/ui/cover_flow_view.c
+    src/core/ui/font_mini.c
     src/core/ui/input_mapper.c
-    src/core/ui/menu_items.c
     src/core/ui/menu_renderer.c
+    src/core/ui/now_playing_view.c
     src/core/ui/nuno_mini_profile.c
+    src/core/ui/playing_memory.c
+    src/core/ui/themes.c
+    src/core/ui/ui_draw.c
+    src/core/ui/ui_font.c
     src/core/ui/ui_state.c
     src/core/ui/ui_tasks.c
+    src/platform/display_fb.c
 )
 target_include_directories(core_ui PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core/ui"
 )
-target_link_libraries(core_ui PUBLIC music_catalog)
+target_link_libraries(core_ui PUBLIC core_audio image m)
+target_compile_options(core_ui PRIVATE -Wall -Wextra -Wdouble-promotion)
 
 if(NOT BUILD_SIM)
   include(cmake/firmware.cmake)
@@ -120,7 +156,9 @@ set(HOST_CATALOG_SOURCES
 
 add_executable(nuno-sim
     src/platform/sim/main_ui_test.c
-    src/platform/sim/sdl_mock_display.c
+    src/platform/sim/sim_window.c
+    src/platform/sim/storage_file.c
+    src/core/ui/font5x7.c
     src/platform/sim/device_profiles.c
     src/platform/sim/platform_sim.c
     src/platform/sim/audio_controller.c
@@ -188,10 +226,10 @@ if(BUILD_TESTS)
   target_include_directories(test_controls PRIVATE include src/core/ui)
 
   nuno_test(test_catalog tests/host/test_catalog.c
-      src/core/audio/music_catalog.c src/core/audio/track_tags.c
+      src/core/audio/music_catalog.c src/core/audio/track_tags.c ${TAG_SOURCES}
       src/platform/sim/folder_posix.c)
-  target_include_directories(test_catalog PRIVATE include)
-  target_compile_definitions(test_catalog PRIVATE NUNO_CATALOG_BYTES=8192u
+  target_include_directories(test_catalog PRIVATE include src)
+  target_compile_definitions(test_catalog PRIVATE NUNO_CATALOG_BYTES=16384u
       NUNO_SAMPLE_MUSIC="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
 
   nuno_test(test_image tests/host/test_image.c)
@@ -211,14 +249,39 @@ if(BUILD_TESTS)
     target_include_directories(test_usb_drive SYSTEM PRIVATE "${TINYUSB_SRC}")
   endif()
 
-  nuno_test(test_library_cache tests/host/test_library_cache.c
-      src/platform/library_cache_flash.c)
-  target_include_directories(test_library_cache BEFORE PRIVATE tests/host/fake_flash include)
+  nuno_test(test_flash tests/host/test_flash.c src/platform/flash_bank.c
+      src/platform/library_cache_flash.c src/platform/storage_flash.c)
+  target_include_directories(test_flash BEFORE PRIVATE tests/host/fake_flash include)
+
+  find_package(Threads REQUIRED)
+  nuno_test(test_audio_buffer tests/host/test_audio_buffer.c
+      src/core/audio/audio_buffer.c src/core/audio/audio_eq.c)
+  target_include_directories(test_audio_buffer PRIVATE include)
+  target_compile_definitions(test_audio_buffer PRIVATE malloc=test_malloc free=test_free)
+  target_link_libraries(test_audio_buffer PRIVATE Threads::Threads)
+
+  nuno_test(test_audio_eq tests/host/test_audio_eq.c src/core/audio/audio_eq.c)
+  target_include_directories(test_audio_eq PRIVATE include)
 
   nuno_test(test_playback tests/host/test_playback.c src/platform/filesystem.c
       ${HOST_CATALOG_SOURCES})
   target_link_libraries(test_playback PRIVATE core_audio ${CMAKE_DL_LIBS})
   target_compile_definitions(test_playback PRIVATE NUNO_TEST_MP3="${CMAKE_CURRENT_SOURCE_DIR}/assets/music/bach/open-goldberg-variations/Kimiko_Ishizaka_-_Open_Goldberg_Variations_-_01_Aria.mp3")
+
+  nuno_test(test_memory tests/host/test_memory.c)
+  target_include_directories(test_memory PRIVATE src)
+
+  nuno_test(test_track_tags tests/host/test_track_tags.c)
+  target_link_libraries(test_track_tags PRIVATE core_audio)
+
+  nuno_test(test_damaged_files tests/host/test_damaged_files.c)
+  target_link_libraries(test_damaged_files PRIVATE core_audio)
+
+  nuno_test(test_m4a tests/host/test_m4a.c)
+  target_link_libraries(test_m4a PRIVATE core_audio)
+
+  nuno_test(test_decoders tests/host/test_decoders.c)
+  target_link_libraries(test_decoders PRIVATE core_audio)
 
   nuno_test(test_stream tests/host/test_stream.c tests/host/fake_board.c
       src/platform/dma.c src/drivers/cs43131/cs43131_codec.c
@@ -228,7 +291,7 @@ if(BUILD_TESTS)
   nuno_test(test_transport tests/host/test_transport.c src/platform/dma.c)
   target_include_directories(test_transport PRIVATE include)
 
-  nuno_test(test_display tests/host/test_display.c src/platform/display_fb.c
+  nuno_test(test_display tests/host/test_display.c src/platform/filesystem.c
       ${HOST_CATALOG_SOURCES})
   target_link_libraries(test_display PRIVATE core_ui)
   target_compile_definitions(test_display PRIVATE NUNO_SAMPLE_MUSIC="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")

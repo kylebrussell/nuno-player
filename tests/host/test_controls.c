@@ -7,8 +7,9 @@
 #include <math.h>
 
 /* input_mapper.c hands events on to these; the tests read the queue instead. */
-void handleRotation(UIState *state, int8_t direction, uint32_t now) { (void)state; (void)direction; (void)now; }
-void handleButtonPress(UIState *state, uint8_t button, uint32_t now) { (void)state; (void)button; (void)now; }
+void handleRotation(int8_t direction, uint32_t now) { (void)direction; (void)now; }
+void handleButtonPress(uint8_t button, uint32_t now) { (void)button; (void)now; }
+void handleButtonRelease(uint8_t button, uint32_t now) { (void)button; (void)now; }
 
 static Controls s_controls;
 static uint32_t s_now;
@@ -113,11 +114,15 @@ static void test_button_press_blocks_the_wheel_until_lift(void) {
     TEST_ASSERT_TRUE(Input_PopEvent(&event));
     TEST_ASSERT_EQUAL(INPUT_EVENT_TAP_ZONE, event.type);
     TEST_ASSERT_EQUAL(INPUT_TAP_ZONE_MENU, event.data.tap.zone);
+    TEST_ASSERT_TRUE(event.data.tap.pressed);
     for (int d = 60; d < 160; d += 2) step(finger((float)d), true);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_EQUAL(INPUT_TAP_ZONE_MENU, event.data.tap.zone);
+    TEST_ASSERT_FALSE(event.data.tap.pressed);
     TEST_ASSERT_EQUAL(0, sum_scroll());
 }
 
-static void test_bounce_gives_one_event(void) {
+static void test_bounce_gives_one_press_and_one_release(void) {
     InputEvent event;
     static const uint8_t bounce[] = { 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0 };
     for (size_t i = 0; i < sizeof(bounce); ++i) {
@@ -125,6 +130,10 @@ static void test_bounce_gives_one_event(void) {
     }
     TEST_ASSERT_TRUE(Input_PopEvent(&event));
     TEST_ASSERT_EQUAL(INPUT_EVENT_CLICK, event.type);
+    TEST_ASSERT_TRUE(event.data.click.pressed);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_EQUAL(INPUT_EVENT_CLICK, event.type);
+    TEST_ASSERT_FALSE(event.data.click.pressed);
     TEST_ASSERT_FALSE(Input_PopEvent(&event));
 }
 
@@ -162,6 +171,7 @@ static void test_dark_screen(void) {
     TEST_ASSERT_TRUE(Input_PopEvent(&event)); /* still skips in a pocket */
     TEST_ASSERT_EQUAL(INPUT_TAP_ZONE_NEXT, event.data.tap.zone);
     hold_buttons(0, 50, true);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event)); /* its release */
 
     TEST_ASSERT_TRUE(step(finger(0.0f), false).activity);
     for (int d = 0; d < 90; d += 2) step(finger((float)d), true);
@@ -177,6 +187,30 @@ static void test_hold_switch(void) {
     in.hold = false;
     for (int i = 0; i < 10; ++i) step(in, true); /* still held from before */
     TEST_ASSERT_FALSE(Input_PopEvent(&event));
+}
+
+/* Without its release, a button would seem to be down until the next press. */
+static void test_hold_switch_lets_go_of_the_buttons(void) {
+    InputEvent event;
+    hold_buttons(CONTROL_NEXT | CONTROL_CENTER, 50, true);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event) && Input_PopEvent(&event));
+    step((ControlsInput){ .buttons = CONTROL_NEXT | CONTROL_CENTER, .hold = true }, true);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_EQUAL(INPUT_TAP_ZONE_NEXT, event.data.tap.zone);
+    TEST_ASSERT_FALSE(event.data.tap.pressed);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_EQUAL(INPUT_EVENT_CLICK, event.type);
+    TEST_ASSERT_FALSE(event.data.click.pressed);
+    hold_buttons(CONTROL_NEXT | CONTROL_CENTER, 50, true);
+    hold_buttons(0, 50, true);
+    TEST_ASSERT_FALSE(Input_PopEvent(&event));
+}
+
+static void test_holding_a_button_keeps_the_screen_lit(void) {
+    hold_buttons(CONTROL_NEXT, 50, true);
+    TEST_ASSERT_TRUE(step((ControlsInput){ .buttons = CONTROL_NEXT }, true).activity);
+    hold_buttons(0, 50, true);
+    TEST_ASSERT_FALSE(step((ControlsInput){ .buttons = 0 }, true).activity);
 }
 
 static void test_queue_keeps_the_oldest_when_full(void) {
@@ -199,11 +233,13 @@ int main(void) {
     RUN_TEST(test_resting_finger_and_lift_do_not_scroll);
     RUN_TEST(test_putting_the_finger_down_elsewhere_does_not_scroll);
     RUN_TEST(test_button_press_blocks_the_wheel_until_lift);
-    RUN_TEST(test_bounce_gives_one_event);
+    RUN_TEST(test_bounce_gives_one_press_and_one_release);
     RUN_TEST(test_play_tap_and_hold);
     RUN_TEST(test_the_press_that_wakes_the_player_is_ignored);
     RUN_TEST(test_dark_screen);
     RUN_TEST(test_hold_switch);
+    RUN_TEST(test_hold_switch_lets_go_of_the_buttons);
+    RUN_TEST(test_holding_a_button_keeps_the_screen_lit);
     RUN_TEST(test_queue_keeps_the_oldest_when_full);
     return UNITY_END();
 }

@@ -68,29 +68,29 @@ static uint8_t map_zone_to_button(InputTapZone zone) {
     }
 }
 
-void InputMapper_ProcessEvents(UIState *state, uint32_t current_time_ms) {
-    if (!state) {
-        return;
-    }
-
+void InputMapper_ProcessEvents(void) {
     InputEvent event;
     while (Input_PopEvent(&event)) {
         switch (event.type) {
             case INPUT_EVENT_SCROLL:
                 if (event.data.scroll.delta != 0) {
-                    handleRotation(state, event.data.scroll.delta, event.timestamp_ms);
+                    handleRotation(event.data.scroll.delta, event.timestamp_ms);
                 }
                 break;
             case INPUT_EVENT_TAP_ZONE: {
                 uint8_t button = map_zone_to_button(event.data.tap.zone);
-                if (button != 0U) {
-                    handleButtonPress(state, button, event.timestamp_ms);
+                if (button != 0U && event.data.tap.pressed) {
+                    handleButtonPress(button, event.timestamp_ms);
+                } else if (button != 0U) {
+                    handleButtonRelease(button, event.timestamp_ms);
                 }
                 break;
             }
             case INPUT_EVENT_CLICK:
                 if (event.data.click.pressed) {
-                    handleButtonPress(state, BUTTON_CENTER, event.timestamp_ms);
+                    handleButtonPress(BUTTON_CENTER, event.timestamp_ms);
+                } else {
+                    handleButtonRelease(BUTTON_CENTER, event.timestamp_ms);
                 }
                 break;
             case INPUT_EVENT_NONE:
@@ -98,6 +98,4 @@ void InputMapper_ProcessEvents(UIState *state, uint32_t current_time_ms) {
                 break;
         }
     }
-
-    (void)current_time_ms;
 }

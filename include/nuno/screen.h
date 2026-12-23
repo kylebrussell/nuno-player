@@ -16,4 +16,7 @@ void Screen_SetPower(bool on);
 /* 0..100 % */
 void Screen_SetBacklight(uint8_t percent);
 
+/* Frames are sent in the background. Wait until the last one has arrived. */
+void Screen_Finish(void);
+
 #endif /* NUNO_SCREEN_H */

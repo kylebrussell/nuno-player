@@ -46,7 +46,6 @@ void tearDown(void) {
     remove(MUSIC "/b.flac");
     remove(MUSIC "/c.flac");
     remove(MUSIC "/b.mp3");
-    remove(MUSIC "/c.mp3");
     TEST_ASSERT_EQUAL_MESSAGE(0, g_fake_violations, g_fake_violation);
 }
 
@@ -101,14 +100,29 @@ static void write_mp3(const char *path) {
     fclose(file);
 }
 
-static void test_failed_rate_change_does_not_apply_to_next_song(void) {
-    write_flac();
+/* The DAC cannot run at the rate of these files, but at twice that. */
+static void test_slow_file_plays_at_a_rate_the_dac_has(void) {
+    write_flac_at(MUSIC "/a.flac", 48000);
     write_mp3(MUSIC "/b.mp3");
-    write_mp3(MUSIC "/c.mp3");
+    TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    TEST_ASSERT_FALSE(CS43131_SupportsRate(22050));
+    TEST_ASSERT_TRUE(AudioPipeline_Skip());
+    TEST_ASSERT_EQUAL(PIPELINE_STATE_PLAYING, AudioPipeline_GetState());
+    const FormatDecoder *decoder = AudioBuffer_GetDecoder();
+    TEST_ASSERT_EQUAL_UINT32(44100, format_decoder_get_sample_rate(decoder));
+    TEST_ASSERT_EQUAL_UINT64(40 * 576 * 2, format_decoder_get_length(decoder));
+    TEST_ASSERT_TRUE(CS43131_IsPoweredUp());
+}
+
+static void test_song_after_ones_that_the_dac_cannot_play(void) {
+    write_flac();
+    write_flac_at(MUSIC "/b.flac", 37800);
+    write_flac_at(MUSIC "/c.flac", 37800);
     TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
     TEST_ASSERT_EQUAL_UINT(3, MusicLibrary_GetTrackCount());
     TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
-    TEST_ASSERT_FALSE(CS43131_SupportsRate(22050));
+    TEST_ASSERT_FALSE(CS43131_SupportsRate(37800));
     TEST_ASSERT_FALSE(AudioPipeline_Skip());
     TEST_ASSERT_EQUAL(PIPELINE_STATE_STOPPED, AudioPipeline_GetState());
     TEST_ASSERT_NULL(AudioBuffer_GetDecoder());
@@ -162,7 +176,8 @@ int main(void) {
     Fake_Reset();
     UNITY_BEGIN();
     RUN_TEST(test_last_block_is_not_replayed_while_waiting_for_ui);
-    RUN_TEST(test_failed_rate_change_does_not_apply_to_next_song);
+    RUN_TEST(test_slow_file_plays_at_a_rate_the_dac_has);
+    RUN_TEST(test_song_after_ones_that_the_dac_cannot_play);
     RUN_TEST(test_dac_reinitializes_on_resume_after_failed_power_down);
     RUN_TEST(test_failed_power_down_does_not_cost_the_next_song);
     return UNITY_END();

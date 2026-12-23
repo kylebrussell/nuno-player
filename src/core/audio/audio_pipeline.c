@@ -7,6 +7,7 @@
 #include "nuno/music_library.h"
 #include "nuno/platform.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,6 +25,7 @@ typedef struct {
     bool transition_pending;
     uint16_t crossfade_ms;  // requested crossfade duration; 0 == disabled
     uint8_t volume;         // what the user set, wherever it is applied
+    bool sound_check;       // play every track at about the same loudness
 } AudioPipelineContext;
 
 static AudioPipelineContext g_pipeline;
@@ -33,9 +35,9 @@ static bool ensure_buffer_ready(void);
 static void update_next_track_status(void);
 static FormatDecoder* open_decoder_for_current_track(void);
 static FormatDecoder* gapless_next_track_provider(void* user_data);
-static void apply_crossfade_frames(void);
+static bool apply_crossfade_frames(void);
 static bool load_current_track(bool reset_stats);
-static bool switch_track(bool (*step)(void));
+static bool switch_track(bool (*first)(void), bool (*step)(void));
 
 bool AudioPipeline_Init(void) {
     printf("AudioPipeline_Init starting...\n");
@@ -150,21 +152,23 @@ bool AudioPipeline_Stop(void) {
 
 /*
  * Move through the queue until a track loads, in place of whatever is playing;
- * files that turn out to be damaged are passed over. The output is stopped while
+ * files that turn out to be damaged are passed over, once each. The output is stopped while
  * the decoder and buffers change hands: on the device it is drained by an
  * interrupt, which must never see a half-replaced buffer.
  */
-static bool switch_track(bool (*step)(void)) {
+static bool switch_track(bool (*first)(void), bool (*step)(void)) {
     bool streaming = (g_pipeline.state == PIPELINE_STATE_PLAYING);
     DMA_StopTransfer();
 
-    while (step()) {
+    bool opened = first();
+    for (size_t left = MusicLibrary_GetTrackCount(); opened && left > 0U; --left) {
         if (load_current_track(false)) {
             if (!streaming || start_output()) {
                 return true;
             }
             break;
         }
+        opened = step();
     }
     (void)AudioPipeline_Stop();
     return false;
@@ -192,7 +196,7 @@ bool AudioPipeline_Skip(void) {
     }
 
     g_pipeline.transition_pending = true;
-    return switch_track(MusicLibrary_OpenNextTrack);
+    return switch_track(MusicLibrary_OpenNextTrack, MusicLibrary_OpenNextTrack);
 }
 
 bool AudioPipeline_Previous(void) {
@@ -201,7 +205,7 @@ bool AudioPipeline_Previous(void) {
     }
 
     g_pipeline.transition_pending = true;
-    return switch_track(MusicLibrary_OpenPreviousTrack);
+    return switch_track(MusicLibrary_OpenPreviousTrack, MusicLibrary_OpenPreviousTrack);
 }
 
 bool AudioPipeline_PlayList(const MusicList *list, size_t track_index) {
@@ -210,8 +214,20 @@ bool AudioPipeline_PlayList(const MusicList *list, size_t track_index) {
     }
     /* The queue must not change under the producer, which steps through it. */
     (void)AudioPipeline_Stop();
-    MusicLibrary_SetQueue(list);
-    return AudioPipeline_PlayTrack(track_index);
+    return AudioPipeline_PlayTrack(MusicLibrary_SetQueue(list, track_index));
+}
+
+bool AudioPipeline_CueList(const MusicList *list, size_t track_index, uint32_t seconds) {
+    (void)AudioPipeline_Stop();
+    size_t index = MusicLibrary_SetQueue(list, track_index);
+    if (!MusicLibrary_OpenTrack(index) || !load_current_track(true) ||
+        !AudioPipeline_SeekSeconds(seconds)) {
+        (void)AudioPipeline_Stop();
+        return false;
+    }
+    AudioPipeline_ResetEndOfPlaylistFlag();
+    set_state(PIPELINE_STATE_PAUSED);
+    return true;
 }
 
 bool AudioPipeline_PlayTrack(size_t track_index) {
@@ -238,6 +254,23 @@ bool AudioPipeline_SetVolume(uint8_t volume) {
     }
     AudioBuffer_SetVolume(volume);
     return true;
+}
+
+/* The factor for one track. Its gain never makes the loudest sample clip. */
+static float track_gain(void) {
+    const MusicLibraryTrack *track = MusicLibrary_GetCurrentTrack();
+    return (g_pipeline.sound_check && track) ? powf(10.0f, track->gain_db / 20.0f) : 1.0f;
+}
+
+void AudioPipeline_SetSoundCheck(bool enabled) {
+    g_pipeline.sound_check = enabled;
+    if (AudioBuffer_GetDecoder()) {
+        format_decoder_set_gain(AudioBuffer_GetDecoder(), track_gain());
+    }
+}
+
+void AudioPipeline_QueueChanged(void) {
+    update_next_track_status();
 }
 
 uint8_t AudioPipeline_GetVolume(void) {
@@ -272,9 +305,9 @@ bool AudioPipeline_Configure(const AudioPipelineConfig *config) {
      * config carries no duration, so crossfade_ms remains the source of truth:
      * disabling clears the window; enabling (re)applies whatever ms is set. */
     if (!config->crossfade_enabled) {
-        AudioBuffer_SetCrossfadeFrames(0U);
+        (void)AudioBuffer_SetCrossfadeFrames(0U);
     } else {
-        apply_crossfade_frames();
+        (void)apply_crossfade_frames();
     }
 
     return true;
@@ -296,7 +329,7 @@ void AudioPipeline_HandleEndOfFile(void) {
      * different sample rate, which needs the output reconfigured first.
      */
     g_pipeline.transition_pending = false;
-    if (switch_track(MusicLibrary_OpenNextTrack)) {
+    if (switch_track(MusicLibrary_OpenFollowingTrack, MusicLibrary_OpenNextTrack)) {
         g_pipeline.end_of_playlist = false;
         set_state(PIPELINE_STATE_PLAYING);
         return;
@@ -332,21 +365,20 @@ void AudioPipeline_ProcessCrossfade(int16_t *buffer, size_t samples) {
 /* Convert a crossfade duration in ms to a frame count at the current output
  * sample rate and push it to the buffer producer. Re-applied whenever the
  * duration or sample rate changes so the fade window tracks the active rate. */
-static void apply_crossfade_frames(void) {
+static bool apply_crossfade_frames(void) {
     uint32_t rate = g_pipeline.config.sample_rate;
     if (rate == 0U) {
         rate = SAMPLE_RATE;
     }
     /* frames = ms * rate / 1000, computed in 64-bit to avoid overflow. */
     uint64_t frames = ((uint64_t)g_pipeline.crossfade_ms * (uint64_t)rate) / 1000ULL;
-    AudioBuffer_SetCrossfadeFrames((uint32_t)frames);
+    return AudioBuffer_SetCrossfadeFrames((uint32_t)frames);
 }
 
 bool AudioPipeline_SetCrossfade(uint16_t milliseconds) {
     g_pipeline.crossfade_ms = milliseconds;
     g_pipeline.config.crossfade_enabled = (milliseconds > 0U);
-    apply_crossfade_frames();
-    return true;
+    return apply_crossfade_frames();
 }
 
 uint16_t AudioPipeline_GetCrossfade(void) {
@@ -372,6 +404,10 @@ bool AudioPipeline_Seek(size_t sample_position) {
     return true;
 }
 
+bool AudioPipeline_SeekSeconds(uint32_t seconds) {
+    return AudioPipeline_Seek((size_t)seconds * g_pipeline.config.sample_rate);
+}
+
 bool AudioPipeline_ReconfigureFormat(uint32_t new_sample_rate, uint8_t new_bit_depth) {
     /* DMA may already have changed when the codec rejects a rate. Retry
      * both sides on the next track, even if it uses the last good rate. */
@@ -389,7 +425,7 @@ bool AudioPipeline_ReconfigureFormat(uint32_t new_sample_rate, uint8_t new_bit_d
 
     /* The crossfade window is stored in frames; re-derive it from the ms
      * setting so a sample-rate change keeps the same wall-clock fade length. */
-    apply_crossfade_frames();
+    (void)apply_crossfade_frames();
 
     return true;
 }
@@ -496,6 +532,9 @@ static FormatDecoder* open_decoder_for_current_track(void) {
         format_decoder_destroy(decoder);
         return NULL;
     }
+    if (decoder) {
+        format_decoder_set_gain(decoder, track_gain());
+    }
     return decoder;
 }
 
@@ -514,10 +553,12 @@ static FormatDecoder* gapless_next_track_provider(void* user_data) {
     (void)user_data;
 
     const size_t playing = MusicLibrary_GetCurrentIndex();
-    while (MusicLibrary_OpenNextTrack()) {
+    bool opened = MusicLibrary_OpenFollowingTrack();
+    for (size_t left = MusicLibrary_GetTrackCount(); opened && left > 0U; --left) {
         FormatDecoder* decoder = open_decoder_for_current_track();
         if (!decoder) {
-            continue;  // damaged file: try the one after it
+            opened = MusicLibrary_OpenNextTrack();  // damaged file: try the one after it
+            continue;
         }
 
         uint32_t sample_rate = format_decoder_get_sample_rate(decoder);

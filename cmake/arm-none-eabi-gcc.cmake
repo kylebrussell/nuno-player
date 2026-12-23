@@ -14,6 +14,7 @@ find_program(ARM_GCC arm-none-eabi-gcc
 get_filename_component(ARM_GCC_BIN "${ARM_GCC}" DIRECTORY)
 
 set(CMAKE_C_COMPILER   "${ARM_GCC}")
+set(CMAKE_CXX_COMPILER "${ARM_GCC_BIN}/arm-none-eabi-g++")
 set(CMAKE_ASM_COMPILER "${ARM_GCC}")
 set(CMAKE_AR           "${ARM_GCC_BIN}/arm-none-eabi-ar")
 set(CMAKE_RANLIB       "${ARM_GCC_BIN}/arm-none-eabi-ranlib")
@@ -22,6 +23,8 @@ set(CMAKE_SIZE_TOOL    "${ARM_GCC_BIN}/arm-none-eabi-size")
 
 set(CPU_FLAGS "-mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard")
 set(CMAKE_C_FLAGS_INIT   "${CPU_FLAGS} --specs=nano.specs -ffunction-sections -fdata-sections")
+# Nothing here needs what costs memory in C++.
+set(CMAKE_CXX_FLAGS_INIT "${CMAKE_C_FLAGS_INIT} -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-unwind-tables -fno-asynchronous-unwind-tables")
 set(CMAKE_ASM_FLAGS_INIT "${CPU_FLAGS} -x assembler-with-cpp")
 # CMake passes the C flags when linking too.
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-Wl,--gc-sections")

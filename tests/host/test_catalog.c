@@ -1,3 +1,4 @@
+#include "nuno/latin.h"
 #include "nuno/library_cache.h"
 #include "nuno/music_catalog.h"
 #include "nuno/track_tags.h"
@@ -108,10 +109,10 @@ static void save(const char *path) {
 
 static void song(const char *path, const char *title, const char *artist, const char *album,
                  const char *album_artist, const char *track) {
-    add_text(3, "TIT2", 0, title);
-    add_text(3, "TPE1", 0, artist);
-    add_text(3, "TALB", 0, album);
-    if (album_artist) add_text(3, "TPE2", 0, album_artist);
+    add_text(3, "TIT2", 3, title);
+    add_text(3, "TPE1", 3, artist);
+    add_text(3, "TALB", 3, album);
+    if (album_artist) add_text(3, "TPE2", 3, album_artist);
     if (track) add_text(3, "TRCK", 0, track);
     finish_tag(3, 0);
     add_audio(20);
@@ -184,10 +185,38 @@ static void test_text_is_reduced_to_what_the_font_has(void) {
     finish_tag(4, 0);
     add_audio(20);
     TrackTags tags = read_back();
-    TEST_ASSERT_EQUAL_STRING("Deja Vu - \"Unicode\"... ??", tags.title);
-    TEST_ASSERT_EQUAL_STRING("Bjork \"live\"", tags.artist);
-    TEST_ASSERT_EQUAL_STRING("Sigur Ros", tags.album);
+    TEST_ASSERT_EQUAL_STRING("Déjà Vu - \"Ünïcode\"... ??", tags.title);
+    TEST_ASSERT_EQUAL_STRING("Björk \"live\"", tags.artist);
+    TEST_ASSERT_EQUAL_STRING("Sigur Rós", tags.album);
     TEST_ASSERT_EQUAL_STRING("BE", tags.album_artist);
+}
+
+static void test_letters_with_accents(void) {
+    char out[4];
+    for (uint32_t c = 0xC0; c < 0x180; ++c) {
+        const char *text = out;
+        size_t length = Latin_Encode(c, out);
+        out[length] = '\0';
+        TEST_ASSERT_EQUAL(c, Latin_Next(&text));
+        TEST_ASSERT_EQUAL_PTR(out + length, text);
+    }
+    TEST_ASSERT_EQUAL(0, Latin_Compare("Éclair", "eclair"));
+    TEST_ASSERT_LESS_THAN(0, Latin_Compare("Échange", "Eclair"));
+    TEST_ASSERT_LESS_THAN(0, Latin_Compare("Éclair", "Edge"));
+    TEST_ASSERT_GREATER_THAN(0, Latin_Compare("Zoë", "Øst"));
+    TEST_ASSERT_GREATER_THAN(0, Latin_Compare("ab", "a"));
+    TEST_ASSERT_EQUAL('E', Latin_FiledUnder("Éclair"));
+    TEST_ASSERT_EQUAL('Z', Latin_FiledUnder("zoë"));
+    TEST_ASSERT_EQUAL(0, Latin_FiledUnder("99 Luftballons"));
+    TEST_ASSERT_EQUAL(0, Latin_FiledUnder(""));
+}
+
+/* A Mac writes file names with the accent as a character of its own. */
+static void test_accents_written_separately(void) {
+    add_text(4, "TIT2", 3, "Cafe\xCC\x81 A\xCC\x8Angstro\xCC\x88m x\xCC\x81");
+    finish_tag(4, 0);
+    add_audio(20);
+    TEST_ASSERT_EQUAL_STRING("Café Ångström x", read_back().title);
 }
 
 static void test_cover_art_before_the_title(void) {
@@ -430,9 +459,9 @@ static void test_more_music_than_fits(void) {
     TEST_ASSERT_TRUE(MusicCatalog_IsFull());
     size_t count = MusicCatalog_TrackCount();
     TEST_ASSERT_TRUE(count > 40 && count < 200);
-    for (int kind = MUSIC_LIST_TRACKS; kind <= MUSIC_LIST_ALBUMS; ++kind) {
+    for (int kind = MUSIC_LIST_TRACKS; kind <= MUSIC_LIST_PLAYLISTS; ++kind) {
         MusicList list = MusicCatalog_List((MusicListKind)kind);
-        TEST_ASSERT_TRUE(list.count > 0 && list.count <= count);
+        TEST_ASSERT_TRUE(list.count <= count);
         for (size_t row = 0; row < list.count; ++row) {
             TEST_ASSERT_TRUE(strlen(MusicList_Text(&list, row)) < TRACK_TEXT_SIZE);
         }
@@ -493,10 +522,134 @@ static void test_artist_sorting_keeps_distinct_names(void) {
     ASSERT_ROWS(MusicCatalog_List(MUSIC_LIST_ALBUMS), "Live", "Live", "The Live");
 }
 
+static void playlist(const char *path, const char *text) {
+    add(&s_file, text, strlen(text));
+    save(path);
+}
+
+static void test_playlists(void) {
+    make_library();
+    playlist(ROOT "/Evening.m3u8", "\xEF\xBB\xBF#EXTM3U\r\n#EXTINF:12,Someone - One\r\nmix/1.mp3\r\n"
+             "b\\y.mp3\r\n\r\nb/gone.mp3\r\n  ../outside.mp3\r\n./a/../a/HELP.mp3\r\nmix/1.mp3");
+    playlist(ROOT "/mix/Backwards.m3u", "2.mp3\n1.mp3\n");
+    playlist(ROOT "/Empty.m3u", "# nothing\n");
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    TEST_ASSERT_EQUAL(8, MusicCatalog_TrackCount());
+    for (int round = 0; round < 2; ++round) { /* the second time from the cache */
+        MusicList playlists = MusicCatalog_List(MUSIC_LIST_PLAYLISTS);
+        TEST_ASSERT_FALSE(MusicList_IsPlayable(&playlists));
+        TEST_ASSERT_EQUAL_STRING("Backwards", MusicList_Text(&playlists, 0));
+        TEST_ASSERT_EQUAL_STRING("On-The-Go", MusicList_Text(&playlists, playlists.count - 1u));
+        MusicList backwards = MusicList_Open(&playlists, 0);
+        TEST_ASSERT_TRUE(MusicList_IsPlayable(&backwards));
+        ASSERT_ROWS(backwards, "Two", "One");
+        size_t evening = 0;
+        while (strcmp(MusicList_Text(&playlists, evening), "Evening") != 0) {
+            TEST_ASSERT_LESS_THAN(playlists.count, ++evening);
+        }
+        ASSERT_ROWS(MusicList_Open(&playlists, evening), "One", "Black Cow", "Help!", "One");
+        TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+        TEST_ASSERT_EQUAL(round + 1, s_hits);
+    }
+    /* A changed playlist is noticed, although no song did. */
+    playlist(ROOT "/mix/Backwards.m3u", "2.mp3\n");
+    uint32_t key = MusicCatalog_Key();
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    TEST_ASSERT_TRUE(key != MusicCatalog_Key());
+    MusicList playlists = MusicCatalog_List(MUSIC_LIST_PLAYLISTS);
+    ASSERT_ROWS(MusicList_Open(&playlists, 0), "Two");
+}
+
+static void test_on_the_go_list(void) {
+    make_library();
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    MusicList songs = MusicCatalog_List(MUSIC_LIST_SONGS);
+    TEST_ASSERT_EQUAL(0, MusicCatalog_List(MUSIC_LIST_ON_THE_GO).count);
+    TEST_ASSERT_TRUE(MusicCatalog_AddOnTheGo(MusicList_Track(&songs, 3)));
+    TEST_ASSERT_TRUE(MusicCatalog_AddOnTheGo(MusicList_Track(&songs, 0)));
+    MusicList picked = MusicCatalog_List(MUSIC_LIST_ON_THE_GO);
+    TEST_ASSERT_TRUE(MusicList_IsPlayable(&picked));
+    ASSERT_ROWS(picked, "Help!", "Aja");
+    TEST_ASSERT_FALSE(MusicCatalog_AddOnTheGo(8)); /* no such song */
+    size_t count = 2;
+    while (count <= ON_THE_GO_MAX && MusicCatalog_AddOnTheGo(1)) count++;
+    TEST_ASSERT_EQUAL(ON_THE_GO_MAX, count);
+    TEST_ASSERT_EQUAL(ON_THE_GO_MAX, MusicCatalog_List(MUSIC_LIST_ON_THE_GO).count);
+    MusicCatalog_ClearOnTheGo();
+    TEST_ASSERT_EQUAL(0, MusicCatalog_List(MUSIC_LIST_ON_THE_GO).count);
+}
+
+/* A song keeps its id when others come and go. */
+static void test_song_ids(void) {
+    make_library();
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    uint32_t ids[8];
+    char titles[8][TRACK_TEXT_SIZE];
+    for (size_t i = 0; i < 8; ++i) {
+        MusicLibraryTrack track;
+        TEST_ASSERT_TRUE(MusicCatalog_GetTrack(i, &track));
+        strcpy(titles[i], track.title);
+        ids[i] = MusicCatalog_SongId(i);
+        for (size_t j = 0; j < i; ++j) TEST_ASSERT_TRUE(ids[i] != ids[j]);
+    }
+    song(ROOT "/new.mp3", "Aaa", "Aaa", "Aaa", NULL, "1");
+    TEST_ASSERT_EQUAL(0, remove(ROOT "/b/y.mp3"));
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    int found = 0;
+    for (size_t i = 0; i < 8; ++i) {
+        size_t now;
+        MusicLibraryTrack track;
+        if (!MusicCatalog_FindSong(ids[i], &now)) {
+            TEST_ASSERT_EQUAL_STRING("Black Cow", titles[i]);
+            continue;
+        }
+        TEST_ASSERT_TRUE(MusicCatalog_GetTrack(now, &track));
+        TEST_ASSERT_EQUAL_STRING(titles[i], track.title);
+        found++;
+    }
+    TEST_ASSERT_EQUAL(7, found);
+}
+
+static void test_albums_by_cover(void) {
+    make_library();
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    MusicList covers = MusicCatalog_List(MUSIC_LIST_COVERS);
+    ASSERT_ROWS(covers, "Abbey Road", "Help!", "Aja", "Untitled Folder", "Hits");
+    size_t last = 0;
+    for (size_t i = 0; i < 8; ++i) {
+        size_t album = MusicCatalog_Album(i);
+        TEST_ASSERT_TRUE(album == last || album == last + 1u);
+        last = album;
+        TEST_ASSERT_TRUE(MusicList_Track(&covers, album) <= i);
+    }
+    TEST_ASSERT_EQUAL(4, last);
+    ASSERT_ROWS(MusicList_Open(&covers, 2), "Black Cow", "Aja");
+}
+
+static void test_sorting_and_letters(void) {
+    song(ROOT "/1.mp3", "Zebra", "Émilie Simon", "Z", NULL, "1");
+    song(ROOT "/2.mp3", "Éclair", "Eels", "The Y", NULL, "1");
+    song(ROOT "/3.mp3", "Echo", "The Doors", "X", NULL, "1");
+    song(ROOT "/4.mp3", "99 Luftballons", "Nena", "99", NULL, "1");
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    MusicList songs = MusicCatalog_List(MUSIC_LIST_SONGS);
+    TEST_ASSERT_EQUAL('#', MusicList_Letter(&songs, 0));
+    TEST_ASSERT_EQUAL('E', MusicList_Letter(&songs, 1));
+    TEST_ASSERT_EQUAL('Z', MusicList_Letter(&songs, 3));
+    TEST_ASSERT_EQUAL(0, MusicList_Letter(&songs, 4));
+    MusicList artists = MusicCatalog_List(MUSIC_LIST_ARTISTS);
+    TEST_ASSERT_EQUAL_STRING("The Doors", MusicList_Text(&artists, 0));
+    TEST_ASSERT_EQUAL('D', MusicList_Letter(&artists, 0));
+    MusicList tracks = MusicCatalog_List(MUSIC_LIST_TRACKS);
+    TEST_ASSERT_EQUAL(0, MusicList_Letter(&tracks, 0));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_id3_versions);
     RUN_TEST(test_text_is_reduced_to_what_the_font_has);
+    RUN_TEST(test_letters_with_accents);
+    RUN_TEST(test_accents_written_separately);
     RUN_TEST(test_cover_art_before_the_title);
     RUN_TEST(test_itunes_frame_sizes);
     RUN_TEST(test_unsynchronised_tag);
@@ -512,5 +665,10 @@ int main(void) {
     RUN_TEST(test_sample_music);
     RUN_TEST(test_cache_distinguishes_folder_and_file);
     RUN_TEST(test_artist_sorting_keeps_distinct_names);
+    RUN_TEST(test_playlists);
+    RUN_TEST(test_on_the_go_list);
+    RUN_TEST(test_song_ids);
+    RUN_TEST(test_albums_by_cover);
+    RUN_TEST(test_sorting_and_letters);
     return UNITY_END();
 }

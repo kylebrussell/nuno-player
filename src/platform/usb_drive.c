@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define USB_STACK_WORDS (4u * 1024u / sizeof(StackType_t))
-#define USB_PRIORITY    (tskIDLE_PRIORITY + 1)
+#define USB_PRIORITY    (tskIDLE_PRIORITY + 2)
 #define SECTOR_SIZE     512u
 
 /* A shared test identity from pid.codes. Fine on your own desk, but a player that

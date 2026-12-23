@@ -43,7 +43,11 @@ typedef enum {
     COLOR_ROLE_TITLE_BG    = 4,  /* title bar background              */
     COLOR_ROLE_TITLE_FG    = 5,  /* title bar text                    */
     COLOR_ROLE_ACCENT      = 6,  /* progress fill, battery, accents   */
-    COLOR_ROLE_COUNT
+    COLOR_ROLE_COUNT,
+    /* Not part of a theme: */
+    COLOR_ROLE_FAINT = COLOR_ROLE_COUNT, /* between background and text   */
+    COLOR_ROLE_BLACK,                    /* behind covers and pictures    */
+    COLOR_ROLE_WHITE
 } ColorRole;
 
 /* How the panel reproduces the role palette. Drives nothing structural today
@@ -79,12 +83,12 @@ typedef struct {
     int               originY;
 } ScreenSpec;
 
-/* Layout metrics consumed by the menu renderer. Scaled per screen so a 320x240
- * classic isn't drawn with tiny 7px text in one corner. */
+/* Layout metrics consumed by the menu renderer. The real iPod mini has a title
+ * bar of 20 rows, menu rows of 18, and letters 8 pixels tall, 6 from the edge. */
 typedef struct {
     int titleBarHeight;
     int itemHeight;
-    int textHeight;   /* glyph cell height used for vertical centering */
+    int textHeight;   /* of the capital letters, for vertical centering */
     int textMargin;
     int fontScale;    /* integer glyph magnification (1, 2, ...)       */
     int edgeInset;    /* rows the case may hide at the top and bottom; the

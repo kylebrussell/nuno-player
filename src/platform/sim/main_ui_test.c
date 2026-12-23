@@ -3,16 +3,22 @@
 #include "ui_tasks.h"
 #include "nuno/display.h"
 #include "nuno/device_profile.h"
+#include "artwork.h"
+#include "playing_memory.h"
 #include "platform/sim/audio_controller.h"
+#include "platform/sim/sim_window.h"
+#include "platform/sim/storage_file.h"
 
 #include "nuno/audio_pipeline.h"
 #include "nuno/music_library.h"
+#include "nuno/settings.h"
 
 #include <SDL2/SDL.h>
 
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -23,6 +29,8 @@ typedef struct {
     float accumulated;
     uint8_t pendingButton;
     uint8_t activeButton;
+    uint8_t heldButton; /* pressed for the menus, and still to be released */
+    uint32_t downTime;
 } WheelInteraction;
 
 typedef struct {
@@ -35,6 +43,7 @@ typedef struct {
     uint32_t downTime;
 } TrackpadInteraction;
 
+#define WHEEL_HOLD_MS 300U
 #define TRACKPAD_TAP_MAX_MS 180U
 #define TRACKPAD_TAP_MAX_MOVE 10
 #define TRACKPAD_SCROLL_STEP 12.0f
@@ -80,7 +89,7 @@ static uint8_t mapTrackpadZone(int x, int y, SDL_Rect rect) {
     return 0;
 }
 
-/* 3G-style separate button row hit test (mirrors sdl_mock_display layout). */
+/* 3G-style separate button row hit test (mirrors the layout in sim_window.c). */
 static uint8_t mapButtonRow(int x, int y) {
     const WheelLayout *w = wheel();
     if (w->type != WHEEL_TOUCH_BUTTONS) {
@@ -125,34 +134,41 @@ static uint8_t angleToButton(float radians) {
     return BUTTON_NEXT;
 }
 
-static void handleKeyEvent(SDL_Keysym keysym, UIState *state, uint32_t currentTime) {
-    switch (keysym.sym) {
-        case SDLK_UP:
-        case SDLK_k:
-            handleRotation(state, -1, currentTime);
-            break;
-        case SDLK_DOWN:
-        case SDLK_j:
-            handleRotation(state, 1, currentTime);
-            break;
+static uint8_t keyToButton(SDL_Keycode key) {
+    switch (key) {
         case SDLK_LEFT:
         case SDLK_BACKSPACE:
         case SDLK_ESCAPE:
-            handleButtonPress(state, BUTTON_MENU, currentTime);
-            break;
+            return BUTTON_MENU;
         case SDLK_RIGHT:
-            handleButtonPress(state, BUTTON_NEXT, currentTime);
-            break;
+        case SDLK_n:
+            return BUTTON_NEXT;
+        case SDLK_p:
+            return BUTTON_PREV;
         case SDLK_RETURN:
         case SDLK_KP_ENTER:
-            handleButtonPress(state, BUTTON_CENTER, currentTime);
-            break;
+            return BUTTON_CENTER;
         case SDLK_SPACE:
-            handleButtonPress(state, BUTTON_PLAY, currentTime);
-            break;
+            return BUTTON_PLAY;
         default:
-            break;
+            return 0;
     }
+}
+
+static void handleKeyDown(SDL_Keycode key, bool repeat, uint32_t currentTime) {
+    if (key == SDLK_UP || key == SDLK_k) {
+        handleRotation(-1, currentTime);
+    } else if (key == SDLK_DOWN || key == SDLK_j) {
+        handleRotation(1, currentTime);
+    } else if (!repeat && keyToButton(key) != 0) {
+        handleButtonPress(keyToButton(key), currentTime);
+    }
+}
+
+/* A press and a release at once, for clicks that have already ended. */
+static void clickButton(uint8_t button, uint32_t currentTime) {
+    handleButtonPress(button, currentTime);
+    handleButtonRelease(button, currentTime);
 }
 
 static float pointAngle(int x, int y) {
@@ -170,7 +186,6 @@ static float pointDistance(int x, int y) {
 }
 
 static void handleMouseButtonDown(const SDL_MouseButtonEvent *buttonEvent,
-                                  UIState *state,
                                   WheelInteraction *wheelState,
                                   uint32_t currentTime) {
     if (buttonEvent->button != SDL_BUTTON_LEFT) {
@@ -182,6 +197,8 @@ static void handleMouseButtonDown(const SDL_MouseButtonEvent *buttonEvent,
     wheelState->segmentCandidate = false;
     wheelState->accumulated = 0.0f;
     wheelState->pendingButton = 0;
+    wheelState->heldButton = 0;
+    wheelState->downTime = currentTime;
 
     /* Devices with a separate button row (3G): test the row first. */
     uint8_t rowButton = mapButtonRow(buttonEvent->x, buttonEvent->y);
@@ -214,7 +231,6 @@ static void handleMouseButtonDown(const SDL_MouseButtonEvent *buttonEvent,
 }
 
 static void handleMouseMotion(const SDL_MouseMotionEvent *motionEvent,
-                              UIState *state,
                               WheelInteraction *wheelState,
                               uint32_t currentTime) {
     if (!wheelState->leftDown || !wheelState->tracking) {
@@ -251,19 +267,29 @@ static void handleMouseMotion(const SDL_MouseMotionEvent *motionEvent,
 
     const float rotationStep = 0.25f; // ~14 degrees per tick
     while (wheelState->accumulated <= -rotationStep) {
-        handleRotation(state, 1, currentTime);
+        handleRotation(1, currentTime);
         wheelState->accumulated += rotationStep;
         wheelState->activeButton = 0;
     }
     while (wheelState->accumulated >= rotationStep) {
-        handleRotation(state, -1, currentTime);
+        handleRotation(-1, currentTime);
         wheelState->accumulated -= rotationStep;
         wheelState->activeButton = 0;
     }
 }
 
+/* A click might still turn into a turn of the wheel. Once it has rested in one
+ * place for a moment, it is a button being held. */
+static void handleMouseHold(WheelInteraction *wheelState, uint32_t currentTime) {
+    if (wheelState->leftDown && wheelState->heldButton == 0 && wheelState->pendingButton != 0 &&
+        currentTime - wheelState->downTime >= WHEEL_HOLD_MS) {
+        wheelState->heldButton = wheelState->pendingButton;
+        wheelState->tracking = false;
+        handleButtonPress(wheelState->heldButton, wheelState->downTime);
+    }
+}
+
 static void handleMouseButtonUp(const SDL_MouseButtonEvent *buttonEvent,
-                                UIState *state,
                                 WheelInteraction *wheelState,
                                 uint32_t currentTime) {
     if (buttonEvent->button != SDL_BUTTON_LEFT || !wheelState->leftDown) {
@@ -291,8 +317,11 @@ static void handleMouseButtonUp(const SDL_MouseButtonEvent *buttonEvent,
         }
     }
 
-    if (buttonToFire != 0) {
-        handleButtonPress(state, buttonToFire, currentTime);
+    if (wheelState->heldButton != 0) {
+        handleButtonRelease(wheelState->heldButton, currentTime);
+        wheelState->heldButton = 0;
+    } else if (buttonToFire != 0) {
+        clickButton(buttonToFire, currentTime);
     }
 
     wheelState->tracking = false;
@@ -303,12 +332,11 @@ static void handleMouseButtonUp(const SDL_MouseButtonEvent *buttonEvent,
 }
 
 static void handleTrackpadMouseButtonDown(const SDL_MouseButtonEvent *buttonEvent,
-                                          UIState *state,
                                           TrackpadInteraction *trackpad,
                                           uint32_t currentTime) {
     SDL_Rect rect = getTrackpadRect();
     if (buttonEvent->button == SDL_BUTTON_RIGHT) {
-        handleButtonPress(state, BUTTON_CENTER, currentTime);
+        clickButton(BUTTON_CENTER, currentTime);
         return;
     }
     if (buttonEvent->button != SDL_BUTTON_LEFT) {
@@ -328,7 +356,6 @@ static void handleTrackpadMouseButtonDown(const SDL_MouseButtonEvent *buttonEven
 }
 
 static void handleTrackpadMouseMotion(const SDL_MouseMotionEvent *motionEvent,
-                                      UIState *state,
                                       TrackpadInteraction *trackpad,
                                       uint32_t currentTime) {
     if (!trackpad->down) {
@@ -345,17 +372,16 @@ static void handleTrackpadMouseMotion(const SDL_MouseMotionEvent *motionEvent,
 
     trackpad->scrollAccum += (float)dy;
     while (trackpad->scrollAccum >= TRACKPAD_SCROLL_STEP) {
-        handleRotation(state, 1, currentTime);
+        handleRotation(1, currentTime);
         trackpad->scrollAccum -= TRACKPAD_SCROLL_STEP;
     }
     while (trackpad->scrollAccum <= -TRACKPAD_SCROLL_STEP) {
-        handleRotation(state, -1, currentTime);
+        handleRotation(-1, currentTime);
         trackpad->scrollAccum += TRACKPAD_SCROLL_STEP;
     }
 }
 
 static void handleTrackpadMouseButtonUp(const SDL_MouseButtonEvent *buttonEvent,
-                                        UIState *state,
                                         TrackpadInteraction *trackpad,
                                         uint32_t currentTime) {
     if (buttonEvent->button != SDL_BUTTON_LEFT || !trackpad->down) {
@@ -373,7 +399,7 @@ static void handleTrackpadMouseButtonUp(const SDL_MouseButtonEvent *buttonEvent,
         SDL_Rect rect = getTrackpadRect();
         uint8_t button = mapTrackpadZone(trackpad->startX, trackpad->startY, rect);
         if (button != 0U) {
-            handleButtonPress(state, button, currentTime);
+            clickButton(button, currentTime);
         }
     }
 }
@@ -399,104 +425,193 @@ static size_t indexOfProfile(const DeviceProfile *profile) {
     return 0;
 }
 
-static void switchDevice(size_t index, WheelInteraction *wheelState, TrackpadInteraction *trackpad) {
+static void switchDevice(size_t index, UIState *state, WheelInteraction *wheelState, TrackpadInteraction *trackpad) {
     const DeviceProfile *p = DeviceProfiles_Get(index);
     if (!p) {
         return;
     }
-    if (!Display_SwitchProfile(p)) {
+    if (!SimWindow_Open(p)) {
         fprintf(stderr, "Failed to switch to device %s\n", p->id);
         return;
     }
+    MenuRenderer_Init();
+    applySettings(); /* each screen has its own colours */
+    goToMainMenu(state);
+    refreshMenus(state);
     memset(wheelState, 0, sizeof(*wheelState));
     memset(trackpad, 0, sizeof(*trackpad));
     printf("Device: %s (%s, %dx%d)\n", p->displayName, p->id,
            p->screen.width, p->screen.height);
 }
 
+/* ------------------------------------------------------------------ */
+/* Album covers                                                       */
+/* ------------------------------------------------------------------ */
+
+static SDL_sem *g_artworkWanted;
+static SDL_atomic_t g_artworkQuit;
+
+static void wakeArtwork(void) {
+    SDL_SemPost(g_artworkWanted);
+}
+
+static int artworkThread(void *context) {
+    (void)context;
+    while (SDL_SemWait(g_artworkWanted) == 0 && !SDL_AtomicGet(&g_artworkQuit)) {
+        while (Artwork_Work()) {
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Scripted input, for screenshots                                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char *next;      /* the rest of the script, or NULL */
+    const char *shotPath;
+    int shots;
+    uint32_t waitUntil;
+    uint8_t held;
+} Script;
+
+static void saveShot(Script *script) {
+    char path[1024];
+    const char *dot = strrchr(script->shotPath, '.');
+    int stem = dot ? (int)(dot - script->shotPath) : (int)strlen(script->shotPath);
+    snprintf(path, sizeof(path), "%.*s-%d%s", stem, script->shotPath, ++script->shots, dot ? dot : "");
+    printf("Screenshot %s: %s\n", path, SimWindow_SaveScreenshot(path) ? "saved" : "FAILED");
+}
+
+/* One step per frame. False at the end. */
+static bool runScript(Script *script, uint32_t now) {
+    static const struct {
+        char key;
+        uint8_t button;
+    } keys[] = { { 'c', BUTTON_CENTER }, { 'm', BUTTON_MENU }, { 'p', BUTTON_PLAY },
+                 { '>', BUTTON_NEXT },   { '<', BUTTON_PREV } };
+    if ((int32_t)(now - script->waitUntil) < 0) {
+        return true;
+    }
+    if (script->held) {
+        handleButtonRelease(script->held, now);
+        script->held = 0;
+        return true;
+    }
+    char key = *script->next;
+    if (key == '\0') {
+        return false;
+    }
+    script->next++;
+    bool hold = (key == '!' && *script->next != '\0');
+    if (hold) {
+        key = *script->next++;
+    }
+    if (key == 'u' || key == 'd') {
+        handleRotation(key == 'd' ? 1 : -1, now);
+    } else if (key == '.') {
+        script->waitUntil = now + 100U;
+    } else if (key == 's' && script->shotPath) {
+        saveShot(script);
+    }
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        if (keys[i].key != key) {
+            continue;
+        }
+        if (hold) {
+            handleButtonPress(keys[i].button, now);
+            script->held = keys[i].button;
+            script->waitUntil = now + 1000U;
+        } else {
+            clickButton(keys[i].button, now);
+        }
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+
+static void printUsage(void) {
+    printf("nuno-sim [--device <id>] [--music <folder>] [--keys <script> [--shot <file.bmp>]]\n"
+           "  --list           list the devices\n"
+           "  --shot <file>    save a picture of the window and quit; with --keys, one per 's'\n"
+           "  --keys <script>  c m p > < for the buttons, ! before one to hold it, d u to turn\n"
+           "                   the wheel, . to wait a tenth of a second, s to take a picture\n"
+           "Settings are only remembered without --shot and --keys.\n");
+    printDeviceList();
+}
+
 int main(int argc, char **argv) {
     const DeviceProfile *startProfile = DeviceProfiles_Default();
-    const char *shotPath = NULL;
     const char *musicPath = NULL; /* the bundled samples */
+    Script script = { NULL, NULL, 0, 0, 0 };
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--list") == 0) {
             printDeviceList();
             return 0;
         }
-        if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc) {
-            shotPath = argv[++i];
-            continue;
-        }
-        if (strcmp(argv[i], "--music") == 0 && i + 1 < argc) {
-            musicPath = argv[++i];
-            continue;
-        }
-        if (strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
-            const DeviceProfile *p = DeviceProfiles_FindById(argv[++i]);
-            if (!p) {
-                fprintf(stderr, "Unknown device '%s'.\n", argv[i]);
+        const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
+        if (value && strcmp(argv[i], "--shot") == 0) {
+            script.shotPath = value;
+        } else if (value && strcmp(argv[i], "--keys") == 0) {
+            script.next = value;
+        } else if (value && strcmp(argv[i], "--music") == 0) {
+            musicPath = value;
+        } else if (value && strcmp(argv[i], "--device") == 0) {
+            startProfile = DeviceProfiles_FindById(value);
+            if (!startProfile) {
+                fprintf(stderr, "Unknown device '%s'.\n", value);
                 printDeviceList();
                 return 1;
             }
-            startProfile = p;
-        } else if (strncmp(argv[i], "--device=", 9) == 0) {
-            const DeviceProfile *p = DeviceProfiles_FindById(argv[i] + 9);
-            if (!p) {
-                fprintf(stderr, "Unknown device '%s'.\n", argv[i] + 9);
-                printDeviceList();
-                return 1;
-            }
-            startProfile = p;
+        } else {
+            printUsage();
+            return 1;
         }
+        i++;
     }
+    if (script.shotPath && !script.next) {
+        script.next = "s";
+    }
+    const bool scripted = script.next != NULL;
 
-    char windowTitle[128];
-    snprintf(windowTitle, sizeof(windowTitle), "NUNO Simulator — %s", startProfile->displayName);
-    if (!Display_Init(windowTitle, startProfile)) {
+    if (!SimWindow_Open(startProfile)) {
         return 1;
     }
     printf("Device: %s (%s, %dx%d). Use [ and ] to cycle generations.\n",
            startProfile->displayName, startProfile->id,
            startProfile->screen.width, startProfile->screen.height);
 
-    if (!MenuRenderer_Init()) {
-        Display_Shutdown();
-        return 1;
-    }
+    char *prefs = scripted ? NULL : SDL_GetPrefPath("nuno", "simulator");
+    StorageFile_SetFolder(prefs);
+    Settings_Load();
 
-    // Headless capture mode: render one frame of the main menu and exit.
-    if (shotPath) {
-        UIState shotState;
-        initUIState(&shotState);
-        Display_RenderBackground();
-        MenuRenderer_Render(&shotState, SDL_GetTicks());
-        Display_RenderClickWheel(0);
-        bool ok = Display_SaveScreenshot(shotPath);
-        Display_Present();
-        printf("Screenshot %s: %s\n", shotPath, ok ? "saved" : "FAILED");
-        Display_Shutdown();
-        SDL_Quit();
-        return ok ? 0 : 1;
-    }
+    UIState uiState;
+    initUIState(&uiState);
+    MenuRenderer_Init();
 
-    bool audio_ready = SimAudio_Init();
-    printf("Audio initialization: %s\n", audio_ready ? "SUCCESS" : "FAILED");
+    if (SimAudio_Init()) {
+        UIState_SetPlaybackHandler(&uiState, SimAudio_PlayTrack, NULL);
+    } else {
+        fprintf(stderr, "No audio, so nothing can be played.\n");
+    }
+    applySettings();
+    MusicLibrary_StirRandom((uint32_t)SDL_GetPerformanceCounter());
+
     if (musicPath && !MusicLibrary_Init(musicPath)) {
         fprintf(stderr, "Cannot use music folder '%s'.\n", musicPath);
     }
     (void)MusicLibrary_Rescan(NULL, NULL);
     printf("Music: %zu tracks in %s\n", MusicCatalog_TrackCount(), MusicLibrary_GetRoot());
+    libraryChanged(&uiState);
+    PlayingMemory_Restore();
 
-    UIState uiState;
-    initUIState(&uiState);
-
-    if (audio_ready) {
-        UIState_SetPlaybackHandler(&uiState, SimAudio_PlayTrack, NULL);
-        AudioPipeline_SetVolume(uiState.volume); // sync engine to UI default
-        printf("Playback handler set\n");
-    } else {
-        printf("No playback handler set due to audio init failure\n");
+    g_artworkWanted = SDL_CreateSemaphore(0);
+    SDL_Thread *artwork = SDL_CreateThread(artworkThread, "artwork", NULL);
+    if (artwork) {
+        Artwork_SetWake(wakeArtwork);
     }
 
     bool running = true;
@@ -514,71 +629,87 @@ int main(int argc, char **argv) {
                 case SDL_QUIT:
                     running = false;
                     break;
-                case SDL_KEYDOWN:
-                    if (!event.key.repeat) {
-                        SDL_Keycode sym = event.key.keysym.sym;
-                        if (sym == SDLK_t) {
-                            trackpad_mode = !trackpad_mode;
-                            memset(&trackpad, 0, sizeof(trackpad));
-                            memset(&wheelState, 0, sizeof(wheelState));
-                            printf("Trackpad mode: %s\n", trackpad_mode ? "ON" : "OFF");
-                        } else if (sym == SDLK_RIGHTBRACKET) {
-                            deviceIndex = (deviceIndex + 1) % DeviceProfiles_Count();
-                            switchDevice(deviceIndex, &wheelState, &trackpad);
-                        } else if (sym == SDLK_LEFTBRACKET) {
-                            deviceIndex = (deviceIndex + DeviceProfiles_Count() - 1) % DeviceProfiles_Count();
-                            switchDevice(deviceIndex, &wheelState, &trackpad);
-                        } else {
-                            handleKeyEvent(event.key.keysym, &uiState, currentTime);
-                        }
+                case SDL_KEYDOWN: {
+                    SDL_Keycode sym = event.key.keysym.sym;
+                    bool repeat = event.key.repeat != 0;
+                    if (sym == SDLK_t && !repeat) {
+                        trackpad_mode = !trackpad_mode;
+                        memset(&trackpad, 0, sizeof(trackpad));
+                        memset(&wheelState, 0, sizeof(wheelState));
+                        printf("Trackpad mode: %s\n", trackpad_mode ? "ON" : "OFF");
+                    } else if (sym == SDLK_RIGHTBRACKET && !repeat) {
+                        deviceIndex = (deviceIndex + 1) % DeviceProfiles_Count();
+                        switchDevice(deviceIndex, &uiState, &wheelState, &trackpad);
+                    } else if (sym == SDLK_LEFTBRACKET && !repeat) {
+                        deviceIndex = (deviceIndex + DeviceProfiles_Count() - 1) % DeviceProfiles_Count();
+                        switchDevice(deviceIndex, &uiState, &wheelState, &trackpad);
+                    } else {
+                        handleKeyDown(sym, repeat, currentTime);
+                    }
+                    break;
+                }
+                case SDL_KEYUP:
+                    if (keyToButton(event.key.keysym.sym) != 0) {
+                        handleButtonRelease(keyToButton(event.key.keysym.sym), currentTime);
                     }
                     break;
                 case SDL_MOUSEBUTTONDOWN:
                     if (trackpad_mode) {
-                        handleTrackpadMouseButtonDown(&event.button, &uiState, &trackpad, currentTime);
+                        handleTrackpadMouseButtonDown(&event.button, &trackpad, currentTime);
                     } else {
-                        handleMouseButtonDown(&event.button, &uiState, &wheelState, currentTime);
+                        handleMouseButtonDown(&event.button, &wheelState, currentTime);
                     }
                     break;
                 case SDL_MOUSEBUTTONUP:
                     if (trackpad_mode) {
-                        handleTrackpadMouseButtonUp(&event.button, &uiState, &trackpad, currentTime);
+                        handleTrackpadMouseButtonUp(&event.button, &trackpad, currentTime);
                     } else {
-                        handleMouseButtonUp(&event.button, &uiState, &wheelState, currentTime);
+                        handleMouseButtonUp(&event.button, &wheelState, currentTime);
                     }
                     break;
                 case SDL_MOUSEMOTION:
                     if (trackpad_mode) {
-                        handleTrackpadMouseMotion(&event.motion, &uiState, &trackpad, currentTime);
+                        handleTrackpadMouseMotion(&event.motion, &trackpad, currentTime);
                     } else if (event.motion.state & SDL_BUTTON_LMASK) {
-                        handleMouseMotion(&event.motion, &uiState, &wheelState, currentTime);
+                        handleMouseMotion(&event.motion, &wheelState, currentTime);
                     }
                     break;
                 case SDL_MOUSEWHEEL:
                     if (event.wheel.y > 0) {
-                        handleRotation(&uiState, -1, currentTime);
+                        handleRotation(-1, currentTime);
                     } else if (event.wheel.y < 0) {
-                        handleRotation(&uiState, 1, currentTime);
+                        handleRotation(1, currentTime);
                     }
                     break;
                 default:
                     break;
             }
         }
+        handleMouseHold(&wheelState, currentTime);
 
         processUIEvents(&uiState, currentTime);
-
-        // Update playback time/progress once per frame
         (void)updateNowPlaying(&uiState);
-        Display_RenderBackground();
+        (void)Artwork_TakeNews(); /* every frame is drawn anyway */
         MenuRenderer_Render(&uiState, currentTime);
-        Display_RenderClickWheel(wheelState.leftDown ? wheelState.activeButton : 0);
-        Display_Present();
-        SDL_Delay(16);
+        SimWindow_Show(wheelState.leftDown ? wheelState.activeButton : 0);
+        if (scripted && !runScript(&script, currentTime)) {
+            running = false;
+        }
+        SDL_Delay(8);
     }
 
-    Display_Shutdown();
+    if (!scripted) {
+        PlayingMemory_Save();
+        Settings_Save();
+    }
+    Artwork_Stop();
+    SDL_AtomicSet(&g_artworkQuit, 1);
+    wakeArtwork();
+    SDL_WaitThread(artwork, NULL);
+    SDL_DestroySemaphore(g_artworkWanted);
     SimAudio_Shutdown();
+    SimWindow_Close();
+    SDL_free(prefs);
     SDL_Quit();
     return 0;
 }
