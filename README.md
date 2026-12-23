@@ -4,37 +4,53 @@ A modern reimagining of the iPod mini, built with premium components and focused
 
 ## Project Status: Early Development 🚧
 
-Currently in the early stages of development, focusing on core embedded systems and hardware integration. The project uses the STM32H743 microcontroller for smooth performance with low power consumption and the ESS ES9038Q2M DAC to deliver exceptional audio quality.
+There is a board design and firmware for it, but no hardware has been built yet. The desktop simulator plays music today.
 
-### Current Focus Areas
-- Audio playback pipeline implementation
-- Basic UI state machine development
-- Square trackpad input integration (tap zones + scroll)
-- Hardware abstraction layer
-- Core platform drivers (I2C, GPIO, DMA, I2S)
+- **Board**: [`hardware/`](hardware/README.md), a 43.6 x 87.5 mm board that fits a second-generation iPod mini shell on paper. Designed and rule-checked, not fabricated.
+- **Firmware**: builds for that board. Its drivers are tested on a computer against models of the chips, never on real ones.
+- **Simulator**: the same menus, audio pipeline and decoders on your desktop.
 
-### Prototype Hardware (2026 refresh)
-- MCU dev board: STM32 NUCLEO-H753ZI (preferred) or NUCLEO-H743ZI2 (original target; often listed as obsolete)
-- Audio: WM8960 I2S codec module (I2C control) for the prototype; ESS ES9038Q2M is the premium production DAC
-- Input: Azoteq IQS550-based I2C trackpad module + single click switch
+### Hardware
 
-#### Audio codec (build-time selectable)
-The audio pipeline talks only to the portable `AudioCodec_*` HAL
-(`include/nuno/audio_codec.h`), so the DAC is swappable at firmware build time:
+| Part | Chip | Driver |
+|---|---|---|
+| Processor | STM32U5A5ZJ (Cortex-M33, 160 MHz) | `src/platform/` |
+| DAC and headphone amp | CS43131 | `src/drivers/cs43131/` |
+| Display | ER-TFT1.69-3, 280 x 240 colour (ST7789) | `src/drivers/st7789/` |
+| Click wheel | IQS7222A, plus five buttons and a hold switch | `src/drivers/iqs7222a/`, `src/core/input/` |
+| Charger | BQ25622 | `src/drivers/bq25622/` |
+| Fuel gauge | MAX17048 | `src/drivers/max17048/` |
+| Storage | microSD, FAT32 or exFAT | `src/platform/sd_card.c` |
+| USB drive | built into the processor, up to 480 Mbit/s | `src/platform/usb_drive.c`, TinyUSB |
+
+This replaces the earlier Nucleo-H743 + WM8960 + IQS550 trackpad prototype. Its drivers (`src/drivers/wm8960`, `src/drivers/es9038q2m`, `src/platform/input/trackpad.c`) and tests (`tests/drivers`, `tests/platform`) are still in the tree but no longer built.
+
+## Firmware
+
+You need CMake, Ninja and the Arm GNU toolchain (`arm-none-eabi-gcc`), on your `PATH` or passed as `-DARM_GCC_DIR=/path/to/bin`.
 
 ```bash
-cmake -S . -B build -DBUILD_SIM=OFF -DNUNO_CODEC=WM8960     # prototype (default)
-cmake -S . -B build -DBUILD_SIM=OFF -DNUNO_CODEC=ES9038Q2M  # premium production DAC
+git submodule update --init --depth 1 external/stm32u5xx_hal_driver external/cmsis_device_u5 external/cmsis_core external/FreeRTOS external/fatfs external/tinyusb
+cmake -S . -B build-fw -G Ninja -DBUILD_SIM=OFF
+cmake --build build-fw
 ```
 
-- `WM8960` → `src/drivers/wm8960/wm8960.c` — cheap integrated codec, simple to
-  bring up; the current prototype choice.
-- `ES9038Q2M` → `src/drivers/es9038q2m/es9038q2m_codec.c` — flagship ESS SABRE
-  DAC (an adapter over the `ES9038Q2M_*` driver); the premium target, but needs
-  a clean analog supply + master clock and is untested on-device.
+This writes `nuno-firmware.elf`, `.hex` and `.bin` to `build-fw/`. Flash the board through J6 with an SWD probe and a Tag-Connect TC2030-NL cable, or over USB with the chip's built-in bootloader (join TP1 to +3V3 while powering up).
 
-The simulator always uses a stub codec, so this option only affects firmware
-builds.
+**Music:** put MP3 and FLAC files anywhere on a FAT32 or exFAT microSD card, in folders up to eight deep. Artist, album, title and track number come from the files' tags. The player opens every file the first time it sees a card, then remembers the result until the files change. It has room for roughly 10,000 songs.
+
+**USB:** connect the player to a computer while it is switched on and the card appears as a drive. Playback stops until you eject it or pull the cable. **Always eject first**, or the last files you copied may be damaged. On a charger it plays as normal.
+
+**Controls:** the wheel scrolls, or sets the volume in Now Playing. Hold Play for 2.5 seconds to switch off, and for one second to switch on. The screen goes dark after 15 seconds; any button or the wheel wakes it. Pulling out the headphones pauses. With the screen dark and nothing playing the processor stops its clocks to save power. After 10 idle minutes on battery the player switches itself off.
+
+## Tests
+
+The drivers, controls, music list, playback, USB drive, audio output ring and drawing code are tested on your computer. This also builds the simulator, so it needs SDL2 (see below).
+
+```bash
+git submodule update --init --depth 1 external/unity external/tinyusb
+cmake -S . -B build && cmake --build build && ctest --test-dir build
+```
 
 ## Simulator Quick Start
 
@@ -51,6 +67,8 @@ You can exercise the UI and menu flow locally without the embedded toolchain by 
 3. Launch the simulator:
    ```bash
    ./build/nuno-sim                 # default device (iPod mini)
+   ./build/nuno-sim --device nuno-mini   # the real board's screen and layout
+   ./build/nuno-sim --music ~/Music  # your own MP3 and FLAC files
    ./build/nuno-sim --device ipod-5g
    ./build/nuno-sim --list          # list available device skins
    ```
@@ -80,6 +98,7 @@ much more of the body).
 
 Current lineup:
 
+- This project's own board: `nuno-mini`
 - Full-size: `ipod-1g`, `ipod-2g`, `ipod-3g`, `ipod-4g`, `ipod-photo`,
   `ipod-5g`, `ipod-classic`
 - iPod mini: `ipod-mini`, plus the anodized colour variants `ipod-mini-blue`,
@@ -122,27 +141,27 @@ engine renders each generation authentically:
 
 ## Sample Music Library
 
-The repository bundles a small public-domain library so you can exercise the audio stack without any setup. The tracks live under `assets/music/bach/open-goldberg-variations/` and come from Kimiko Ishizaka’s CC0 recording of J.S. Bach’s *Goldberg Variations*. In the simulator, navigate to `Music → Songs` to browse the bundled playlist and press the centre button to drill into `Now Playing`. Drop additional audio files anywhere beneath `assets/music/` and update `src/core/audio/music_catalog.c` if you want them to appear in the queue.
+The repository bundles a small public-domain library so you can exercise the audio stack without any setup. The tracks live under `assets/music/bach/open-goldberg-variations/` and come from Kimiko Ishizaka’s CC0 recording of J.S. Bach’s *Goldberg Variations*. In the simulator, navigate to `Music → Songs` to browse them and press the centre button to play one. MP3 and FLAC files you add anywhere beneath `assets/music/` appear the next time it starts.
 
 ## Features (Planned)
 
 ### Audio
-- High-end ESS ES9038Q2M DAC
-- Support for multiple formats (MP3, AAC, ALAC, FLAC, WAV)
-- Gapless playback
+- CS43131 DAC with built-in headphone amplifier
+- MP3 and FLAC, played without gaps (done); AAC, ALAC and WAV
 
 ### Interface
 - Classic Click Wheel navigation
-- High-contrast monochrome display
+- 1.69" colour display
 - Smooth scrolling and responsive UI
 
 ### Storage
-- Multiple capacity options (planned: 512GB - 4TB)
-- Fast music database to support large libraries
+- microSD cards up to 2 TB
+- Browsing by artist, album and song (done)
+- Loading music over USB (done, untested on hardware)
 
 ### Power Management
 - Intelligent battery management
-- USB-C PD quick charging support
+- USB-C charging
 
 ## Dependencies
 

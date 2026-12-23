@@ -4,8 +4,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "nuno/music_catalog.h"
+
 bool SimAudio_Init(void);
-bool SimAudio_PlayTrack(void *context, size_t track_index);
+/* A PlayTrackHandler for the menus. */
+bool SimAudio_PlayTrack(void *context, const MusicList *list, size_t row);
 void SimAudio_Shutdown(void);
 
 #endif /* NUNO_SIM_AUDIO_CONTROLLER_H */

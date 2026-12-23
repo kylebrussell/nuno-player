@@ -3,7 +3,6 @@
 #include "nuno/audio_buffer.h"
 #include "nuno/audio_pipeline.h"
 #include "nuno/dma.h"
-#include "nuno/music_library.h"
 
 #include <stdio.h>
 
@@ -33,7 +32,7 @@ bool SimAudio_Init(void) {
     return true;
 }
 
-bool SimAudio_PlayTrack(void *context, size_t track_index) {
+bool SimAudio_PlayTrack(void *context, const MusicList *list, size_t row) {
     (void)context;
 
     if (!g_audio_initialised) {
@@ -42,18 +41,7 @@ bool SimAudio_PlayTrack(void *context, size_t track_index) {
         }
     }
 
-    printf("Playing track %zu\n", track_index);
-    if (!AudioPipeline_PlayTrack(track_index)) {
-        return false;
-    }
-
-    // Start streaming to the audio device
-    if (!DMA_StartTransfer(AudioBuffer_GetBuffer(), AUDIO_BUFFER_SIZE)) {
-        printf("DMA_StartTransfer failed\n");
-        return false;
-    }
-
-    return true;
+    return AudioPipeline_PlayList(list, row);
 }
 
 void SimAudio_Shutdown(void) {

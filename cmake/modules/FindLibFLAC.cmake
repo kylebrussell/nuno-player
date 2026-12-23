@@ -26,8 +26,7 @@ add_library(libflac STATIC
 
 target_compile_definitions(libflac PRIVATE
     FLAC__NO_DLL
-    HAVE_CONFIG_H
-    FLAC__NO_ASM
+    HAVE_CONFIG_H # the vendored config.h already defines FLAC__NO_ASM
     FLAC__HAS_OGG=0
     PACKAGE_VERSION="1.4.3"
 )

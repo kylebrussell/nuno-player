@@ -1,43 +1,95 @@
 #ifndef NUNO_BOARD_CONFIG_H
 #define NUNO_BOARD_CONFIG_H
 
-#include "nuno/stm32h7xx_hal.h"
+#include "stm32u5xx_hal.h"
 
 /*
- * Prototype target: STM32 NUCLEO-H743ZI2
- * - Trackpad + audio codec control share I2C1
- * - Audio data uses I2S2 (SPI2 in I2S mode)
- * - Trackpad click uses a single GPIO input
+ * nuno-mini board rev C: STM32U5A5ZJT6Q.
+ *
+ * Each pin expands to "port, pin", so it can be passed straight to functions
+ * such as HAL_GPIO_ReadPin(BOARD_PIN_LCD_TE). Names match the schematic nets
+ * (hardware/gen/design.py).
  */
 
-/* Shared I2C bus (trackpad + codec control) */
-#define NUNO_I2C_INSTANCE        I2C1
-#define NUNO_I2C_SCL_GPIO_PORT   GPIOB
-#define NUNO_I2C_SCL_PIN         GPIO_PIN_8
-#define NUNO_I2C_SDA_GPIO_PORT   GPIOB
-#define NUNO_I2C_SDA_PIN         GPIO_PIN_9
+/* Audio. Port G pins 2..8 run at 1.8 V from VDDIO2, like the DAC. */
+#define BOARD_PIN_I2S_SCLK     GPIOG, GPIO_PIN_2   /* SAI2_SCK_B, from the DAC */
+#define BOARD_PIN_I2S_LRCK     GPIOG, GPIO_PIN_3   /* SAI2_FS_B, from the DAC */
+#define BOARD_PIN_I2S_SDATA    GPIOG, GPIO_PIN_5   /* SAI2_SD_B */
+#define BOARD_PIN_DAC_INT_N    GPIOG, GPIO_PIN_6
+#define BOARD_PIN_I2C3_SCL     GPIOG, GPIO_PIN_7
+#define BOARD_PIN_I2C3_SDA     GPIOG, GPIO_PIN_8
+#define BOARD_PIN_DAC_RESET_N  GPIOD, GPIO_PIN_15
 
-/* Trackpad module (Azoteq IQS550 family) */
-#define NUNO_TRACKPAD_I2C_ADDR   0x74u /* 7-bit default address */
-#define NUNO_TRACKPAD_INT_PORT   GPIOA
-#define NUNO_TRACKPAD_INT_PIN    GPIO_PIN_1 /* optional */
+/* microSD on SDMMC1 */
+#define BOARD_PIN_SD_D0        GPIOC, GPIO_PIN_8
+#define BOARD_PIN_SD_D1        GPIOC, GPIO_PIN_9
+#define BOARD_PIN_SD_D2        GPIOC, GPIO_PIN_10
+#define BOARD_PIN_SD_D3        GPIOC, GPIO_PIN_11
+#define BOARD_PIN_SD_CLK_MCU   GPIOC, GPIO_PIN_12
+#define BOARD_PIN_SD_CMD       GPIOD, GPIO_PIN_2
+#define BOARD_PIN_SD_PWR_EN    GPIOD, GPIO_PIN_0
+#define BOARD_PIN_SD_DET_N     GPIOD, GPIO_PIN_1
 
-/* Trackpad mechanical click switch */
-#define NUNO_TRACKPAD_CLICK_PORT GPIOC
-#define NUNO_TRACKPAD_CLICK_PIN  GPIO_PIN_13 /* pull-up, active low */
+/* Display on SPI1, backlight on TIM2 channel 3 */
+#define BOARD_PIN_LCD_TE       GPIOE, GPIO_PIN_10
+#define BOARD_PIN_LCD_RST_N    GPIOE, GPIO_PIN_11
+#define BOARD_PIN_LCD_CS_N     GPIOE, GPIO_PIN_12
+#define BOARD_PIN_LCD_SCK      GPIOE, GPIO_PIN_13
+#define BOARD_PIN_LCD_DC       GPIOE, GPIO_PIN_14
+#define BOARD_PIN_LCD_MOSI     GPIOE, GPIO_PIN_15
+#define BOARD_PIN_LCD_BL       GPIOB, GPIO_PIN_10
 
-/* Audio output (WM8960 I2S codec module) */
-#define NUNO_I2S_INSTANCE        SPI2
-#define NUNO_I2S_WS_PORT         GPIOB
-#define NUNO_I2S_WS_PIN          GPIO_PIN_12
-#define NUNO_I2S_SCK_PORT        GPIOB
-#define NUNO_I2S_SCK_PIN         GPIO_PIN_13
-#define NUNO_I2S_SD_PORT         GPIOB
-#define NUNO_I2S_SD_PIN          GPIO_PIN_15
-#define NUNO_I2S_MCK_PORT        GPIOC
-#define NUNO_I2S_MCK_PIN         GPIO_PIN_6
+/* Wheel, charger and fuel gauge share I2C1 */
+#define BOARD_PIN_I2C1_SCL     GPIOB, GPIO_PIN_8
+#define BOARD_PIN_I2C1_SDA     GPIOB, GPIO_PIN_9
+#define BOARD_PIN_TOUCH_RDY    GPIOE, GPIO_PIN_0
+#define BOARD_PIN_TOUCH_RST_N  GPIOE, GPIO_PIN_1
+#define BOARD_PIN_CHG_INT_N    GPIOE, GPIO_PIN_2
+#define BOARD_PIN_CHG_PG_N     GPIOE, GPIO_PIN_6
+#define BOARD_PIN_GAUGE_ALRT_N GPIOF, GPIO_PIN_8
 
-/* WM8960 I2C address (7-bit) */
-#define NUNO_CODEC_I2C_ADDR      0x1Au
+/* USB 2.0 high speed */
+#define BOARD_PIN_USB_DM       GPIOA, GPIO_PIN_11
+#define BOARD_PIN_USB_DP       GPIOA, GPIO_PIN_12
+
+/* Rails and USB-C current advertisement (ADC1 inputs 3 and 4) */
+#define BOARD_PIN_EN_1V8       GPIOE, GPIO_PIN_4
+#define BOARD_PIN_EN_4V        GPIOE, GPIO_PIN_5
+#define BOARD_PIN_USB_CC1      GPIOC, GPIO_PIN_2
+#define BOARD_PIN_USB_CC2      GPIOC, GPIO_PIN_3
+
+/* Controls */
+#define BOARD_PIN_BTN_CENTER   GPIOC, GPIO_PIN_13
+#define BOARD_PIN_BTN_PREV     GPIOE, GPIO_PIN_3
+#define BOARD_PIN_BTN_MENU     GPIOD, GPIO_PIN_7
+#define BOARD_PIN_BTN_NEXT     GPIOD, GPIO_PIN_4
+#define BOARD_PIN_BTN_PLAY     GPIOD, GPIO_PIN_5
+#define BOARD_PIN_HOLD_N       GPIOF, GPIO_PIN_11
+
+/*
+ * Interrupt priorities (0 = most urgent). Handlers that call FreeRTOS must sit
+ * at 5 or below, see configMAX_SYSCALL_INTERRUPT_PRIORITY.
+ */
+#define BOARD_IRQ_PRIORITY_AUDIO 5u
+#define BOARD_IRQ_PRIORITY_SD    6u
+#define BOARD_IRQ_PRIORITY_USB   6u
+#define BOARD_IRQ_PRIORITY_LCD   7u
+#define BOARD_IRQ_PRIORITY_INPUT 8u
+
+/* Configure one pin for a peripheral. */
+void Board_PinAlternate(GPIO_TypeDef *port, uint32_t pin, uint32_t function,
+                        uint32_t mode, uint32_t pull, uint32_t speed);
+
+/* 160 MHz from the 16 MHz crystal, plus the peripheral clocks. */
+void Board_ClockInit(void);
+/* The part of it that has to be repeated after Stop 2. */
+void Board_StartClocks(void);
+
+/* Call `edge` from an interrupt whenever one of the platform inputs changes,
+ * which also wakes the processor from Stop 2. */
+void Board_WatchInputs(void (*edge)(uint8_t platform_pin));
+
+/* Unrecoverable error: stop in the debugger if there is one, else restart. */
+void Board_Fault(void) __attribute__((noreturn));
 
 #endif /* NUNO_BOARD_CONFIG_H */

@@ -73,6 +73,7 @@ typedef struct {
     int               width;       /* logical pixels                   */
     int               height;
     DisplayColorModel colorModel;
+    int               cornerRadius; /* glass corner radius, 0 = square  */
     /* Top-left of the screen within the chassis canvas (sim only). */
     int               originX;
     int               originY;
@@ -86,6 +87,8 @@ typedef struct {
     int textHeight;   /* glyph cell height used for vertical centering */
     int textMargin;
     int fontScale;    /* integer glyph magnification (1, 2, ...)       */
+    int edgeInset;    /* rows the case may hide at the top and bottom; the
+                       * title bar's height includes them. 0 = none     */
 } UiMetrics;
 
 /* ------------------------------------------------------------------ */
@@ -205,5 +208,9 @@ const DeviceProfile *DeviceProfiles_Get(size_t index);
 const DeviceProfile *DeviceProfiles_FindById(const char *id);
 /* The profile used when none is requested (the iPod mini, NUNO's muse). */
 const DeviceProfile *DeviceProfiles_Default(void);
+
+/* The real NUNO board (hardware/). The firmware always uses this profile; the
+ * simulator lists it as "nuno-mini" next to the iPods. */
+const DeviceProfile *NunoMini_GetProfile(void);
 
 #endif /* NUNO_DEVICE_PROFILE_H */

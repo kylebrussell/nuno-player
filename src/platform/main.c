@@ -1,196 +1,583 @@
-#include "nuno/gpio.h"
-#include "nuno/platform.h"
 #include "nuno/audio_buffer.h"
+#include "nuno/audio_pipeline.h"
+#include "nuno/audio_task.h"
+#include "nuno/board_config.h"
+#include "nuno/controls.h"
+#include "nuno/cs43131.h"
+#include "nuno/display.h"
 #include "nuno/dma.h"
-#include "nuno/trackpad.h"
+#include "nuno/filesystem.h"
+#include "nuno/input.h"
+#include "nuno/input_mapper.h"
+#include "nuno/iqs7222a.h"
+#include "nuno/music_library.h"
+#include "nuno/platform.h"
+#include "nuno/power.h"
+#include "nuno/screen.h"
+#include "nuno/sd_card.h"
+#include "nuno/sleep.h"
+#include "nuno/usb_drive.h"
+#include "nuno/usb_share.h"
+
+#include "menu_renderer.h"
+#include "ui_state.h"
+#include "ui_tasks.h"
+
 #include "FreeRTOS.h"
 #include "task.h"
 
-#include "ui_tasks.h"       // For UI functions and definitions
-#include "ui_state.h"       // UI state and menu definitions
-#include "menu_renderer.h"  // UI renderer interface
-#include "nuno/input_mapper.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
 
-// Error handler function prototype
-static void Error_Handler(void);
+/*
+ * nuno-mini firmware. Five tasks:
+ *
+ *   AudioProd  decodes ahead of the DMA (audio_task.c)
+ *   Charger    sets the input current on each USB power change
+ *   Input      reads the wheel and buttons every 10 ms while they are in use
+ *   USB        serves the card to a computer (usb_drive.c)
+ *   App        everything else: start-up, menus, screen, card, battery
+ *
+ * On battery with the screen dark and nothing playing they all wait, and
+ * the processor switches its clocks off until an input changes (sleep.c).
+ */
 
-// Audio processing task prototype
-static void AudioProcessingTask(void *parameters);
-static void UITask(void *parameters);
-static void InputTask(void *parameters);
+#define APP_STACK_WORDS     (40u * 1024u / sizeof(StackType_t)) /* opens and decodes files */
+#define APP_PRIORITY        (tskIDLE_PRIORITY + 1)
+#define INPUT_STACK_WORDS   (3u * 1024u / sizeof(StackType_t))
+#define INPUT_PRIORITY      (tskIDLE_PRIORITY + 2)
+#define CHARGER_STACK_WORDS (2u * 1024u / sizeof(StackType_t))
+#define CHARGER_PRIORITY    (tskIDLE_PRIORITY + 2)
 
-// Constants for task configuration
-#define AUDIO_TASK_STACK_SIZE     (configMINIMAL_STACK_SIZE * 2)
-#define AUDIO_TASK_PRIORITY       (tskIDLE_PRIORITY + 2)
-#define UI_TASK_STACK_SIZE        (configMINIMAL_STACK_SIZE * 3)
-#define UI_TASK_PRIORITY          (tskIDLE_PRIORITY + 1)
-#define INPUT_TASK_STACK_SIZE     (configMINIMAL_STACK_SIZE * 2)
-#define INPUT_TASK_PRIORITY       (tskIDLE_PRIORITY + 2)
+#define INPUT_PERIOD_MS       10u
+#define WHEEL_SILENCE_MS      150u
+#define WHEEL_RETRY_MS        5000u
 
-int main(void) {
-    // Initialize HAL Library
-    if (HAL_Init() != HAL_OK) {
-        Error_Handler();
+#define BACKLIGHT_PERCENT     80u
+#define SCREEN_TIMEOUT_MS     15000u
+#define AUTO_OFF_MS           (10u * 60u * 1000u) /* idle, not playing, on battery */
+#define HOUSEKEEPING_MS       1000u
+#define RESTING_CHECK_MS      30000u /* the same, while the processor is stopped */
+#define CARD_RETRY_MS         5000u
+#define MESSAGE_MS            2000u
+
+/* How long to stay awake after an input changed, and how long the 5 V input must
+ * be steady before it counts. */
+#define SETTLE_MS             1000u
+#define CABLE_STEADY_MS       200u
+
+static TaskHandle_t s_app_task = NULL;
+static TaskHandle_t s_input_task = NULL;
+static TaskHandle_t s_charger_task = NULL;
+static atomic_uint s_edge_ms;      /* last change of any input */
+static atomic_uint s_plug_edge_ms; /* last change of the card slot or 5 V input */
+static atomic_uint s_last_activity_ms;
+static atomic_bool s_power_off_requested;
+static atomic_bool s_screen_on;
+
+/* Runs in an interrupt, which is also what ends Stop 2. */
+static void input_edge(uint8_t pin) {
+    BaseType_t woken = pdFALSE;
+    uint32_t now = HAL_GetTick();
+    atomic_store(&s_edge_ms, now);
+    vTaskNotifyGiveFromISR(s_input_task, &woken);
+    if (pin == PLATFORM_PIN_USB_POWER_N) {
+        vTaskNotifyGiveFromISR(s_charger_task, &woken);
     }
-
-    // Configure the system clock
-    SystemClock_Config();
-
-    // Initialize GPIOs
-    GPIO_Init();
-
-    // Initialize I2C (shared by trackpad + codec control)
-    if (!platform_i2c_init()) {
-        Error_Handler();
+    if (pin == PLATFORM_PIN_SD_DETECT_N || pin == PLATFORM_PIN_USB_POWER_N) {
+        atomic_store(&s_plug_edge_ms, now);
+        vTaskNotifyGiveFromISR(s_app_task, &woken);
     }
-
-    // Initialize DMA for audio transfer
-    if (!DMA_Init()) {
-        Error_Handler();
-    }
-
-    // Initialize Audio Buffer subsystem
-    if (!AudioBuffer_Init()) {
-        Error_Handler();
-    }
-
-    // (Optional) Initialize display hardware here so that
-    // Display_Clear, Display_Update, etc. are ready to use.
-    // For example: Display_Init();
-
-    // If your menu renderer has its own initialization routine:
-    if (!MenuRenderer_Init()) {
-        Error_Handler();
-    }
-
-    // Create the audio processing task
-    TaskHandle_t audioTaskHandle;
-    BaseType_t xReturned = xTaskCreate(
-        AudioProcessingTask,
-        "AudioProc",
-        AUDIO_TASK_STACK_SIZE,
-        NULL,
-        AUDIO_TASK_PRIORITY,
-        &audioTaskHandle
-    );
-
-    if (xReturned != pdPASS) {
-        Error_Handler();
-    }
-
-    // Create the UI task that handles UI events and rendering
-    TaskHandle_t uiTaskHandle;
-    xReturned = xTaskCreate(
-        UITask,
-        "UI_Task",
-        UI_TASK_STACK_SIZE,
-        NULL,
-        UI_TASK_PRIORITY,
-        &uiTaskHandle
-    );
-    if (xReturned != pdPASS) {
-        Error_Handler();
-    }
-
-    // Create the input task that polls the trackpad
-    TaskHandle_t inputTaskHandle;
-    xReturned = xTaskCreate(
-        InputTask,
-        "InputTask",
-        INPUT_TASK_STACK_SIZE,
-        NULL,
-        INPUT_TASK_PRIORITY,
-        &inputTaskHandle
-    );
-    if (xReturned != pdPASS) {
-        Error_Handler();
-    }
-
-    // Start the scheduler
-    vTaskStartScheduler();
-
-    // Should never get here unless there's insufficient RAM
-    Error_Handler();
-    
-    return 0;
+    portYIELD_FROM_ISR(woken);
 }
 
-static void AudioProcessingTask(void *parameters) {
-    (void)parameters; // Prevent unused parameter warning
-
-    /*
-     * Unified playback model: the DMA transfer-complete ISR calls
-     * AudioBuffer_Done() (flip + wake), and the audio producer task started by
-     * DMA_Init (AudioTask_Start) calls AudioBuffer_Service() to decode off the
-     * ISR. This task only kicks off the initial transfer; it must NOT poll and
-     * call AudioBuffer_ProcessComplete()/Done() (that would double-advance the
-     * buffer the ISR already flips, and re-introduce decode off the producer).
-     */
-    if (!DMA_StartTransfer(AudioBuffer_GetBuffer(), AUDIO_BUFFER_SIZE)) {
-        Error_Handler();
-    }
-
-    vTaskSuspend(NULL);  // playback is driven by the ISR + audio producer task
-}
-
-// The UI task integrates UI event processing and renders the UI at a fixed interval.
-static void UITask(void *parameters) {
-    (void)parameters; // Prevent unused parameter warning
-
-    UIState uiState;
-    // Initialize UI state using our UI system setup function
-    initUIState(&uiState);
-
-    // Optional: Initialize additional UI components (e.g., track info, volume) here.
-
+/* Keep charging independent of prolonged card scans in the App task. The
+ * first notification follows Board_WatchInputs, then each power-good edge
+ * interrupts the timed wait, including edges during a previous update. */
+static void charger_task(void *parameters) {
+    (void)parameters;
+    TickType_t wait = portMAX_DELAY;
     for (;;) {
-        // Get the current time (in milliseconds) from the FreeRTOS tick count
-        // Adjust with your tick frequency (if configTICK_RATE_HZ is not 1000)
-        uint32_t currentTime = xTaskGetTickCount() * (1000 / configTICK_RATE_HZ);
-
-        InputMapper_ProcessEvents(&uiState, currentTime);
-
-        // Process any UI events (from buttons, rotation, etc.)
-        // In a real application, events might come from an ISR or queue.
-        processUIEvents(&uiState, currentTime);
-
-        // Render the UI with the current state and animations
-        MenuRenderer_Render(&uiState, currentTime);
-
-        // Delay to limit the refresh rate. Adjust delay as needed for smooth animations.
-        vTaskDelay(pdMS_TO_TICKS(16)); // ~60 FPS refresh rate
+        bool changed = ulTaskNotifyTake(pdTRUE, wait) != 0u;
+        uint32_t wait_ms = Power_ServiceCharger(changed);
+        wait = wait_ms ? pdMS_TO_TICKS(wait_ms) : portMAX_DELAY;
     }
 }
 
-static void InputTask(void *parameters) {
+/* --- Input task ------------------------------------------------------- */
+
+static uint8_t read_buttons(void) {
+    static const struct {
+        uint8_t pin;
+        uint8_t control;
+    } map[] = {
+        { PLATFORM_PIN_BTN_MENU_N,   CONTROL_MENU },
+        { PLATFORM_PIN_BTN_NEXT_N,   CONTROL_NEXT },
+        { PLATFORM_PIN_BTN_PLAY_N,   CONTROL_PLAY },
+        { PLATFORM_PIN_BTN_PREV_N,   CONTROL_PREV },
+        { PLATFORM_PIN_BTN_CENTER_N, CONTROL_CENTER },
+    };
+    uint8_t buttons = 0u;
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i) {
+        if (!platform_gpio_read(map[i].pin)) {
+            buttons |= map[i].control;
+        }
+    }
+    return buttons;
+}
+
+typedef struct {
+    bool ready;
+    bool touched;
+    uint32_t last_ms; /* last sample, or last attempt to start the chip */
+} Wheel;
+
+static void read_wheel(Wheel *wheel, ControlsInput *input, uint32_t now) {
+    if (!wheel->ready) {
+        if (now - wheel->last_ms >= WHEEL_RETRY_MS) {
+            wheel->ready = IQS7222A_Init();
+            wheel->last_ms = now;
+        }
+        return;
+    }
+
+    IQS7222A_Sample sample;
+    if (IQS7222A_Ready() && IQS7222A_Read(&sample)) {
+        input->wheel_fresh = true;
+        input->wheel_touched = sample.touched;
+        input->north = sample.pads.north;
+        input->east = sample.pads.east;
+        input->south = sample.pads.south;
+        input->west = sample.pads.west;
+        wheel->touched = sample.touched;
+        wheel->last_ms = now;
+        if (sample.needs_init) {
+            /* It reset itself and lost its settings. */
+            wheel->ready = IQS7222A_Init();
+        }
+    } else if (wheel->touched && now - wheel->last_ms >= WHEEL_SILENCE_MS) {
+        /* The chip only talks while touched, so silence means a lifted finger. */
+        wheel->touched = false;
+        input->wheel_fresh = true;
+        input->wheel_touched = false;
+    }
+}
+
+static void input_task(void *parameters) {
     (void)parameters;
 
-    if (!Trackpad_Init()) {
-        Error_Handler();
-    }
+    Controls controls;
+    Controls_Init(&controls, read_buttons());
+    Wheel wheel = { .ready = IQS7222A_Init(), .last_ms = platform_get_time_ms() };
 
+    TickType_t wake = xTaskGetTickCount();
+    bool resting = false;
     for (;;) {
-        Trackpad_Poll();
-        vTaskDelay(pdMS_TO_TICKS(10)); // 100 Hz polling
+        if (resting) {
+            /* Until an input changes. A missing wheel is still looked for. */
+            ulTaskNotifyTake(pdTRUE, wheel.ready ? portMAX_DELAY : pdMS_TO_TICKS(WHEEL_RETRY_MS));
+            wake = xTaskGetTickCount();
+        } else {
+            vTaskDelayUntil(&wake, pdMS_TO_TICKS(INPUT_PERIOD_MS));
+        }
+
+        uint32_t now = platform_get_time_ms();
+        ControlsInput input = {
+            .buttons = read_buttons(),
+            .hold = !platform_gpio_read(PLATFORM_PIN_HOLD_N),
+        };
+        read_wheel(&wheel, &input, now);
+
+        ControlsOutput output =
+            Controls_Update(&controls, &input, atomic_load(&s_screen_on), now);
+        if (output.activity) {
+            atomic_store(&s_last_activity_ms, now);
+        }
+        if (output.power_off) {
+            atomic_store(&s_power_off_requested, true);
+        }
+        if (output.activity || output.power_off || Input_GetPendingCount() > 0u) {
+            xTaskNotifyGive(s_app_task);
+        }
+
+        bool quiet = input.hold || (input.buttons == 0u && !wheel.touched);
+        resting = quiet && !output.activity && !atomic_load(&s_screen_on) &&
+                  now - atomic_load(&s_edge_ms) >= SETTLE_MS;
     }
 }
 
-static void Error_Handler(void) {
-    // Disable interrupts
-    __disable_irq();
-    
-    // Optional: Indicate the error (e.g., blink an LED)
-    
-    // Infinite loop
-    while (1) {
-        // Could add watchdog reset here if needed
-    
+/* --- App task --------------------------------------------------------- */
+
+static UIState s_ui;
+static bool s_audio_ready = false;
+static bool s_headphones = false;
+static const char *s_message = NULL; /* shown over the menu for a moment */
+static uint32_t s_message_ms = 0u;
+static bool s_dirty = true;
+static bool s_cable = false;         /* 5 V present, debounced */
+static UsbShare s_share;
+static bool s_shared = false;        /* a computer has the card */
+static bool s_shared_card = false;   /* and there is one in the slot */
+
+static void show_message(const char *message) {
+    s_message = message;
+    s_message_ms = platform_get_time_ms();
+    s_dirty = true;
+}
+
+static void draw(uint32_t now) {
+    if (s_message) {
+        MenuRenderer_RenderMessage(&s_message, 1u);
+    } else if (s_shared) {
+        static const char *const with_card[] = { "CONNECTED", "", "EJECT BEFORE", "UNPLUGGING" };
+        static const char *const without[] = { "CONNECTED", "", "INSERT CARD" };
+        if (s_shared_card) {
+            MenuRenderer_RenderMessage(with_card, 4u);
+        } else {
+            MenuRenderer_RenderMessage(without, 3u);
+        }
+    } else {
+        MenuRenderer_Render(&s_ui, now);
+    }
+    s_dirty = false;
+}
+
+/* Called by the menus with the audio lock held. */
+static bool play_track(void *context, const MusicList *list, size_t row) {
+    (void)context;
+    if (!s_audio_ready) {
+        show_message("AUDIO FAULT");
+        return false;
+    }
+    if (!SdCard_IsMounted()) {
+        show_message("INSERT CARD");
+        return false;
+    }
+    if (!AudioPipeline_PlayList(list, row)) {
+        show_message("CANNOT PLAY");
+        return false;
+    }
+    return true;
+}
+
+static void stop_and_unmount(void) {
+    AudioTask_Lock();
+    (void)AudioPipeline_Stop();
+    FileSystem_CloseFile();
+    SdCard_Unmount();
+    MusicLibrary_Clear();
+    libraryChanged(&s_ui);
+    AudioTask_Unlock();
+    s_dirty = true;
+}
+
+static void switch_off(const char *message) {
+    if (message && atomic_load(&s_screen_on)) {
+        show_message(message);
+        draw(platform_get_time_ms());
+    }
+    stop_and_unmount();
+    if (message) {
+        platform_delay_ms(MESSAGE_MS);
+    }
+    UsbDrive_SetCable(false);
+    Power_Off();
+}
+
+static bool start_audio(void) {
+    if (!AudioPipeline_Init() || !DMA_Init()) {
+        return false;
+    }
+    UIState_SetPlaybackHandler(&s_ui, play_track, NULL);
+    return AudioPipeline_SetVolume(s_ui.volume);
+}
+
+static void update_playback(void) {
+    /* Pulling the plug out pauses, so the player does not play to nobody. */
+    bool present = false;
+    if (AudioPipeline_GetState() == PIPELINE_STATE_PLAYING &&
+        CS43131_HeadphonesPresent(&present)) {
+        if (s_headphones && !present) {
+            (void)AudioPipeline_Pause();
+        }
+        s_headphones = present;
+    }
+    if (updateNowPlaying(&s_ui)) {
+        s_dirty = true;
     }
 }
 
-// FreeRTOS required callback for stack overflow handling
-void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName) {
-    (void)xTask;
-    (void)pcTaskName;
-    Error_Handler();
+static void update_screen_power(uint32_t now) {
+    bool wanted = now - atomic_load(&s_last_activity_ms) < SCREEN_TIMEOUT_MS;
+    if (wanted == atomic_load(&s_screen_on)) {
+        return;
+    }
+    Screen_SetPower(wanted);
+    if (wanted) {
+        draw(now);
+        Screen_SetBacklight(BACKLIGHT_PERCENT);
+    }
+    atomic_store(&s_screen_on, wanted);
+}
+
+static void light_screen(uint32_t now) {
+    atomic_store(&s_last_activity_ms, now);
+    s_dirty = true;
+}
+
+/* --- Card: ours or a computer's --------------------------------------- */
+
+/* Also keeps the USB port switched on exactly while there is a cable. */
+static bool computer_wants_card(uint32_t now) {
+    bool cable = !platform_gpio_read(PLATFORM_PIN_USB_POWER_N);
+    if (cable != s_cable && now - atomic_load(&s_plug_edge_ms) >= CABLE_STEADY_MS) {
+        s_cable = cable;
+    }
+    UsbDrive_SetCable(s_cable);
+    UsbShareInput input = {
+        .cable = s_cable,
+        .configured = UsbDrive_IsConfigured(),
+        .ejected = UsbDrive_IsEjected(),
+    };
+    return UsbShare_Update(&s_share, &input, now);
+}
+
+/* Reading the music can take a while the first time a card is seen. */
+static bool show_progress(void *context, size_t done, size_t total) {
+    static uint32_t last_ms = 0u;
+    (void)context;
+    uint32_t now = platform_get_time_ms();
+    if (now - last_ms < 100u) {
+        return true;
+    }
+    last_ms = now;
+
+    char count[24];
+    if (total > 0u) {
+        snprintf(count, sizeof(count), "%u OF %u", (unsigned)done, (unsigned)total);
+    } else {
+        snprintf(count, sizeof(count), "%u SONGS", (unsigned)done);
+    }
+    const char *const lines[] = { "READING MUSIC", count };
+    light_screen(now);
+    update_screen_power(now);
+    MenuRenderer_RenderMessage(lines, 2u);
+
+    return !atomic_load(&s_power_off_requested) && SdCard_Present() && !computer_wants_card(now);
+}
+
+static void drop_input(void) {
+    InputEvent event;
+    while (Input_PopEvent(&event)) {
+    }
+}
+
+static void read_card(void) {
+    if (!SdCard_Mount()) {
+        return;
+    }
+    (void)MusicLibrary_Rescan(show_progress, NULL);
+    libraryChanged(&s_ui);
+    drop_input(); /* pressed at a screen that was not a menu */
+    if (MusicCatalog_IsFull()) {
+        show_message("LIBRARY FULL");
+    }
+    s_dirty = true;
+}
+
+static bool s_card_tried = false;
+
+static bool card_attempt_due(uint32_t now) {
+    static uint32_t last_ms = 0u;
+    if (s_card_tried && now - last_ms < CARD_RETRY_MS) {
+        return false;
+    }
+    s_card_tried = true;
+    last_ms = now;
+    return true;
+}
+
+static void share_card(uint32_t now) {
+    bool wanted = computer_wants_card(now);
+    if (wanted != s_shared) {
+        s_shared = wanted;
+        UsbDrive_ShareCard(false);
+        s_shared_card = false;
+        s_card_tried = false; /* the new owner need not wait */
+        stop_and_unmount();
+        s_message = NULL;
+        light_screen(now);
+    }
+    if (!s_shared) {
+        return;
+    }
+
+    /* The menus are out of sight, and switching off would cut a copy short. */
+    drop_input();
+    atomic_store(&s_power_off_requested, false);
+
+    if (s_shared_card && !SdCard_Present()) {
+        UsbDrive_ShareCard(false);
+        SdCard_Unmount();
+        s_shared_card = false;
+        light_screen(now);
+    } else if (!s_shared_card && SdCard_Present() && card_attempt_due(now) && SdCard_OpenRaw()) {
+        UsbDrive_ShareCard(true);
+        s_shared_card = true;
+        light_screen(now);
+    }
+}
+
+/* About once a second: battery, card and automatic switch-off. */
+static void housekeeping(uint32_t now) {
+    PowerStatus power = Power_Poll();
+    if (power.battery_empty) {
+        switch_off("BATTERY EMPTY");
+    }
+    if (power.battery_known && power.battery_percent != s_ui.batteryLevel) {
+        s_ui.batteryLevel = power.battery_percent;
+        s_dirty = true;
+    }
+    if (s_shared) {
+        return;
+    }
+
+    if (SdCard_IsMounted() && !SdCard_Present()) {
+        stop_and_unmount();
+    } else if (!SdCard_IsMounted() && SdCard_Present() && card_attempt_due(now)) {
+        read_card();
+    }
+
+    /* Reading a card may have taken minutes, so look at the clock again. */
+    bool idle = platform_get_time_ms() - atomic_load(&s_last_activity_ms) >= AUTO_OFF_MS;
+    if (idle && !power.usb && AudioPipeline_GetState() != PIPELINE_STATE_PLAYING) {
+        switch_off(NULL);
+    }
+}
+
+/* --- App loop --------------------------------------------------------- */
+
+static void start_up(void) {
+    /* The 1.8 V rail feeds the DAC and the MCU pins that talk to it. */
+    platform_gpio_write(PLATFORM_PIN_EN_1V8, true);
+    platform_delay_ms(5u);
+    HAL_PWREx_EnableVddIO2();
+    (void)platform_i2c_init();
+    (void)Power_Init();
+
+    if (xTaskCreate(charger_task, "Charger", CHARGER_STACK_WORDS, NULL,
+                    CHARGER_PRIORITY, &s_charger_task) != pdPASS ||
+        xTaskCreate(input_task, "Input", INPUT_STACK_WORDS, NULL, INPUT_PRIORITY, &s_input_task) != pdPASS) {
+        Board_Fault();
+    }
+    Board_WatchInputs(input_edge);
+    xTaskNotifyGive(s_charger_task); /* cover any change before interrupts were enabled */
+
+    initUIState(&s_ui);
+    if (!Display_Init("nuno", NunoMini_GetProfile()) || !Screen_Init() ||
+        !MenuRenderer_Init()) {
+        Board_Fault();
+    }
+    atomic_store(&s_last_activity_ms, platform_get_time_ms());
+
+    s_audio_ready = start_audio();
+    if (!s_audio_ready) {
+        show_message("AUDIO FAULT");
+    }
+
+    if (!UsbDrive_Init() || !Sleep_Init()) {
+        Board_Fault();
+    }
+}
+
+/* Nothing is running that needs the clocks. */
+static bool can_rest(uint32_t now) {
+    return !atomic_load(&s_screen_on) && !s_cable &&
+           AudioPipeline_GetState() != PIPELINE_STATE_PLAYING &&
+           now - atomic_load(&s_plug_edge_ms) >= SETTLE_MS;
+}
+
+static void app_task(void *parameters) {
+    (void)parameters;
+    start_up();
+
+    uint32_t last_housekeeping_ms = 0u;
+    uint32_t housekeeping_period_ms = 0u; /* once straight away */
+    for (;;) {
+        uint32_t now = platform_get_time_ms();
+        share_card(now);
+        if (atomic_load(&s_power_off_requested)) {
+            switch_off(NULL);
+        }
+        if (now - last_housekeeping_ms >= housekeeping_period_ms) {
+            last_housekeeping_ms = now;
+            housekeeping(now);
+            now = platform_get_time_ms();
+        }
+        if (s_message && now - s_message_ms >= MESSAGE_MS) {
+            s_message = NULL;
+            s_dirty = true;
+        }
+
+        AudioTask_Lock();
+        InputMapper_ProcessEvents(&s_ui, now);
+        if (processUIEvents(&s_ui, now)) {
+            s_dirty = true;
+        }
+        if (s_audio_ready) {
+            update_playback();
+        }
+        AudioTask_Unlock();
+
+        update_screen_power(now);
+        bool screen_on = atomic_load(&s_screen_on);
+        if (screen_on && (s_dirty || MenuRenderer_IsAnimating())) {
+            draw(now);
+        }
+
+        /* The input task wakes us early when something happens. */
+        bool rest = can_rest(now);
+        housekeeping_period_ms = rest ? RESTING_CHECK_MS : HOUSEKEEPING_MS;
+        uint32_t wait_ms = rest ? RESTING_CHECK_MS
+                         : !screen_on ? 250u
+                         : MenuRenderer_IsAnimating() ? 0u : 100u;
+        if (rest) {
+            Sleep_Release();
+        }
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
+        if (rest) {
+            Sleep_Hold();
+        }
+    }
+}
+
+/* --- Start-up and FreeRTOS hooks -------------------------------------- */
+
+int main(void) {
+    if (HAL_Init() != HAL_OK) {
+        Board_Fault();
+    }
+    Board_ClockInit();
+    (void)platform_gpio_init();
+
+    if (xTaskCreate(app_task, "App", APP_STACK_WORDS, NULL, APP_PRIORITY, &s_app_task) != pdPASS) {
+        Board_Fault();
+    }
+    vTaskStartScheduler();
+    Board_Fault(); /* only reached if there was no memory for the idle task */
+}
+
+void vApplicationIdleHook(void) {
+    __WFI();
+}
+
+void vApplicationMallocFailedHook(void) {
+    Board_Fault();
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
+    (void)task;
+    (void)name;
+    Board_Fault();
 }

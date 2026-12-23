@@ -418,7 +418,7 @@ static const AlumFinish kAlumFinishes[] = {
 
 #define ALUM_FINISH_COUNT (sizeof(kAlumFinishes) / sizeof(kAlumFinishes[0]))
 
-#define PROFILE_COUNT (SPEC_COUNT + MINI_VARIANT_COUNT)
+#define PROFILE_COUNT (SPEC_COUNT + MINI_VARIANT_COUNT + 1U /* nuno-mini */)
 static DeviceProfile g_profiles[PROFILE_COUNT];
 static bool g_initialized = false;
 
@@ -455,6 +455,7 @@ static void ensure_init(void) {
                                              kMiniVariants[v].name,
                                              kMiniVariants[v].tint);
     }
+    g_profiles[i++] = *NunoMini_GetProfile();
     g_initialized = true;
 }
 

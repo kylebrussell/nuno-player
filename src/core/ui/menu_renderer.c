@@ -82,85 +82,120 @@ void MenuRenderer_StartTransition(MenuType from, MenuType to, uint32_t currentTi
     transitionState.isActive = (from != to);
 }
 
-/* A row "drills in" (opens another list) when it targets a submenu other than
- * the play-through Now Playing view. Those rows get a right-chevron, matching
- * the real iPod menu affordance. */
-static bool itemDrillsIn(const MenuItem* item) {
-    return item->submenu != MENU_NOW_PLAYING;
+/* Rounded glass hides the corners, so content near the top and bottom edges
+ * moves in. Square screens keep their original layout. */
+static bool hasRoundedCorners(void) {
+    return Display_GetActiveProfile()->screen.cornerRadius > 0;
 }
 
-static void renderMenuItem(const MenuItem* item, uint8_t index, bool selected) {
-    int y = TITLE_BAR_HEIGHT + (index * ITEM_HEIGHT) - (int)scrollState.currentScrollOffset;
-
-    if ((y + ITEM_HEIGHT) <= TITLE_BAR_HEIGHT || y >= DISPLAY_HEIGHT) {
-        return;
+/* Draw text no wider than maxWidth, ending in ".." when it has to be cut. */
+static void drawTextFitted(const char *text, int x, int y, int maxWidth, uint8_t color) {
+    char fitted[MAX_TITLE_LENGTH];
+    strncpy(fitted, text, sizeof(fitted) - 1);
+    fitted[sizeof(fitted) - 1] = '\0';
+    if (Display_MeasureText(fitted) > maxWidth) {
+        size_t length = strlen(fitted);
+        int limit = maxWidth - Display_MeasureText("..");
+        while (length > 0 && Display_MeasureText(fitted) > limit) {
+            fitted[--length] = '\0';
+        }
+        if (length + 2 < sizeof(fitted)) {
+            strcat(fitted, "..");
+        }
     }
+    Display_DrawText(fitted, x, y, color);
+}
 
+static void drawTextCentered(const char *text, int y, uint8_t color) {
+    int available = DISPLAY_WIDTH - 2 * TEXT_MARGIN;
+    int width = Display_MeasureText(text);
+    int x = (width < available) ? (DISPLAY_WIDTH - width) / 2 : TEXT_MARGIN;
+    drawTextFitted(text, x, y, available, color);
+}
+
+static void renderMenuItem(const MenuRow* item, int y, bool selected) {
     if (selected) {
         Display_FillSelection(0, y, DISPLAY_WIDTH, ITEM_HEIGHT);
     }
 
     uint8_t fg = selected ? SELECTED_TEXT_COLOR : NORMAL_TEXT_COLOR;
     int textY = y + (ITEM_HEIGHT - TEXT_HEIGHT) / 2;
-    Display_DrawText(item->text, TEXT_MARGIN, textY, fg);
+    int textWidth = DISPLAY_WIDTH - 2 * TEXT_MARGIN;
 
     /* Right-aligned drill-in chevron, like the iPod's submenu indicator. */
-    if (itemDrillsIn(item)) {
+    if (item->opens) {
         int chevW = Display_MeasureText(">");
         Display_DrawText(">", DISPLAY_WIDTH - chevW - TEXT_MARGIN, textY, fg);
+        textWidth -= chevW;
     }
+    drawTextFitted(item->text, TEXT_MARGIN, textY, textWidth, fg);
 }
 
-static void renderProgressBar(uint16_t current, uint16_t total) {
-    if (total == 0) {
-        return;
-    }
+static int batteryLeft(void) {
+    int s = Display_GetMetrics()->fontScale;
+    return DISPLAY_WIDTH - BATTERY_ICON_WIDTH * s - (hasRoundedCorners() ? TEXT_MARGIN + 2 * s : 5);
+}
 
-    // Draw progress bar background (light gray)
-    Display_FillRect(0, DISPLAY_HEIGHT - PROGRESS_BAR_HEIGHT - 2, DISPLAY_WIDTH, PROGRESS_BAR_HEIGHT + 2, 0);
-
-    // Draw progress bar fill
-    int width = (int)((float)current / total * DISPLAY_WIDTH);
-    if (width < 0) {
-        width = 0;
-    } else if (width > DISPLAY_WIDTH) {
-        width = DISPLAY_WIDTH;
-    }
-
-    Display_FillRect(0, DISPLAY_HEIGHT - PROGRESS_BAR_HEIGHT - 1, width, PROGRESS_BAR_HEIGHT, PROGRESS_COLOR);
-
-    // Draw progress bar border
-    Display_DrawRect(0, DISPLAY_HEIGHT - PROGRESS_BAR_HEIGHT - 2, DISPLAY_WIDTH, PROGRESS_BAR_HEIGHT + 2, PROGRESS_COLOR);
+/* The title, centred in the part of its bar that shows, short of the battery. */
+static void drawTitle(const char *title) {
+    drawTextFitted(title, TEXT_MARGIN, (EDGE_INSET + TITLE_BAR_HEIGHT - TEXT_HEIGHT) / 2,
+                   batteryLeft() - TEXT_MARGIN - 4 * Display_GetMetrics()->fontScale, TITLE_TEXT_COLOR);
 }
 
 static void renderBatteryIndicator(uint8_t percentage) {
-    int batteryX = DISPLAY_WIDTH - BATTERY_ICON_WIDTH - 5;
-    int batteryY = 2;
+    int s = Display_GetMetrics()->fontScale;
+    int width = BATTERY_ICON_WIDTH * s;
+    int height = BATTERY_ICON_HEIGHT * s;
+    int batteryX = batteryLeft();
+    int batteryY = hasRoundedCorners() ? (EDGE_INSET + TITLE_BAR_HEIGHT - height) / 2 : 2;
 
     // Battery outline (more iPod mini-like with rounded corners effect)
-    Display_DrawRect(batteryX, batteryY, BATTERY_ICON_WIDTH, BATTERY_ICON_HEIGHT, NORMAL_TEXT_COLOR);
+    Display_DrawRect(batteryX, batteryY, width, height, NORMAL_TEXT_COLOR);
 
     // Battery tip (small rectangle on the right)
-    Display_FillRect(batteryX + BATTERY_ICON_WIDTH, batteryY + 2, 2, BATTERY_ICON_HEIGHT - 4, NORMAL_TEXT_COLOR);
+    Display_FillRect(batteryX + width, batteryY + 2 * s, 2 * s, height - 4 * s, NORMAL_TEXT_COLOR);
 
     // Battery fill level
-    int fillWidth = (int)((float)percentage / 100.0f * (BATTERY_ICON_WIDTH - 4));
+    int fillWidth = (int)((float)percentage / 100.0f * (width - 4 * s));
     if (fillWidth < 0) {
         fillWidth = 0;
     }
     if (fillWidth > 0) {
-        Display_FillRect(batteryX + 2, batteryY + 2, fillWidth, BATTERY_ICON_HEIGHT - 4, NORMAL_TEXT_COLOR);
+        Display_FillRect(batteryX + 2 * s, batteryY + 2 * s, fillWidth, height - 4 * s, NORMAL_TEXT_COLOR);
     }
 }
 
-static void renderNowPlayingView(const UIState* state, uint32_t currentTime) {
+static void formatTime(char *out, size_t size, const char *sign, uint16_t seconds) {
+    unsigned hours = seconds / 3600U;
+    unsigned minutes = seconds / 60U % 60U;
+    if (hours > 0) {
+        snprintf(out, size, "%s%u:%02u:%02u", sign, hours, minutes, seconds % 60U);
+    } else {
+        snprintf(out, size, "%s%u:%02u", sign, minutes, seconds % 60U);
+    }
+}
+
+/* The font has no transport symbols, so draw them. Seven font pixels tall. */
+static void drawPlayState(bool playing, int centerX, int y) {
+    int s = Display_GetMetrics()->fontScale;
+    if (playing) {
+        for (int row = 0; row < 7; ++row) {
+            int width = (row < 4) ? row + 1 : 7 - row;
+            Display_FillRect(centerX - 2 * s, y + row * s, width * s, s, NORMAL_TEXT_COLOR);
+        }
+    } else {
+        Display_FillRect(centerX - 3 * s, y, 2 * s, 7 * s, NORMAL_TEXT_COLOR);
+        Display_FillRect(centerX + s, y, 2 * s, 7 * s, NORMAL_TEXT_COLOR);
+    }
+}
+
+static void renderNowPlayingView(const UIState* state) {
     // Clear background
     Display_FillRect(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, 0);
 
     // Draw title bar
     Display_FillTitleBar(0, 0, DISPLAY_WIDTH, TITLE_BAR_HEIGHT);
-    Display_DrawText("Now Playing", TEXT_MARGIN,
-                     (TITLE_BAR_HEIGHT - TEXT_HEIGHT) / 2, TITLE_TEXT_COLOR);
+    drawTitle("Now Playing");
 
     // Battery indicator
     renderBatteryIndicator(state->batteryLevel);
@@ -171,34 +206,37 @@ static void renderNowPlayingView(const UIState* state, uint32_t currentTime) {
         trackTitle = "Unknown Track";
     }
 
-    // Centered, measured against the active font scale.
-    int titleWidth = Display_MeasureText(trackTitle);
-    int titleX = (DISPLAY_WIDTH - titleWidth) / 2;
     int titleY = TITLE_BAR_HEIGHT + DISPLAY_HEIGHT / 6; // proportional to screen
 
-    Display_DrawText(trackTitle, titleX, titleY, NORMAL_TEXT_COLOR);
+    drawTextCentered(trackTitle, titleY, NORMAL_TEXT_COLOR);
 
     // Artist name (centered, below track title)
     const char* artist = state->currentArtist;
-    if (strlen(artist) == 0) {
-        artist = "Unknown Artist";
-    }
 
-    int artistWidth = Display_MeasureText(artist);
-    int artistX = (DISPLAY_WIDTH - artistWidth) / 2;
-    int artistY = titleY + TEXT_HEIGHT + 6;
+    int scale = Display_GetMetrics()->fontScale;
+    int artistY = titleY + TEXT_HEIGHT + 6 * scale;
 
-    Display_DrawText(artist, artistX, artistY, NORMAL_TEXT_COLOR);
+    drawTextCentered(artist, artistY, NORMAL_TEXT_COLOR);
+
+    int playStateSpace = 12 * scale;
 
     // Progress bar and timestamps near the bottom, like iPod mini
-    int timeY = DISPLAY_HEIGHT - TEXT_HEIGHT - 2;
-    int progressBarY = timeY - (PROGRESS_BAR_HEIGHT + 6);
-    int barX = PROGRESS_BAR_MARGIN_X;
-    int barW = DISPLAY_WIDTH - (PROGRESS_BAR_MARGIN_X * 2);
+    int barHeight = PROGRESS_BAR_HEIGHT * scale;
+    int timeY = DISPLAY_HEIGHT - EDGE_INSET - TEXT_HEIGHT - (hasRoundedCorners() ? 8 : 2);
+    int progressBarY = timeY - (barHeight + 6 * scale);
+
+    // Album name, on screens with room for it above the play symbol
+    int albumY = artistY + TEXT_HEIGHT + 6 * scale;
+    if (albumY + TEXT_HEIGHT + playStateSpace <= progressBarY) {
+        drawTextCentered(state->currentAlbum, albumY, NORMAL_TEXT_COLOR);
+    }
+
+    int barX = hasRoundedCorners() ? TEXT_MARGIN : PROGRESS_BAR_MARGIN_X;
+    int barW = DISPLAY_WIDTH - (barX * 2);
     if (barW < 0) barW = 0;
     if (state->totalTrackTime > 0) {
         // Background band
-        Display_FillRect(barX, progressBarY - 1, barW, PROGRESS_BAR_HEIGHT + 2, 0);
+        Display_FillRect(barX, progressBarY - 1, barW, barHeight + 2, 0);
 
         // Fill width based on progress
         int progressWidth = (int)((float)state->currentTrackTime / state->totalTrackTime * barW);
@@ -207,38 +245,30 @@ static void renderNowPlayingView(const UIState* state, uint32_t currentTime) {
         } else if (progressWidth > barW) {
             progressWidth = barW;
         }
-        Display_FillRect(barX, progressBarY, progressWidth, PROGRESS_BAR_HEIGHT, NORMAL_TEXT_COLOR);
+        Display_FillRect(barX, progressBarY, progressWidth, barHeight, NORMAL_TEXT_COLOR);
 
         // Border
-        Display_DrawRect(barX, progressBarY - 1, barW, PROGRESS_BAR_HEIGHT + 2, NORMAL_TEXT_COLOR);
+        Display_DrawRect(barX, progressBarY - 1, barW, barHeight + 2, NORMAL_TEXT_COLOR);
     }
 
     // Time display flanking the bar (elapsed left, remaining right)
-    uint16_t currentMin = state->currentTrackTime / 60;
-    uint16_t currentSec = state->currentTrackTime % 60;
-    uint16_t totalMin = state->totalTrackTime / 60;
-    uint16_t totalSec = state->totalTrackTime % 60;
+    char timeText[12];
+    formatTime(timeText, sizeof(timeText), "", state->currentTrackTime);
+    Display_DrawText(timeText, TEXT_MARGIN, timeY, NORMAL_TEXT_COLOR);
 
-    char leftTime[8];
-    snprintf(leftTime, sizeof(leftTime), "%u:%02u", currentMin, currentSec);
-    Display_DrawText(leftTime, TEXT_MARGIN, timeY, NORMAL_TEXT_COLOR);
-
-    uint16_t rem = (totalMin * 60 + totalSec) > (currentMin * 60 + currentSec)
-        ? (uint16_t)((totalMin * 60 + totalSec) - (currentMin * 60 + currentSec))
-        : 0;
-    char rightTime[8];
-    snprintf(rightTime, sizeof(rightTime), "-%u:%02u", (uint16_t)(rem / 60), (uint16_t)(rem % 60));
-    int rightWidth = Display_MeasureText(rightTime);
-    int rightX = DISPLAY_WIDTH - rightWidth - TEXT_MARGIN;
-    if (rightX < 0) rightX = 0;
-    Display_DrawText(rightTime, rightX, timeY, NORMAL_TEXT_COLOR);
+    if (state->totalTrackTime > 0) {
+        uint16_t remaining = state->totalTrackTime > state->currentTrackTime
+            ? (uint16_t)(state->totalTrackTime - state->currentTrackTime)
+            : 0;
+        formatTime(timeText, sizeof(timeText), "-", remaining);
+        int x = DISPLAY_WIDTH - Display_MeasureText(timeText) - TEXT_MARGIN;
+        Display_DrawText(timeText, x > 0 ? x : 0, timeY, NORMAL_TEXT_COLOR);
+    }
 
     // Play/Pause indicator (position above the bar to avoid bottom overlap)
-    const char* playState = state->isPlaying ? "▶" : "⏸";
-    int playStateX = (DISPLAY_WIDTH - 6) / 2; // approx width of symbol
-    int playStateY = progressBarY - 10;
+    int playStateY = progressBarY - 10 * scale;
     if (playStateY < TITLE_BAR_HEIGHT + 2) playStateY = TITLE_BAR_HEIGHT + 2;
-    Display_DrawText(playState, playStateX, playStateY, NORMAL_TEXT_COLOR);
+    drawPlayState(state->isPlaying, DISPLAY_WIDTH / 2, playStateY);
 
     // Bottom instructions removed for cleaner iPod mini look
 }
@@ -249,6 +279,16 @@ bool MenuRenderer_IsAnimating(void) {
 
 void MenuRenderer_SetBrightness(uint8_t brightness) {
     (void)brightness;
+}
+
+void MenuRenderer_RenderMessage(const char *const *lines, size_t count) {
+    int pitch = TEXT_HEIGHT + 6 * Display_GetMetrics()->fontScale;
+    int y = (DISPLAY_HEIGHT - (int)count * pitch + pitch - TEXT_HEIGHT) / 2;
+    Display_Clear();
+    for (size_t i = 0; i < count; ++i) {
+        drawTextCentered(lines[i], y + (int)i * pitch, NORMAL_TEXT_COLOR);
+    }
+    Display_Update();
 }
 
 void MenuRenderer_FinishAnimations(void) {
@@ -277,22 +317,21 @@ void MenuRenderer_Render(const UIState* state, uint32_t currentTime) {
 
     // Special rendering for Now Playing view
     if (state->currentMenuType == MENU_NOW_PLAYING) {
-        renderNowPlayingView(state, currentTime);
+        renderNowPlayingView(state);
     } else {
         // Standard menu rendering
-        for (int i = 0; i < state->currentMenu.itemCount; ++i) {
-            renderMenuItem(&state->currentMenu.items[i], i,
-                           i == state->currentMenu.selectedIndex);
+        int offset = (int)scrollState.currentScrollOffset;
+        for (int i = offset / ITEM_HEIGHT; i < state->currentMenu.itemCount; ++i) {
+            int y = TITLE_BAR_HEIGHT + i * ITEM_HEIGHT - offset;
+            if (y >= DISPLAY_HEIGHT - EDGE_INSET) {
+                break;
+            }
+            MenuRow row = getMenuRow(state, (uint16_t)i);
+            renderMenuItem(&row, y, i == state->currentMenu.selectedIndex);
         }
 
         Display_FillTitleBar(0, 0, DISPLAY_WIDTH, TITLE_BAR_HEIGHT);
-        Display_DrawText(state->currentMenu.title, TEXT_MARGIN,
-                         (TITLE_BAR_HEIGHT - TEXT_HEIGHT) / 2, TITLE_TEXT_COLOR);
-
-        if (state->currentMenuType == MENU_NOW_PLAYING && state->isPlaying) {
-            renderProgressBar(state->currentTrackTime, state->totalTrackTime);
-        }
-
+        drawTitle(state->currentMenu.title);
         renderBatteryIndicator(state->batteryLevel);
     }
 

@@ -6,8 +6,7 @@
 #include "platform/sim/audio_controller.h"
 
 #include "nuno/audio_pipeline.h"
-#include "nuno/audio_buffer.h"
-#include "nuno/format_decoder.h"
+#include "nuno/music_library.h"
 
 #include <SDL2/SDL.h>
 
@@ -418,6 +417,7 @@ static void switchDevice(size_t index, WheelInteraction *wheelState, TrackpadInt
 int main(int argc, char **argv) {
     const DeviceProfile *startProfile = DeviceProfiles_Default();
     const char *shotPath = NULL;
+    const char *musicPath = NULL; /* the bundled samples */
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--list") == 0) {
@@ -426,6 +426,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc) {
             shotPath = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--music") == 0 && i + 1 < argc) {
+            musicPath = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--device") == 0 && i + 1 < argc) {
@@ -478,6 +482,11 @@ int main(int argc, char **argv) {
 
     bool audio_ready = SimAudio_Init();
     printf("Audio initialization: %s\n", audio_ready ? "SUCCESS" : "FAILED");
+    if (musicPath && !MusicLibrary_Init(musicPath)) {
+        fprintf(stderr, "Cannot use music folder '%s'.\n", musicPath);
+    }
+    (void)MusicLibrary_Rescan(NULL, NULL);
+    printf("Music: %zu tracks in %s\n", MusicCatalog_TrackCount(), MusicLibrary_GetRoot());
 
     UIState uiState;
     initUIState(&uiState);
@@ -560,19 +569,7 @@ int main(int argc, char **argv) {
         processUIEvents(&uiState, currentTime);
 
         // Update playback time/progress once per frame
-        {
-            bool isPlaying = (AudioPipeline_GetState() == PIPELINE_STATE_PLAYING);
-            AudioBufferStats stats = {0};
-            AudioBuffer_GetBufferStats(&stats);
-            FormatDecoder *dec = AudioBuffer_GetDecoder();
-            uint32_t sr = dec ? format_decoder_get_sample_rate(dec) : 0U;
-            uint16_t seconds = 0;
-            if (sr > 0U) {
-                seconds = (uint16_t)(stats.total_samples / sr);
-            }
-            // Pass totalTime as 0 to keep existing value in UI
-            updatePlaybackInfo(&uiState, seconds, 0, isPlaying);
-        }
+        (void)updateNowPlaying(&uiState);
         Display_RenderBackground();
         MenuRenderer_Render(&uiState, currentTime);
         Display_RenderClickWheel(wheelState.leftDown ? wheelState.activeButton : 0);

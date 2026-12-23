@@ -19,20 +19,23 @@ typedef struct {
     PipelineState state;
     PipelineStateCallback state_callback;
     EndOfPlaylistCallback playlist_callback;
+    bool format_ready;
     bool end_of_playlist;
     bool transition_pending;
     uint16_t crossfade_ms;  // requested crossfade duration; 0 == disabled
+    uint8_t volume;         // what the user set, wherever it is applied
 } AudioPipelineContext;
 
 static AudioPipelineContext g_pipeline;
 
 static void set_state(PipelineState new_state);
 static bool ensure_buffer_ready(void);
-static void configure_codec(uint32_t sample_rate, uint8_t bit_depth);
 static void update_next_track_status(void);
 static FormatDecoder* open_decoder_for_current_track(void);
 static FormatDecoder* gapless_next_track_provider(void* user_data);
 static void apply_crossfade_frames(void);
+static bool load_current_track(bool reset_stats);
+static bool switch_track(bool (*step)(void));
 
 bool AudioPipeline_Init(void) {
     printf("AudioPipeline_Init starting...\n");
@@ -43,6 +46,7 @@ bool AudioPipeline_Init(void) {
     g_pipeline.config.bit_depth = 16U;
     g_pipeline.config.gapless_enabled = true;
     g_pipeline.config.crossfade_enabled = false;
+    g_pipeline.volume = 100U;
 
     printf("Initializing audio buffer...\n");
     if (!AudioBuffer_Init()) {
@@ -60,6 +64,7 @@ bool AudioPipeline_Init(void) {
         printf("AudioCodec_Init failed\n");
         return false;
     }
+    g_pipeline.format_ready = true;
     printf("Audio codec initialized\n");
 
     printf("Initializing music library with path: %s\n", NUNO_DEFAULT_LIBRARY_PATH);
@@ -76,46 +81,39 @@ bool AudioPipeline_Init(void) {
     return true;
 }
 
+static bool start_output(void) {
+    if (!AudioCodec_PowerUp()) {
+        g_pipeline.format_ready = false;
+        return false;
+    }
+    return DMA_StartTransfer(AudioBuffer_GetBuffer(), AUDIO_BUFFER_SIZE);
+}
+
+static bool power_down(void) {
+    if (!AudioCodec_PowerDown()) {
+        /* The codec may now be held in reset. Reinitialize even on resume. */
+        g_pipeline.format_ready = false;
+        return false;
+    }
+    return true;
+}
+
 bool AudioPipeline_Play(void) {
     if (g_pipeline.state == PIPELINE_STATE_PLAYING) {
         return true;
     }
 
-    if (!MusicLibrary_GetCurrentTrack()) {
-        if (!MusicLibrary_OpenTrack(0U)) {
-            return false;
-        }
-    }
-
-    // Create and set up format decoder for the current track if not already done
-    const MusicLibraryTrack* track = MusicLibrary_GetCurrentTrack();
-    if (track && !AudioBuffer_GetDecoder()) {  // Check if decoder is already set
-        FormatDecoder* decoder = open_decoder_for_current_track();
-        if (decoder) {
-            uint32_t sample_rate = format_decoder_get_sample_rate(decoder);
-            if (sample_rate != 0U && sample_rate != g_pipeline.config.sample_rate) {
-                if (!AudioPipeline_ReconfigureFormat(sample_rate, g_pipeline.config.bit_depth)) {
-                    format_decoder_destroy(decoder);
-                    return false;
-                }
-            }
-            AudioBuffer_SetDecoder(decoder);
-        }
-    }
-
-    if (!ensure_buffer_ready()) {
+    if (!MusicLibrary_GetCurrentTrack() && !MusicLibrary_OpenTrack(0U)) {
         return false;
     }
 
-    if (!AudioCodec_PowerUp()) {
+    /* A failed selection can leave the library file open. Never let Play
+     * treat its compressed bytes as a raw PCM input. */
+    bool ready = AudioBuffer_GetDecoder() ? ensure_buffer_ready() : load_current_track(true);
+    if (!ready || !start_output()) {
+        (void)AudioPipeline_Stop();
         return false;
     }
-
-    // Ensure audio streaming is (re)started when transitioning to PLAYING.
-    // DMA length is AUDIO_BUFFER_SIZE *samples* (uint16_t element count of the
-    // buffer), i.e. AUDIO_BUFFER_FRAMES * AUDIO_OUT_CHANNELS. This matches every
-    // other DMA_StartTransfer call site in the project.
-    (void)DMA_StartTransfer(AudioBuffer_GetBuffer(), AUDIO_BUFFER_SIZE);
 
     set_state(PIPELINE_STATE_PLAYING);
     return true;
@@ -128,133 +126,102 @@ bool AudioPipeline_Pause(void) {
 
     DMA_PauseTransfer();
     AudioBuffer_Pause();
-    AudioCodec_PowerDown();
-
+    bool ok = power_down();
     set_state(PIPELINE_STATE_PAUSED);
-    return true;
+    return ok;
 }
 
 bool AudioPipeline_Stop(void) {
-    if (g_pipeline.state == PIPELINE_STATE_STOPPED) {
+    /* Next/Previous can preload a track while stopped. Release its decoder
+     * and pending refills before a card handoff or a new selection. */
+    if (g_pipeline.state == PIPELINE_STATE_STOPPED && !AudioBuffer_GetDecoder()) {
         return true;
     }
 
     DMA_StopTransfer();
     AudioBuffer_Flush(false);
     AudioBuffer_ClearDecoder();
-    AudioCodec_PowerDown();
+    bool ok = power_down();
 
     set_state(PIPELINE_STATE_STOPPED);
     g_pipeline.transition_pending = false;
-    return true;
+    return ok;
+}
+
+/*
+ * Move through the queue until a track loads, in place of whatever is playing;
+ * files that turn out to be damaged are passed over. The output is stopped while
+ * the decoder and buffers change hands: on the device it is drained by an
+ * interrupt, which must never see a half-replaced buffer.
+ */
+static bool switch_track(bool (*step)(void)) {
+    bool streaming = (g_pipeline.state == PIPELINE_STATE_PLAYING);
+    DMA_StopTransfer();
+
+    while (step()) {
+        if (load_current_track(false)) {
+            if (!streaming || start_output()) {
+                return true;
+            }
+            break;
+        }
+    }
+    (void)AudioPipeline_Stop();
+    return false;
+}
+
+static bool load_current_track(bool reset_stats) {
+    update_next_track_status();
+
+    FormatDecoder* decoder = open_decoder_for_current_track();
+    if (!decoder) {
+        return false;
+    }
+    if (!AudioBuffer_SetDecoder(decoder)) {
+        format_decoder_destroy(decoder);
+        return false;
+    }
+
+    return AudioBuffer_Flush(reset_stats) && ensure_buffer_ready();
 }
 
 bool AudioPipeline_Skip(void) {
+    g_pipeline.end_of_playlist = !MusicLibrary_HasNextTrack();
+    if (g_pipeline.end_of_playlist) {
+        return false; /* the last track plays on */
+    }
+
     g_pipeline.transition_pending = true;
-
-    if (!MusicLibrary_OpenNextTrack()) {
-        g_pipeline.transition_pending = false;
-        g_pipeline.end_of_playlist = true;
-        return false;
-    }
-
-    update_next_track_status();
-
-    /* Install a decoder for the newly-selected track before refilling, so the
-     * buffer plays the new track rather than the stale previous decoder. */
-    FormatDecoder* decoder = open_decoder_for_current_track();
-    if (decoder) {
-        uint32_t sample_rate = format_decoder_get_sample_rate(decoder);
-        if (sample_rate != 0U && sample_rate != g_pipeline.config.sample_rate) {
-            if (!AudioPipeline_ReconfigureFormat(sample_rate, g_pipeline.config.bit_depth)) {
-                format_decoder_destroy(decoder);
-                return false;
-            }
-        }
-        AudioBuffer_SetDecoder(decoder);  // closes/destroys any previous decoder
-    }
-
-    if (!AudioBuffer_Flush(false)) {
-        return false;
-    }
-
-    g_pipeline.end_of_playlist = false;
-    return ensure_buffer_ready();
+    return switch_track(MusicLibrary_OpenNextTrack);
 }
 
 bool AudioPipeline_Previous(void) {
+    if (!MusicLibrary_HasPreviousTrack()) {
+        return false;
+    }
+
     g_pipeline.transition_pending = true;
+    return switch_track(MusicLibrary_OpenPreviousTrack);
+}
 
-    if (!MusicLibrary_OpenPreviousTrack()) {
-        g_pipeline.transition_pending = false;
+bool AudioPipeline_PlayList(const MusicList *list, size_t track_index) {
+    if (!list || !MusicList_IsPlayable(list) || track_index >= list->count) {
         return false;
     }
-
-    update_next_track_status();
-
-    FormatDecoder* decoder = open_decoder_for_current_track();
-    if (decoder) {
-        uint32_t sample_rate = format_decoder_get_sample_rate(decoder);
-        if (sample_rate != 0U && sample_rate != g_pipeline.config.sample_rate) {
-            if (!AudioPipeline_ReconfigureFormat(sample_rate, g_pipeline.config.bit_depth)) {
-                format_decoder_destroy(decoder);
-                return false;
-            }
-        }
-        AudioBuffer_SetDecoder(decoder);  // closes/destroys any previous decoder
-    }
-
-    if (!AudioBuffer_Flush(false)) {
-        return false;
-    }
-
-    return ensure_buffer_ready();
+    /* The queue must not change under the producer, which steps through it. */
+    (void)AudioPipeline_Stop();
+    MusicLibrary_SetQueue(list);
+    return AudioPipeline_PlayTrack(track_index);
 }
 
 bool AudioPipeline_PlayTrack(size_t track_index) {
-    if (g_pipeline.state == PIPELINE_STATE_PLAYING) {
-        AudioPipeline_Stop();
-    }
-
-    printf("Trying to open track %zu...\n", track_index);
+    /* Playback has stopped even if the codec did not shut down cleanly. That is
+     * repaired when the output starts again, so it need not cost the user a try. */
+    (void)AudioPipeline_Stop();
     if (!MusicLibrary_OpenTrack(track_index)) {
-        printf("Failed to open track %zu\n", track_index);
         return false;
     }
-    printf("Successfully opened track %zu\n", track_index);
-
-    // Create and set up format decoder for the track
-    const MusicLibraryTrack* track = MusicLibrary_GetCurrentTrack();
-    if (track) {
-        printf("Track: %s - %s by %s\n", track->title, track->album, track->artist);
-
-        FormatDecoder* decoder = open_decoder_for_current_track();
-        if (decoder) {
-            printf("Successfully opened decoder\n");
-            uint32_t sample_rate = format_decoder_get_sample_rate(decoder);
-            if (sample_rate != 0U && sample_rate != g_pipeline.config.sample_rate) {
-                if (!AudioPipeline_ReconfigureFormat(sample_rate, g_pipeline.config.bit_depth)) {
-                    printf("Failed to reconfigure format\n");
-                    format_decoder_destroy(decoder);
-                    return false;
-                }
-            }
-            AudioBuffer_SetDecoder(decoder);
-        } else {
-            printf("Failed to open decoder for current track\n");
-        }
-    } else {
-        printf("No track found for index %zu\n", track_index);
-    }
-
-    update_next_track_status();
     AudioPipeline_ResetEndOfPlaylistFlag();
-
-    if (!AudioBuffer_Flush(true)) {
-        printf("Failed to flush audio buffer\n");
-        return false;
-    }
-
     return AudioPipeline_Play();
 }
 
@@ -262,17 +229,19 @@ bool AudioPipeline_SetVolume(uint8_t volume) {
     if (volume > 100U) {
         volume = 100U;
     }
-    /* Apply software master volume in the buffer producer (the gain that
-     * actually shapes the PCM the consumer plays), and forward to the codec so
-     * any hardware attenuator stays in sync. The codec is a stub in the sim, so
-     * its result must not gate volume; the software gain is the source of truth. */
+    /* One place attenuates, never both: the codec when it can (its converter
+     * keeps full resolution at low volume), otherwise the buffer producer. */
+    g_pipeline.volume = volume;
+    if (AudioCodec_HasHardwareVolume()) {
+        AudioBuffer_SetVolume(100U);
+        return AudioCodec_SetVolume(volume);
+    }
     AudioBuffer_SetVolume(volume);
-    (void)AudioCodec_SetVolume(volume);
     return true;
 }
 
 uint8_t AudioPipeline_GetVolume(void) {
-    return AudioBuffer_GetVolume();
+    return g_pipeline.volume;
 }
 
 bool AudioPipeline_ConsumeTrackChanged(void) {
@@ -288,8 +257,16 @@ bool AudioPipeline_Configure(const AudioPipelineConfig *config) {
         return false;
     }
 
+    if (!g_pipeline.format_ready || config->sample_rate != g_pipeline.config.sample_rate ||
+        config->bit_depth != g_pipeline.config.bit_depth) {
+        /* A loaded track owns the output format. Reconfiguring its DMA here
+         * would stop playback and leave the queued samples at the old rate. */
+        if (AudioBuffer_GetDecoder() ||
+            !AudioPipeline_ReconfigureFormat(config->sample_rate, config->bit_depth)) {
+            return false;
+        }
+    }
     g_pipeline.config = *config;
-    configure_codec(config->sample_rate, config->bit_depth);
 
     /* Reconcile the buffer's fade window with the (boolean) config flag. The
      * config carries no duration, so crossfade_ms remains the source of truth:
@@ -298,10 +275,6 @@ bool AudioPipeline_Configure(const AudioPipelineConfig *config) {
         AudioBuffer_SetCrossfadeFrames(0U);
     } else {
         apply_crossfade_frames();
-    }
-
-    if (g_pipeline.state == PIPELINE_STATE_PLAYING) {
-        ensure_buffer_ready();
     }
 
     return true;
@@ -319,51 +292,18 @@ void AudioPipeline_HandleUnderrun(void) {
 void AudioPipeline_HandleEndOfFile(void) {
     /*
      * With gapless enabled the buffer producer advances tracks itself, so this
-     * path is normally only reached at the genuine end of the library (the
-     * provider returned NULL -> EOS). It is kept as a fallback for when gapless
-     * is disabled: it advances the library AND installs a fresh decoder so the
-     * old track is not replayed.
+     * is reached in two cases: the end of the library, or a next track at a
+     * different sample rate, which needs the output reconfigured first.
      */
     g_pipeline.transition_pending = false;
-    if (MusicLibrary_OpenNextTrack()) {
-        update_next_track_status();
-
-        FormatDecoder* decoder = open_decoder_for_current_track();
-        if (decoder) {
-            uint32_t sample_rate = format_decoder_get_sample_rate(decoder);
-            if (sample_rate == 0U || sample_rate == g_pipeline.config.sample_rate ||
-                AudioPipeline_ReconfigureFormat(sample_rate, g_pipeline.config.bit_depth)) {
-                AudioBuffer_SetDecoder(decoder);
-            } else {
-                format_decoder_destroy(decoder);
-            }
-        }
-
-        if (!AudioBuffer_Flush(false)) {
-            g_pipeline.end_of_playlist = true;
-            set_state(PIPELINE_STATE_STOPPED);
-            if (g_pipeline.playlist_callback) {
-                g_pipeline.playlist_callback();
-            }
-            return;
-        }
-
-        if (!ensure_buffer_ready()) {
-            g_pipeline.end_of_playlist = true;
-            set_state(PIPELINE_STATE_STOPPED);
-            if (g_pipeline.playlist_callback) {
-                g_pipeline.playlist_callback();
-            }
-            return;
-        }
-
+    if (switch_track(MusicLibrary_OpenNextTrack)) {
         g_pipeline.end_of_playlist = false;
         set_state(PIPELINE_STATE_PLAYING);
         return;
     }
 
+    (void)AudioPipeline_Stop();
     g_pipeline.end_of_playlist = true;
-    set_state(PIPELINE_STATE_STOPPED);
     if (g_pipeline.playlist_callback) {
         g_pipeline.playlist_callback();
     }
@@ -414,9 +354,12 @@ uint16_t AudioPipeline_GetCrossfade(void) {
 }
 
 bool AudioPipeline_Seek(size_t sample_position) {
+    if (!AudioBuffer_GetDecoder()) {
+        return false;
+    }
     bool was_playing = (g_pipeline.state == PIPELINE_STATE_PLAYING);
-    if (was_playing) {
-        AudioPipeline_Pause();
+    if (was_playing && !AudioPipeline_Pause()) {
+        return false;
     }
 
     if (!AudioBuffer_Seek(sample_position)) {
@@ -430,6 +373,15 @@ bool AudioPipeline_Seek(size_t sample_position) {
 }
 
 bool AudioPipeline_ReconfigureFormat(uint32_t new_sample_rate, uint8_t new_bit_depth) {
+    /* DMA may already have changed when the codec rejects a rate. Retry
+     * both sides on the next track, even if it uses the last good rate. */
+    g_pipeline.format_ready = false;
+    if (!DMA_Reconfigure(new_sample_rate, new_bit_depth) ||
+        !AudioCodec_Init(new_sample_rate, new_bit_depth)) {
+        return false;
+    }
+
+    g_pipeline.format_ready = true;
     g_pipeline.config.sample_rate = new_sample_rate;
     g_pipeline.config.bit_depth = new_bit_depth;
     AudioBuffer_ConfigureSampleRate(new_sample_rate, new_sample_rate);
@@ -439,11 +391,7 @@ bool AudioPipeline_ReconfigureFormat(uint32_t new_sample_rate, uint8_t new_bit_d
      * setting so a sample-rate change keeps the same wall-clock fade length. */
     apply_crossfade_frames();
 
-    if (!DMA_Reconfigure(new_sample_rate, new_bit_depth)) {
-        return false;
-    }
-
-    return AudioCodec_Init(new_sample_rate, new_bit_depth);
+    return true;
 }
 
 void AudioPipeline_RegisterEndOfPlaylistCallback(EndOfPlaylistCallback callback) {
@@ -506,6 +454,15 @@ static void set_state(PipelineState new_state) {
 }
 
 static bool ensure_buffer_ready(void) {
+    FormatDecoder *decoder = AudioBuffer_GetDecoder();
+    if (!decoder) {
+        return false;
+    }
+    uint32_t rate = format_decoder_get_sample_rate(decoder);
+    if ((!g_pipeline.format_ready || rate != g_pipeline.config.sample_rate) &&
+        !AudioPipeline_ReconfigureFormat(rate, g_pipeline.config.bit_depth)) {
+        return false;
+    }
     BufferState buffer_state = AudioBuffer_GetState();
     if (buffer_state == BUFFER_STATE_EMPTY || buffer_state == BUFFER_STATE_END_OF_STREAM) {
         if (!AudioBuffer_StartPlayback()) {
@@ -513,10 +470,6 @@ static bool ensure_buffer_ready(void) {
         }
     }
     return true;
-}
-
-static void configure_codec(uint32_t sample_rate, uint8_t bit_depth) {
-    (void)AudioCodec_Init(sample_rate, bit_depth);
 }
 
 static void update_next_track_status(void) {
@@ -532,30 +485,17 @@ static void update_next_track_status(void) {
  * path-resolution / open logic lives in one place.
  */
 static FormatDecoder* open_decoder_for_current_track(void) {
-    const MusicLibraryTrack* track = MusicLibrary_GetCurrentTrack();
-    if (!track) {
+    char path[PATH_MAX];
+    if (!MusicLibrary_GetCurrentPath(path, sizeof(path))) {
         return NULL;
     }
 
     FormatDecoder* decoder = format_decoder_create();
-    if (!decoder) {
-        return NULL;
-    }
-
-    char full_path[PATH_MAX];
-    if (MusicLibrary_GetRoot() && strlen(MusicLibrary_GetRoot()) > 0) {
-        snprintf(full_path, sizeof(full_path), "%s/%s",
-                 MusicLibrary_GetRoot(), track->filename);
-    } else {
-        strncpy(full_path, track->filename, sizeof(full_path) - 1);
-        full_path[sizeof(full_path) - 1] = '\0';
-    }
-
-    if (!format_decoder_open(decoder, full_path)) {
+    if (decoder && !format_decoder_open(decoder, path)) {
+        printf("Cannot decode %s\n", path);
         format_decoder_destroy(decoder);
         return NULL;
     }
-
     return decoder;
 }
 
@@ -573,15 +513,28 @@ static FormatDecoder* open_decoder_for_current_track(void) {
 static FormatDecoder* gapless_next_track_provider(void* user_data) {
     (void)user_data;
 
-    if (!MusicLibrary_OpenNextTrack()) {
-        return NULL;  // end of library
+    const size_t playing = MusicLibrary_GetCurrentIndex();
+    while (MusicLibrary_OpenNextTrack()) {
+        FormatDecoder* decoder = open_decoder_for_current_track();
+        if (!decoder) {
+            continue;  // damaged file: try the one after it
+        }
+
+        uint32_t sample_rate = format_decoder_get_sample_rate(decoder);
+        if (sample_rate == 0U || sample_rate == g_pipeline.config.sample_rate) {
+            update_next_track_status();
+            return decoder;
+        }
+
+        /* The output runs at one rate at a time. Leave a track with a different
+         * one, so this stream ends and AudioPipeline_HandleEndOfFile() can
+         * change the rate from the control thread. */
+        format_decoder_destroy(decoder);
+        break;
     }
 
-    FormatDecoder* decoder = open_decoder_for_current_track();
-    if (!decoder) {
-        return NULL;
+    if (MusicLibrary_GetCurrentIndex() != playing) {
+        (void)MusicLibrary_OpenTrack(playing);
     }
-
-    update_next_track_status();
-    return decoder;
+    return NULL;
 }

@@ -24,12 +24,12 @@
 
 /*
  * Crossfade tail ring. The producer keeps the last CROSSFADE_MAX_FRAMES frames
- * of decoded (post-volume, float, downmixed-to-stereo) outgoing audio so that
+ * of decoded (post-volume, downmixed-to-stereo) outgoing audio so that
  * when the outgoing decoder hits EOF it can overlap-mix that already-emitted
  * tail against the incoming track's head. The ring is a fixed producer-local
  * buffer (no per-call allocation) sized to the maximum supported fade length;
  * any requested fade is clamped to this. At 44.1 kHz, 4 s == 176400 frames.
- * Stored as interleaved stereo floats: CROSSFADE_MAX_FRAMES * AUDIO_OUT_CHANNELS.
+ * Stored as interleaved S16, like the output it came from: 706 KB.
  */
 #define CROSSFADE_MAX_FRAMES (4U * 44100U)
 
@@ -69,6 +69,10 @@ typedef struct {
     _Atomic int state;        // BufferState, stored as int for atomic ops
     bool initialised;
     _Atomic bool end_of_stream;
+
+    /* How far into the current track the producer is, for the display. The
+     * decoder itself may be replaced at any time, so nobody else asks it. */
+    _Atomic uint32_t track_seconds;
 
     /*
      * Producer decoupling (see the contract in audio_buffer.h). When
@@ -140,7 +144,7 @@ typedef struct {
      *                    being faded in. Owned here for the fade's duration and
      *                    closed/destroyed when the fade completes or aborts.
      *   tail[]/tail_count/tail_head - producer-local ring of recently emitted
-     *                    outgoing audio (interleaved stereo floats, already
+     *                    outgoing audio (interleaved S16, already
      *                    volume-scaled). tail_head is the index just past the
      *                    most-recently written frame; tail_count saturates at
      *                    CROSSFADE_MAX_FRAMES. The producer pushes here while a
@@ -157,7 +161,7 @@ typedef struct {
         uint32_t active_frames;
         uint32_t pos;
         FormatDecoder* incoming;
-        float tail[CROSSFADE_MAX_FRAMES * AUDIO_OUT_CHANNELS];
+        int16_t tail[CROSSFADE_MAX_FRAMES * AUDIO_OUT_CHANNELS];
         size_t tail_count;
         size_t tail_head;
         size_t tail_anchor;
@@ -172,6 +176,7 @@ static AudioBufferState g_buffer;
 static void reset_internal_state(void);
 static bool fill_buffer(size_t index);
 static void update_utilisation(size_t available_frames);
+static void update_track_seconds(void);
 static void crossfade_release_incoming(void);
 static void crossfade_abort(void);
 
@@ -261,6 +266,11 @@ uint16_t *AudioBuffer_GetBuffer(void) {
 bool AudioBuffer_Done(void) {
     if (!g_buffer.initialised) {
         printf("Audio buffer not initialized\n");
+        return false;
+    }
+    /* DMA and SDL can request more blocks before the control task handles EOF.
+     * Keep the silent side active until playback is explicitly restarted. */
+    if (get_state() == BUFFER_STATE_END_OF_STREAM) {
         return false;
     }
 
@@ -549,6 +559,8 @@ bool AudioBuffer_Flush(bool reset_stats) {
     for (size_t i = 0; i < DMA_BUFFER_COUNT; i++) {
         atomic_store_explicit(&g_buffer.valid_frames[i], 0U, memory_order_relaxed);
     }
+    /* Refills requested for the discarded audio must not overwrite the new. */
+    atomic_store_explicit(&g_buffer.fill_pending, 0U, memory_order_relaxed);
     atomic_store_explicit(&g_buffer.active, 0U, memory_order_release);
     atomic_store_explicit(&g_buffer.end_of_stream, false, memory_order_relaxed);
     set_state(BUFFER_STATE_EMPTY);
@@ -615,6 +627,7 @@ bool AudioBuffer_SetDecoder(FormatDecoder* decoder) {
     }
 
     g_buffer.decoder = decoder;
+    update_track_seconds();
     atomic_store_explicit(&g_buffer.end_of_stream, false, memory_order_relaxed);
     set_state(BUFFER_STATE_EMPTY);
     return true;
@@ -627,8 +640,13 @@ void AudioBuffer_ClearDecoder(void) {
         format_decoder_destroy(g_buffer.decoder);
         g_buffer.decoder = NULL;
     }
+    update_track_seconds();
     atomic_store_explicit(&g_buffer.end_of_stream, false, memory_order_relaxed);
     set_state(BUFFER_STATE_EMPTY);
+}
+
+uint32_t AudioBuffer_GetTrackSeconds(void) {
+    return atomic_load_explicit(&g_buffer.track_seconds, memory_order_relaxed);
 }
 
 FormatDecoder* AudioBuffer_GetDecoder(void) {
@@ -778,29 +796,28 @@ static inline void downmix_frame(const float* frame, uint32_t channels,
     *out_right = right;
 }
 
+static inline int16_t to_s16(float sample) {
+    if (sample > 1.0f) sample = 1.0f;
+    if (sample < -1.0f) sample = -1.0f;
+    return (int16_t)(sample * 32767.0f);
+}
+
 /* Clamp a stereo float pair to [-1,1], quantise to S16 and write it at the
  * given frame offset of the destination buffer. */
 static inline void write_stereo_frame(size_t index, size_t frame_offset,
                                       float left, float right) {
-    if (left > 1.0f) left = 1.0f;
-    if (left < -1.0f) left = -1.0f;
-    if (right > 1.0f) right = 1.0f;
-    if (right < -1.0f) right = -1.0f;
-
-    int16_t left_i = (int16_t)(left * 32767.0f);
-    int16_t right_i = (int16_t)(right * 32767.0f);
     size_t out_index = frame_offset * AUDIO_OUT_CHANNELS;
-    g_buffer.data[index][out_index] = (uint16_t)left_i;
-    g_buffer.data[index][out_index + 1U] = (uint16_t)right_i;
+    g_buffer.data[index][out_index] = (uint16_t)to_s16(left);
+    g_buffer.data[index][out_index + 1U] = (uint16_t)to_s16(right);
 }
 
 /* Append one already-volume-scaled stereo frame to the crossfade tail ring so
  * it is available as outgoing-track tail if the decoder hits EOF soon. Only
  * worth maintaining while a fade length is armed. */
 static inline void tail_push(float left, float right) {
-    float* slot = &g_buffer.crossfade.tail[g_buffer.crossfade.tail_head * AUDIO_OUT_CHANNELS];
-    slot[0] = left;
-    slot[1] = right;
+    int16_t* slot = &g_buffer.crossfade.tail[g_buffer.crossfade.tail_head * AUDIO_OUT_CHANNELS];
+    slot[0] = to_s16(left);
+    slot[1] = to_s16(right);
     g_buffer.crossfade.tail_head =
         (g_buffer.crossfade.tail_head + 1U) % CROSSFADE_MAX_FRAMES;
     if (g_buffer.crossfade.tail_count < CROSSFADE_MAX_FRAMES) {
@@ -823,9 +840,9 @@ static inline void tail_window_at(uint32_t i, float* left, float* right) {
         return;
     }
     size_t idx = (g_buffer.crossfade.tail_anchor + i) % CROSSFADE_MAX_FRAMES;
-    const float* slot = &g_buffer.crossfade.tail[idx * AUDIO_OUT_CHANNELS];
-    *left = slot[0];
-    *right = slot[1];
+    const int16_t* slot = &g_buffer.crossfade.tail[idx * AUDIO_OUT_CHANNELS];
+    *left = (float)slot[0] / 32767.0f;
+    *right = (float)slot[1] / 32767.0f;
 }
 
 /* Discard the incoming decoder held for a fade, if any. */
@@ -1145,8 +1162,17 @@ static bool fill_buffer(size_t index) {
 
     atomic_store_explicit(&g_buffer.valid_frames[index], frames_read_total,
                           memory_order_relaxed);
+    update_track_seconds();
     g_buffer.stats.total_samples += frames_read_total;
     return frames_read_total > 0U;
+}
+
+static void update_track_seconds(void) {
+    const FormatDecoder* decoder = g_buffer.crossfade.in_progress ? g_buffer.crossfade.incoming
+                                                                  : g_buffer.decoder;
+    uint32_t rate = decoder ? format_decoder_get_sample_rate(decoder) : 0U;
+    uint32_t seconds = rate ? (uint32_t)(format_decoder_get_position(decoder) / rate) : 0U;
+    atomic_store_explicit(&g_buffer.track_seconds, seconds, memory_order_relaxed);
 }
 
 static void update_utilisation(size_t available_frames) {

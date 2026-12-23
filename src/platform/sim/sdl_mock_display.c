@@ -1,10 +1,10 @@
 #include "nuno/display.h"
 #include "nuno/device_profile.h"
 #include "ui_tasks.h"
+#include "font5x7.h"
 
 #include <SDL2/SDL.h>
 
-#include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -163,91 +163,8 @@ static SDL_Color nunoToSDL(NunoColor c) {
 /* Bitmap font                                                        */
 /* ------------------------------------------------------------------ */
 
-typedef struct {
-    char ch;
-    const char *rows[7];
-} GlyphPattern;
-
-static const GlyphPattern glyphs[] = {
-    { ' ', { "     ", "     ", "     ", "     ", "     ", "     ", "     " } },
-    { '!', { "  X  ", "  X  ", "  X  ", "  X  ", "  X  ", "     ", "  X  " } },
-    { '\'', { "  X  ", "  X  ", " X   ", "     ", "     ", "     ", "     " } },
-    { ',', { "     ", "     ", "     ", "     ", "     ", "  X  ", " X   " } },
-    { '-', { "     ", "     ", "     ", " XXX ", "     ", "     ", "     " } },
-    { '.', { "     ", "     ", "     ", "     ", "     ", "  X  ", "     " } },
-    { ':', { "     ", "  X  ", "     ", "     ", "     ", "  X  ", "     " } },
-    { '/', { "    X", "    X", "   X ", "  X  ", " X   ", "X    ", "X    " } },
-    { '%', { "XX  X", "XX  X", "   X ", "  X  ", " X   ", "X  XX", "X  XX" } },
-    { '<', { "   X ", "  X  ", " X   ", "X    ", " X   ", "  X  ", "   X " } },
-    { '>', { " X   ", "  X  ", "   X ", "    X", "   X ", "  X  ", " X   " } },
-    { '?', { " XXX ", "X   X", "    X", "   X ", "  X  ", "     ", "  X  " } },
-    { '0', { " XXX ", "X   X", "X  XX", "X X X", "XX  X", "X   X", " XXX " } },
-    { '1', { "  X  ", " XX  ", "  X  ", "  X  ", "  X  ", "  X  ", "XXXXX" } },
-    { '2', { " XXX ", "X   X", "    X", "   X ", "  X  ", " X   ", "XXXXX" } },
-    { '3', { " XXX ", "X   X", "    X", "  XX ", "    X", "X   X", " XXX " } },
-    { '4', { "   X ", "  XX ", " X X ", "X  X ", "XXXXX", "   X ", "   X " } },
-    { '5', { "XXXXX", "X    ", "X    ", "XXXX ", "    X", "    X", "XXXX " } },
-    { '6', { " XXX ", "X   X", "X    ", "XXXX ", "X   X", "X   X", " XXX " } },
-    { '7', { "XXXXX", "    X", "   X ", "  X  ", "  X  ", "  X  ", "  X  " } },
-    { '8', { " XXX ", "X   X", "X   X", " XXX ", "X   X", "X   X", " XXX " } },
-    { '9', { " XXX ", "X   X", "X   X", " XXXX", "    X", "X   X", " XXX " } },
-    { 'A', { " XXX ", "X   X", "X   X", "XXXXX", "X   X", "X   X", "X   X" } },
-    { 'B', { "XXXX ", "X   X", "X   X", "XXXX ", "X   X", "X   X", "XXXX " } },
-    { 'C', { " XXX ", "X   X", "X    ", "X    ", "X    ", "X   X", " XXX " } },
-    { 'D', { "XXXX ", "X   X", "X   X", "X   X", "X   X", "X   X", "XXXX " } },
-    { 'E', { "XXXXX", "X    ", "X    ", "XXXX ", "X    ", "X    ", "XXXXX" } },
-    { 'F', { "XXXXX", "X    ", "X    ", "XXXX ", "X    ", "X    ", "X    " } },
-    { 'G', { " XXX ", "X   X", "X    ", "X XXX", "X   X", "X   X", " XXXX" } },
-    { 'H', { "X   X", "X   X", "X   X", "XXXXX", "X   X", "X   X", "X   X" } },
-    { 'I', { "XXXXX", "  X  ", "  X  ", "  X  ", "  X  ", "  X  ", "XXXXX" } },
-    { 'J', { "  XXX", "   X ", "   X ", "   X ", "   X ", "X  X ", " XX  " } },
-    { 'K', { "X   X", "X  X ", "X X  ", "XX   ", "X X  ", "X  X ", "X   X" } },
-    { 'L', { "X    ", "X    ", "X    ", "X    ", "X    ", "X    ", "XXXXX" } },
-    { 'M', { "X   X", "XX XX", "X X X", "X   X", "X   X", "X   X", "X   X" } },
-    { 'N', { "X   X", "XX  X", "X X X", "X  XX", "X   X", "X   X", "X   X" } },
-    { 'O', { " XXX ", "X   X", "X   X", "X   X", "X   X", "X   X", " XXX " } },
-    { 'P', { "XXXX ", "X   X", "X   X", "XXXX ", "X    ", "X    ", "X    " } },
-    { 'Q', { " XXX ", "X   X", "X   X", "X   X", "X X X", "X  X ", " XX X" } },
-    { 'R', { "XXXX ", "X   X", "X   X", "XXXX ", "X X  ", "X  X ", "X   X" } },
-    { 'S', { " XXXX", "X    ", "X    ", " XXX ", "    X", "    X", "XXXX " } },
-    { 'T', { "XXXXX", "  X  ", "  X  ", "  X  ", "  X  ", "  X  ", "  X  " } },
-    { 'U', { "X   X", "X   X", "X   X", "X   X", "X   X", "X   X", " XXX " } },
-    { 'V', { "X   X", "X   X", "X   X", "X   X", " X X ", " X X ", "  X  " } },
-    { 'W', { "X   X", "X   X", "X   X", "X X X", "X X X", "XX XX", "X   X" } },
-    { 'X', { "X   X", "X   X", " X X ", "  X  ", " X X ", "X   X", "X   X" } },
-    { 'Y', { "X   X", "X   X", " X X ", "  X  ", "  X  ", "  X  ", "  X  " } },
-    { 'Z', { "XXXXX", "    X", "   X ", "  X  ", " X   ", "X    ", "XXXXX" } }
-};
-
-static const GlyphPattern* findGlyph(char c) {
-    char upper = (char)toupper((unsigned char)c);
-    size_t count = sizeof(glyphs) / sizeof(glyphs[0]);
-    for (size_t i = 0; i < count; ++i) {
-        if (glyphs[i].ch == upper) {
-            return &glyphs[i];
-        }
-    }
-    return NULL;
-}
-
-/* Advance per glyph in screen pixels at the given font scale. */
-static int glyphAdvance(char c, int scale) {
-    if (c == ' ' || findGlyph(c) == NULL) {
-        return 4 * scale;
-    }
-    return 6 * scale;
-}
-
 int Display_MeasureText(const char *text) {
-    if (!text) {
-        return 0;
-    }
-    int scale = Display_GetMetrics()->fontScale;
-    int width = 0;
-    for (size_t i = 0; text[i] != '\0'; ++i) {
-        width += glyphAdvance(text[i], scale);
-    }
-    return width;
+    return Font_MeasureText(text, Display_GetMetrics()->fontScale);
 }
 
 /* ------------------------------------------------------------------ */
@@ -283,7 +200,7 @@ static void drawGlyphScaled(const GlyphPattern *glyph, int originX, int originY,
 static int measureChassisText(const char *text) {
     int width = 0;
     for (size_t i = 0; text[i] != '\0'; ++i) {
-        width += (findGlyph(text[i]) == NULL) ? 4 : 6;
+        width += (Font_FindGlyph(text[i]) == NULL) ? 4 : 6;
     }
     return width;
 }
@@ -316,7 +233,7 @@ static void crDrawChassisTextEmboss(CRCanvas *cv, const char *text,
                                     CRColor label, CRColor emboss) {
     int penX = x;
     for (size_t i = 0; text[i] != '\0'; ++i) {
-        const GlyphPattern *glyph = findGlyph(text[i]);
+        const GlyphPattern *glyph = Font_FindGlyph(text[i]);
         if (!glyph) { penX += 4 * scale; continue; }
         crDrawGlyph(cv, glyph, penX + scale, y + scale, scale, emboss, 0.55f);
         crDrawGlyph(cv, glyph, penX, y, scale, label, 1.0f);
@@ -421,7 +338,26 @@ void Display_Clear(void) {
 }
 
 void Display_Update(void) {
-    // Compositing handled by the simulator entry point.
+    // Compositing handled by the simulator entry point. Only the rounded glass
+    // corners are applied here, so the sim hides what the real panel hides.
+    const DeviceProfile *p = Display_GetActiveProfile();
+    int radius = p->screen.cornerRadius;
+    if (!renderer || radius <= 0) return;
+    beginDisplayDraw();
+    SDL_Color c = nunoToSDL(p->chassis.bezelColor);
+    SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, 255);
+    int w = p->screen.width;
+    int h = p->screen.height;
+    for (int row = 0; row < radius; ++row) {
+        float dy = (float)radius - (float)row - 0.5f;
+        int inset = radius - (int)(sqrtf((float)(radius * radius) - dy * dy) + 0.5f);
+        SDL_Rect cut[4] = {
+            { 0, row, inset, 1 }, { w - inset, row, inset, 1 },
+            { 0, h - 1 - row, inset, 1 }, { w - inset, h - 1 - row, inset, 1 },
+        };
+        SDL_RenderFillRects(renderer, cut, 4);
+    }
+    endDisplayDraw();
 }
 
 void Display_DrawText(const char *text, int x, int y, uint8_t color) {
@@ -437,7 +373,7 @@ void Display_DrawText(const char *text, int x, int y, uint8_t color) {
             penX += 4 * scale;
             continue;
         }
-        const GlyphPattern *glyph = findGlyph(ch);
+        const GlyphPattern *glyph = Font_FindGlyph(ch);
         if (!glyph) {
             penX += 4 * scale;
             continue;

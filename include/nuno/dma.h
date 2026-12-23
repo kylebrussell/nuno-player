@@ -1,31 +1,30 @@
 #ifndef DMA_H
 #define DMA_H
 
-#include "nuno/hal_types.h"
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 
-// Initialize DMA for audio streaming
+/*
+ * Audio transport. On the device this is SAI2 fed by a circular GPDMA ring
+ * (src/platform/dma.c); in the simulator it is an SDL audio device
+ * (src/platform/sim/platform_sim.c). Both pull PCM from AudioBuffer.
+ */
+
+// Initialize the audio transport and start the decode task/thread
 bool DMA_Init(void);
 
-// Reconfigure DMA/I2S audio settings (sample rate/bit depth)
+// Change sample rate/bit depth. Leaves streaming stopped.
 bool DMA_Reconfigure(uint32_t sample_rate, uint8_t bit_depth);
 
-// Start DMA Transfer
+// Start streaming from AudioBuffer
 bool DMA_StartTransfer(void *data, size_t len);
-
-// Start Audio Streaming
 bool DMA_StartAudioStreaming(void);
 
-// Stop current DMA transfer
+// Stop streaming
 void DMA_StopTransfer(void);
 
-// Temporarily pause an active DMA transfer
+// Temporarily pause streaming; DMA_StartTransfer() resumes it
 void DMA_PauseTransfer(void);
-
-// External callback declarations
-void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s);
-void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s);
 
 #endif // DMA_H
