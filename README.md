@@ -73,7 +73,7 @@ High-resolution files reach the DAC at their own rate. 32-bit and floating-point
 | Play | play or pause; plays the chosen row if nothing is loaded | play or pause |
 | Hold Play | switch off (2.5 s) | the same |
 
-Any button switches the player on, and so does plugging it in or sliding Hold off. While Hold is on, the wheel and buttons do nothing.
+Any button switches the player on, and so does plugging it in or sliding Hold off. While Hold is on, the wheel and buttons do nothing. If you held a button when locking the player, release it after unlocking before pressing it again. If the battery has run down, plug in USB to restart.
 
 **Settings:** shuffle (songs or albums), repeat, volume limit, backlight timer, brightness, equaliser, Sound Check (plays songs equally loud, if their tags say how), and three colour schemes. They survive a power-off, and so do the song, its position and the On-The-Go list.
 

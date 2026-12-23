@@ -19,6 +19,7 @@ typedef struct {
     uint8_t buttons;  /* CONTROL_* bits, see nuno/controls.h */
     bool    touched;
     uint8_t position; /* of the finger; the last one when not touched */
+    bool    confirmed; /* a valid report since power-up or the last link error */
 } AppleWheelState;
 
 /* Switch the wheel's supply. It draws nothing when off and reports nothing, which

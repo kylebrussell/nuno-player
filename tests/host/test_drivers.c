@@ -180,6 +180,19 @@ static void test_wheel_words_are_taken_one_at_a_time(void) {
     TEST_ASSERT_FALSE(AppleWheel_Update(now()));
 }
 
+static void test_wheel_waits_for_the_second_half_of_a_word(void) {
+    start_wheel();
+    uint32_t word = WHEEL(FINGER(42u) | 0x0200u);
+    Fake_WheelSendBits(word, 16);
+    TEST_ASSERT_FALSE(AppleWheel_Update(now()));
+    TEST_ASSERT_FALSE(AppleWheel_IsQuiet());
+    Fake_WheelSendBits(word >> 16, 16);
+    AppleWheelState state = poll_wheel(10u);
+    TEST_ASSERT_TRUE(state.confirmed && state.touched);
+    TEST_ASSERT_EQUAL(42, state.position);
+    TEST_ASSERT_EQUAL_HEX8(CONTROL_NEXT, state.buttons);
+}
+
 static void test_wheel_recovers_from_stray_clock_edges(void) {
     for (int stray = 1; stray < 32; ++stray) {
         start_wheel();
@@ -292,20 +305,19 @@ static void test_charger_ship_mode_and_wrong_chip(void) {
 /* --- MAX17048 -------------------------------------------------------- */
 
 static void test_gauge(void) {
-    uint8_t percent = 0;
-    uint16_t millivolts = 0;
+    MAX17048_Sample sample;
     TEST_ASSERT_TRUE(MAX17048_Init());
     TEST_ASSERT_EQUAL_HEX8(0x7C, g_fake_gauge[0x18]);
     g_fake_gauge[0x02] = 0xD0; /* 0xD000 * 78.125 uV = 4160 mV */
     g_fake_gauge[0x04] = 55;
     g_fake_gauge[0x05] = 0x80;
-    TEST_ASSERT_TRUE(MAX17048_ReadPercent(&percent));
-    TEST_ASSERT_EQUAL_UINT8(56, percent);
-    TEST_ASSERT_TRUE(MAX17048_ReadMillivolts(&millivolts));
-    TEST_ASSERT_EQUAL_UINT16(4160, millivolts);
+    TEST_ASSERT_TRUE(MAX17048_Read(&sample));
+    TEST_ASSERT_EQUAL_UINT8(56, MAX17048_Percent(&sample));
+    TEST_ASSERT_FALSE(MAX17048_IsLow(&sample, 3, 4160));
+    TEST_ASSERT_TRUE(MAX17048_IsLow(&sample, 3, 4161));
     g_fake_gauge[0x04] = 103; /* reads past 100 just after a full charge */
-    TEST_ASSERT_TRUE(MAX17048_ReadPercent(&percent));
-    TEST_ASSERT_EQUAL_UINT8(100, percent);
+    TEST_ASSERT_TRUE(MAX17048_Read(&sample));
+    TEST_ASSERT_EQUAL_UINT8(100, MAX17048_Percent(&sample));
 }
 
 /* --- ST7789 ---------------------------------------------------------- */
@@ -364,6 +376,7 @@ int main(void) {
     RUN_TEST(test_codec_keeps_playing_and_keeps_volume_across_rates);
     RUN_TEST(test_wheel_words);
     RUN_TEST(test_wheel_words_are_taken_one_at_a_time);
+    RUN_TEST(test_wheel_waits_for_the_second_half_of_a_word);
     RUN_TEST(test_wheel_recovers_from_stray_clock_edges);
     RUN_TEST(test_wheel_lets_go_when_a_release_may_be_lost);
     RUN_TEST(test_wheel_ignores_what_is_not_a_state);

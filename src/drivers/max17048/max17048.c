@@ -38,31 +38,25 @@ bool MAX17048_Init(void) {
     return write_reg(REG_VRESET, 62u << 1, 0u);
 }
 
-bool MAX17048_ReadPercent(uint8_t *percent) {
-    uint16_t soc = 0u;
-    if (!percent || !read_reg(REG_SOC, &soc)) {
-        return false;
-    }
-    uint32_t rounded = ((uint32_t)soc + 128u) / 256u;
-    *percent = (uint8_t)(rounded > 100u ? 100u : rounded);
-    return true;
+bool MAX17048_Read(MAX17048_Sample *sample) {
+    return sample && read_reg(REG_SOC, &sample->percent_256) && read_reg(REG_VCELL, &sample->vcell);
 }
 
-bool MAX17048_ReadMillivolts(uint16_t *millivolts) {
-    uint16_t raw = 0u;
-    if (!millivolts || !read_reg(REG_VCELL, &raw)) {
-        return false;
-    }
-    *millivolts = (uint16_t)(((uint32_t)raw * 5u + 32u) / 64u); /* 78.125 uV */
-    return true;
+uint8_t MAX17048_Percent(const MAX17048_Sample *sample) {
+    uint32_t rounded = ((uint32_t)sample->percent_256 + 128u) / 256u;
+    return (uint8_t)(rounded > 100u ? 100u : rounded);
+}
+
+bool MAX17048_IsLow(const MAX17048_Sample *sample, uint8_t percent, uint16_t millivolts) {
+    /* One VCELL count is 5/64 mV. */
+    return sample->percent_256 < 256u * percent || 5u * sample->vcell < 64u * millivolts;
 }
 
 bool MAX17048_SetLowAlert(uint8_t percent, uint16_t millivolts) {
     if (percent < 1u || percent > 32u) {
         return false;
     }
-    /* The upper voltage limit stays out of reach. The pin is released last, and
-     * stays low if the cell is already below the limit. */
+    /* Keep the upper voltage limit out of reach and clear ALRT last. */
     return write_reg(REG_VALRT, (uint8_t)(millivolts / 20u), 0xFFu) &&
            write_reg(REG_STATUS, 0u, 0u) &&
            write_reg(REG_CONFIG, CONFIG_RCOMP, (uint8_t)(32u - percent));

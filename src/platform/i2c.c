@@ -76,11 +76,17 @@ static bool start_bus(Bus *bus) {
     return HAL_I2C_Init(&bus->hal) == HAL_OK;
 }
 
+bool Board_InitPowerBus(void) {
+    if (!s_shared.lock) {
+        s_shared.lock = xSemaphoreCreateMutexStatic(&s_shared.lock_storage);
+    }
+    return s_shared.hal.State == HAL_I2C_STATE_READY || start_bus(&s_shared);
+}
+
 /* The 1.8 V rail and VDDIO2 must be up first: the DAC's bus runs from them. */
 bool platform_i2c_init(void) {
-    s_shared.lock = xSemaphoreCreateMutexStatic(&s_shared.lock_storage);
+    bool shared_ok = Board_InitPowerBus();
     s_dac.lock = xSemaphoreCreateMutexStatic(&s_dac.lock_storage);
-    bool shared_ok = start_bus(&s_shared);
     bool dac_ok = start_bus(&s_dac);
     return shared_ok && dac_ok;
 }

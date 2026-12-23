@@ -14,7 +14,6 @@
 typedef struct {
     bool usb;
     bool hold;
-    bool battery_low;
     uint8_t buttons;
 } StandbyInput;
 
@@ -26,17 +25,16 @@ typedef struct {
 void Standby_Init(Standby *standby, const StandbyInput *input);
 
 /* True to switch on: a button, a cable plugged in, or the hold switch released,
- * which works even if the wheel does not. A low battery also needs the firmware,
- * to disconnect it before it is damaged. */
+ * which works even if the wheel does not. The gauge wakes only the power check. */
 bool Standby_ShouldStart(Standby *standby, const StandbyInput *input);
 
 /* --- Doing it (src/platform/standby.c) --- */
 
 /* Restart into standby: a restart leaves nothing running by accident. */
-void Standby_Enter(void) __attribute__((noreturn));
+void Standby_Enter(bool battery_empty) __attribute__((noreturn));
 
-/* First thing after the clocks and pins are set up, before the scheduler. Returns
- * straight away unless Standby_Enter() caused this start. The wheel stays on. */
+/* App task, after the power bus and sleep timer are ready, before any other
+ * tasks or rails. Returns straight away unless Standby_Enter() caused this start. */
 void Standby_Wait(void);
 
 #endif /* NUNO_STANDBY_H */

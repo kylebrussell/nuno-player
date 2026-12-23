@@ -20,10 +20,6 @@ bool Sleep_Init(void);
 void Sleep_Hold(void);
 void Sleep_Release(void);
 
-/* Stop now, until an interrupt. They must be masked, and are handled once the
- * caller unmasks them. */
-void Sleep_Stop2(void);
-
 /* Called by FreeRTOS when no task is due for `ticks` ms. */
 void Sleep_SuppressTicks(uint32_t ticks);
 

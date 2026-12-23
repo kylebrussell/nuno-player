@@ -15,6 +15,7 @@
 static volatile uint32_t s_queue[QUEUE_WORDS];
 static volatile uint32_t s_written;
 static volatile uint32_t s_read;
+static volatile bool s_lost;
 
 static void enable(void) {
     SPI3->IFCR = SPI_IFCR_OVRC;
@@ -47,6 +48,7 @@ bool platform_wheel_start(void) {
     SPI3->CR2 = 0u; /* no end to the transfer */
 
     s_read = s_written;
+    s_lost = false;
     enable();
     HAL_NVIC_SetPriority(SPI3_IRQn, BOARD_IRQ_PRIORITY_INPUT, 0u);
     HAL_NVIC_EnableIRQ(SPI3_IRQn);
@@ -70,13 +72,23 @@ void platform_wheel_realign(void) {
     HAL_NVIC_EnableIRQ(SPI3_IRQn);
 }
 
-bool platform_wheel_read(uint32_t *word) {
+WheelLinkResult platform_wheel_read(uint32_t *word) {
+    if (s_lost) {
+        /* A queued press may have lost its release. Discard the stale backlog
+         * and acknowledge the loss together, before accepting more words. */
+        HAL_NVIC_DisableIRQ(SPI3_IRQn);
+        s_read = s_written;
+        s_lost = false;
+        HAL_NVIC_EnableIRQ(SPI3_IRQn);
+        return WHEEL_LINK_LOST;
+    }
     if (s_read == s_written) {
-        return false;
+        /* A release missing its last clock never raises RXP. */
+        return (SPI3->SR & SPI_SR_RXPLVL) ? WHEEL_LINK_PARTIAL : WHEEL_LINK_EMPTY;
     }
     *word = s_queue[s_read % QUEUE_WORDS];
     s_read++;
-    return true;
+    return WHEEL_LINK_WORD;
 }
 
 void SPI3_IRQHandler(void) {
@@ -85,9 +97,12 @@ void SPI3_IRQHandler(void) {
         if (s_written - s_read < QUEUE_WORDS) {
             s_queue[s_written % QUEUE_WORDS] = word;
             s_written++;
+        } else {
+            s_lost = true;
         }
     }
     if (SPI3->SR & SPI_SR_OVR) {
+        s_lost = true;
         SPI3->IFCR = SPI_IFCR_OVRC;
     }
     Board_InputChanged(BOARD_INPUT_WHEEL);

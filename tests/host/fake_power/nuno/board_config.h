@@ -3,7 +3,18 @@
 
 #include <stdint.h>
 
-/* Only CC measurements and converter power matter to the charger tests. */
+/* The backup register survives a restart into standby. */
+typedef struct { uint32_t BKP0R; } FakeBackup;
+extern FakeBackup g_backup;
+#define TAMP (&g_backup)
+#define HAL_PWR_EnableBkUpAccess() ((void)0)
+#define __HAL_RCC_RTCAPB_CLK_ENABLE() ((void)0)
+#define __DSB() ((void)0)
+void NVIC_SystemReset(void) __attribute__((noreturn));
+void Board_WatchInputs(void (*edge)(uint8_t input));
+void Board_FeedWatchdog(void);
+
+/* ADC and converter power for the charger tests. */
 typedef struct {
     uint32_t Instance;
     struct {

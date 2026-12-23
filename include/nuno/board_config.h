@@ -2,6 +2,7 @@
 #define NUNO_BOARD_CONFIG_H
 
 #include "stm32u5xx_hal.h"
+#include <stdbool.h>
 
 /*
  * nuno-mini board rev D: STM32U5A5ZJT6Q.
@@ -83,6 +84,9 @@ void Board_PinAlternate(GPIO_TypeDef *port, uint32_t pin, uint32_t function,
 void Board_ClockInit(void);
 /* The part of it that has to be repeated after Stop 2. */
 void Board_StartClocks(void);
+
+/* I2C1 is available with the audio rail and the DAC bus still off. */
+bool Board_InitPowerBus(void);
 
 /* Call `edge` from an interrupt whenever one of the platform inputs changes or
  * the wheel has sent something, which also wakes the processor from Stop 2. */

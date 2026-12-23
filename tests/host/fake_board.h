@@ -30,11 +30,14 @@ extern bool g_fake_dac_pdn_read_error;
  * while nobody listens are lost. */
 void Fake_WheelSend(uint32_t word);
 void Fake_WheelSendBits(uint32_t word, int bits);
+void Fake_WheelOverrun(void);
 void Fake_Wait(uint32_t ms);
 
 /* BQ25622 and MAX17048: plain register files */
 extern uint8_t g_fake_charger[64];
 extern bool g_fake_charger_write_error;
 extern uint8_t g_fake_gauge[64];
+extern bool g_fake_gauge_read_error;
+extern bool g_fake_gauge_write_error;
 
 #endif

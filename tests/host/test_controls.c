@@ -1,3 +1,5 @@
+#include "fake_board.h"
+#include "nuno/apple_wheel.h"
 #include "nuno/click_wheel.h"
 #include "nuno/controls.h"
 #include "nuno/input.h"
@@ -219,6 +221,94 @@ static void test_holding_a_button_keeps_the_screen_lit(void) {
     TEST_ASSERT_FALSE(step((ControlsInput){ .buttons = 0 }, true).activity);
 }
 
+/* Exercise the same power switch, report draining and timeouts as the task. */
+static ControlsOutput poll_controls(bool hold, uint32_t ms) {
+    ControlsOutput total = { false, false };
+    for (uint32_t t = 0u; t < ms; t += 10u) {
+        Fake_Wait(10u);
+        ControlsOutput out = Controls_PollWheel(&s_controls, hold, true, platform_get_time_ms());
+        total.activity |= out.activity;
+        total.power_off |= out.power_off;
+    }
+    return total;
+}
+
+static void start_link(void) {
+    Fake_Reset();
+    AppleWheel_SetPower(false, platform_get_time_ms());
+    Controls_Init(&s_controls, 0u);
+    poll_controls(false, 100u);
+}
+
+static void test_hold_preserves_held_buttons_until_a_real_release(void) {
+    start_link();
+    InputEvent event;
+    Fake_WheelSend(0x80000A1Au); /* Next and Play */
+    TEST_ASSERT_TRUE(poll_controls(false, 20u).activity);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_TRUE(event.data.tap.pressed);
+    TEST_ASSERT_EQUAL(INPUT_TAP_ZONE_NEXT, event.data.tap.zone);
+
+    poll_controls(true, 100u);
+    TEST_ASSERT_FALSE(Fake_GetPin(PLATFORM_PIN_WHEEL_POWER));
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_FALSE(event.data.tap.pressed);
+    poll_controls(false, 500u); /* no report while the wheel starts up */
+    TEST_ASSERT_TRUE(Fake_GetPin(PLATFORM_PIN_WHEEL_POWER));
+    Fake_WheelSend(0xC0100A1Au); /* same buttons, finger moved */
+    ControlsOutput out = poll_controls(false, 3000u);
+    TEST_ASSERT_FALSE(out.activity || out.power_off);
+    Fake_WheelSend(0x8000001Au);
+    poll_controls(false, 20u);
+    TEST_ASSERT_FALSE(Input_PopEvent(&event));
+
+    Fake_WheelSend(0x8000021Au); /* a new press works */
+    TEST_ASSERT_TRUE(poll_controls(false, 20u).activity);
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_EQUAL(INPUT_TAP_ZONE_NEXT, event.data.tap.zone);
+    TEST_ASSERT_TRUE(event.data.tap.pressed);
+    TEST_ASSERT_EQUAL(0, g_fake_violations);
+}
+
+static void test_lost_release_cannot_switch_off_or_toggle_playback(void) {
+    InputEvent event;
+    for (int fault = 0; fault < 4; ++fault) {
+        start_link();
+        Fake_WheelSend(0x8000081Au); /* Play */
+        TEST_ASSERT_TRUE(poll_controls(false, 2300u).activity);
+        switch (fault) {
+            case 0: /* release lost behind eight old reports */
+                for (int i = 0; i < 8; ++i) Fake_WheelSend(0x8000081Au);
+                Fake_WheelSend(0x8000001Au);
+                break;
+            case 1: Fake_WheelOverrun(); break;
+            case 2: Fake_WheelSendBits(0x8000001Au, 31); break;
+            case 3: Fake_WheelSend(0x12345678u); break;
+        }
+        /* Even when the shutdown threshold falls inside the recovery delay. */
+        TEST_ASSERT_FALSE(poll_controls(false, 3000u).power_off);
+        TEST_ASSERT_TRUE(AppleWheel_IsQuiet());
+        TEST_ASSERT_FALSE(Input_PopEvent(&event));
+        Fake_WheelSend(0x8000081Au);
+        TEST_ASSERT_TRUE(poll_controls(false, 2600u).power_off);
+        TEST_ASSERT_EQUAL(0, g_fake_violations);
+    }
+}
+
+static void test_queued_release_wins_over_the_hold_timer(void) {
+    start_link();
+    Fake_WheelSend(0x8000081Au);
+    TEST_ASSERT_FALSE(poll_controls(false, 2490u).power_off);
+    Fake_WheelSend(0xC011081Au); /* finger moved with Play still down */
+    Fake_Wait(20u);
+    Fake_WheelSend(0x8000001Au);
+    TEST_ASSERT_FALSE(poll_controls(false, 10u).power_off);
+    InputEvent event;
+    TEST_ASSERT_TRUE(Input_PopEvent(&event));
+    TEST_ASSERT_EQUAL(INPUT_TAP_ZONE_PLAY, event.data.tap.zone);
+    TEST_ASSERT_FALSE(Input_PopEvent(&event));
+}
+
 static void test_queue_keeps_the_oldest_when_full(void) {
     InputEvent event = { .type = INPUT_EVENT_SCROLL };
     int accepted = 0;
@@ -247,6 +337,9 @@ int main(void) {
     RUN_TEST(test_hold_switch);
     RUN_TEST(test_hold_switch_lets_go_of_the_buttons);
     RUN_TEST(test_holding_a_button_keeps_the_screen_lit);
+    RUN_TEST(test_hold_preserves_held_buttons_until_a_real_release);
+    RUN_TEST(test_lost_release_cannot_switch_off_or_toggle_playback);
+    RUN_TEST(test_queued_release_wins_over_the_hold_timer);
     RUN_TEST(test_queue_keeps_the_oldest_when_full);
     return UNITY_END();
 }

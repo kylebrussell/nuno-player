@@ -11,6 +11,8 @@ bool g_fake_dac_pdn_read_error;
 uint8_t g_fake_charger[64];
 bool g_fake_charger_write_error;
 uint8_t g_fake_gauge[64];
+bool g_fake_gauge_read_error;
+bool g_fake_gauge_write_error;
 
 static uint32_t s_now_ms;
 static bool s_pins[PLATFORM_PIN_COUNT];
@@ -107,6 +109,7 @@ static void dac_write(uint32_t reg, uint8_t value) {
 static uint32_t s_link_word;
 static int s_link_bits;
 static bool s_link_open;
+static bool s_link_lost;
 static uint32_t s_link_queue[8];
 static size_t s_link_count;
 
@@ -120,18 +123,22 @@ void Fake_WheelSendBits(uint32_t word, int bits) {
             s_link_bits = 0;
             if (s_link_count < 8u) {
                 s_link_queue[s_link_count++] = s_link_word;
+            } else {
+                s_link_lost = true;
             }
         }
     }
 }
 
 void Fake_WheelSend(uint32_t word) { Fake_WheelSendBits(word, 32); }
+void Fake_WheelOverrun(void) { s_link_lost = true; }
 
 bool platform_wheel_start(void) {
     if (!s_pins[PLATFORM_PIN_WHEEL_POWER]) {
         violation("listening to a wheel without power");
     }
     s_link_open = true;
+    s_link_lost = false;
     s_link_bits = 0;
     s_link_count = 0u;
     return true;
@@ -140,13 +147,18 @@ bool platform_wheel_start(void) {
 void platform_wheel_stop(void) { s_link_open = false; }
 void platform_wheel_realign(void) { s_link_bits = 0; }
 
-bool platform_wheel_read(uint32_t *word) {
+WheelLinkResult platform_wheel_read(uint32_t *word) {
+    if (s_link_lost) {
+        s_link_count = 0u;
+        s_link_lost = false;
+        return WHEEL_LINK_LOST;
+    }
     if (s_link_count == 0u) {
-        return false;
+        return s_link_bits >= 16 ? WHEEL_LINK_PARTIAL : WHEEL_LINK_EMPTY;
     }
     *word = s_link_queue[0];
     memmove(s_link_queue, s_link_queue + 1, --s_link_count * sizeof(s_link_queue[0]));
-    return true;
+    return WHEEL_LINK_WORD;
 }
 
 /* --- platform.h ------------------------------------------------------ */
@@ -162,6 +174,7 @@ void Fake_Reset(void) {
     memset(g_fake_charger, 0, sizeof(g_fake_charger));
     g_fake_charger_write_error = false;
     memset(g_fake_gauge, 0, sizeof(g_fake_gauge));
+    g_fake_gauge_read_error = g_fake_gauge_write_error = false;
     s_pins[PLATFORM_PIN_DAC_RESET_N] = false;
     g_fake_charger[0x38] = 0x0Au;
     g_fake_gauge[0x09] = 0x12u;
@@ -214,7 +227,8 @@ bool platform_i2c_write(uint8_t addr, const uint8_t *data, size_t len) {
         return true;
     }
     uint8_t *file = register_file(addr);
-    if (!file || (file == g_fake_charger && g_fake_charger_write_error)) {
+    if (!file || (file == g_fake_charger && g_fake_charger_write_error) ||
+        (file == g_fake_gauge && g_fake_gauge_write_error)) {
         return false;
     }
     memcpy(&file[data[0]], &data[1], len - 1u);
@@ -238,7 +252,7 @@ bool platform_i2c_read(uint8_t addr, uint8_t *data, size_t len) {
 bool platform_i2c_write_read(uint8_t addr, const uint8_t *reg, size_t reg_len,
                              uint8_t *data, size_t len) {
     uint8_t *file = register_file(addr);
-    if (!file || reg_len != 1u) {
+    if (!file || reg_len != 1u || (file == g_fake_gauge && g_fake_gauge_read_error)) {
         return false;
     }
     memcpy(data, &file[reg[0]], len);

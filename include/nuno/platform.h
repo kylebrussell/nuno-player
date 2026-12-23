@@ -44,9 +44,16 @@ bool platform_gpio_read(uint8_t pin);
 //
 // The wheel supplies the clock and sends 32-bit words when it likes, least
 // significant bit first. The platform only listens, also during deep sleep.
+typedef enum {
+    WHEEL_LINK_EMPTY,
+    WHEEL_LINK_WORD,
+    WHEEL_LINK_PARTIAL, // one 16-bit frame waiting for its partner
+    WHEEL_LINK_LOST,    // overrun in the receiver or its software queue
+} WheelLinkResult;
+
 bool platform_wheel_start(void);
 void platform_wheel_stop(void);
-bool platform_wheel_read(uint32_t *word); // the oldest one, false if none is waiting
+WheelLinkResult platform_wheel_read(uint32_t *word);
 void platform_wheel_realign(void);        // start the next word from its first bit
 
 // Time Interface

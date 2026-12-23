@@ -28,6 +28,10 @@ static void init_input(GPIO_TypeDef *port, uint32_t pin, uint32_t pull) {
 }
 
 bool platform_gpio_init(void) {
+    /* PB5 (wheel data) high would switch a 5.1k pull-down onto PA15 against
+     * its JTAG pull-up, even in Stop 2. USB-C has its own resistors on PC2/3. */
+    HAL_PWREx_DisableUCPDDeadBattery();
+
     __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_GPIOC_CLK_ENABLE();
     __HAL_RCC_GPIOD_CLK_ENABLE();

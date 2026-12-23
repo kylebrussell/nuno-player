@@ -9,8 +9,7 @@
 /*
  * The player's controls: five buttons under the wheel, the wheel itself and the
  * hold switch. Readings go in; events come out through Input_PushEvent(). The
- * buttons need no debouncing: the wheel reports them at most every 15 ms. No hardware access, so the behaviour is testable off the
- * device.
+ * buttons need no debouncing: the wheel reports them at most every 15 ms.
  */
 
 enum {
@@ -51,5 +50,8 @@ void Controls_Init(Controls *controls, uint8_t buttons_down);
  * only wake it; Play, Next and Previous always act. */
 ControlsOutput Controls_Update(Controls *controls, const ControlsInput *input,
                                bool screen_on, uint32_t now_ms);
+
+/* Apply Hold to the wheel's power and process all reports since the last poll. */
+ControlsOutput Controls_PollWheel(Controls *controls, bool hold, bool screen_on, uint32_t now_ms);
 
 #endif /* NUNO_CONTROLS_H */

@@ -66,6 +66,7 @@ static bool decode(uint32_t word, AppleWheelState *state) {
     }
     state->buttons = buttons_of(word);
     state->touched = touched;
+    state->confirmed = true;
     if (touched) {
         state->position = position;
     }
@@ -75,6 +76,17 @@ static bool decode(uint32_t word, AppleWheelState *state) {
 static void let_go(void) {
     s_wheel.state.buttons = 0u;
     s_wheel.state.touched = false;
+    s_wheel.state.confirmed = false;
+}
+
+static void suspect_loss(uint32_t now_ms) {
+    s_wheel.state.confirmed = false;
+    s_wheel.misaligned = true;
+    s_wheel.bad_ms = now_ms;
+    if (!s_wheel.in_doubt) {
+        s_wheel.in_doubt = true;
+        s_wheel.doubt_ms = now_ms;
+    }
 }
 
 void AppleWheel_SetPower(bool on, uint32_t now_ms) {
@@ -112,23 +124,24 @@ bool AppleWheel_Update(uint32_t now_ms) {
     }
 
     uint32_t word = 0u;
-    if (platform_wheel_read(&word)) {
+    WheelLinkResult result = platform_wheel_read(&word);
+    if (result == WHEEL_LINK_WORD) {
         if (decode(word, &s_wheel.state)) {
             s_wheel.last_ms = now_ms;
             s_wheel.misaligned = false;
             s_wheel.in_doubt = false;
         } else if (word != WORD_EMPTY && (word & WORD_FIXED_MASK) != WORD_OTHER) {
             /* A stray clock edge shifts every word after it. */
-            s_wheel.misaligned = true;
-            s_wheel.bad_ms = now_ms;
-            if (!s_wheel.in_doubt) {
-                s_wheel.in_doubt = true;
-                s_wheel.doubt_ms = now_ms;
-            }
+            suspect_loss(now_ms);
         }
         return true;
     }
 
+    /* The first half may simply be in flight. A complete report on the next
+     * poll confirms it. A half that persists past REALIGN_MS is truncated. */
+    if (result == WHEEL_LINK_LOST || (result == WHEEL_LINK_PARTIAL && !s_wheel.misaligned)) {
+        suspect_loss(now_ms);
+    }
     if (s_wheel.misaligned && now_ms - s_wheel.bad_ms >= REALIGN_MS) {
         s_wheel.misaligned = false;
         platform_wheel_realign();

@@ -13,7 +13,7 @@ typedef struct {
     uint8_t battery_percent;
 } PowerStatus;
 
-/* Needs platform_i2c_init(). Returns false if a chip did not answer; the player
+/* Needs the power I2C bus. Returns false if a chip did not answer; the player
  * still runs, but its battery reading or charging limits may be wrong. */
 bool Power_Init(void);
 
@@ -23,6 +23,21 @@ uint32_t Power_ServiceCharger(bool power_changed);
 
 /* Sample the battery about once a second during normal use. */
 PowerStatus Power_Poll(void);
+
+/* Use the default USB current on every power-good edge, including an unplug.
+ * Only the standby loop and the charger task (once started) own the limit. */
+bool Power_RestoreDefaultInput(void);
+
+/* Before sleeping or switching on from standby, arm the gauge and check the
+ * cell. A failed check needs a short retry. A flat cell needs a cable. */
+typedef enum {
+    POWER_STANDBY_READY,
+    POWER_STANDBY_POLL,  /* good sample, alert not armed, safe to start */
+    POWER_STANDBY_RETRY, /* no sample yet */
+    POWER_STANDBY_EMPTY  /* low or no longer measurable */
+} PowerStandbyStatus;
+
+PowerStandbyStatus Power_CheckStandby(void);
 
 /* Playback must be stopped and the card unmounted. Goes into standby (see
  * nuno/standby.h), or with an empty battery disconnects it, which only a cable

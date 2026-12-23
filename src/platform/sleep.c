@@ -93,7 +93,7 @@ void LPTIM1_IRQHandler(void) {
     timer_reset(); /* normally done before interrupts are back on */
 }
 
-void Sleep_Stop2(void) {
+static void enter_stop_2(void) {
     __HAL_RCC_WAKEUPSTOP_CLK_CONFIG(RCC_STOP_WAKEUPCLOCK_HSI);
     /* Errata 2.2.13: with flash prefetch on, an interrupt in the last few cycles
      * before sleeping hangs the chip. ST's sheet for the smaller U575 adds HSI48
@@ -129,7 +129,7 @@ void Sleep_SuppressTicks(uint32_t ticks) {
     HAL_SuspendTick();
     HAL_NVIC_ClearPendingIRQ(TIM7_IRQn);
 
-    Sleep_Stop2();
+    enter_stop_2();
 
     uint32_t elapsed = timer_elapsed(ms);
     timer_reset();

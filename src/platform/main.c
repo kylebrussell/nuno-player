@@ -127,15 +127,8 @@ static bool hold_is_on(void) {
 
 /* One step of the controls. Returns true if the user did something. */
 static bool update_controls(Controls *controls, bool hold, uint32_t now) {
-    AppleWheelState wheel = AppleWheel_GetState();
-    ControlsInput input = {
-        .buttons = wheel.buttons,
-        .hold = hold,
-        .wheel_touched = wheel.touched,
-        .wheel_position = wheel.position,
-    };
     ControlsOutput output =
-        Controls_Update(controls, &input, atomic_load(&s_screen_on), now);
+        Controls_PollWheel(controls, hold, atomic_load(&s_screen_on), now);
     if (output.activity) {
         atomic_store(&s_last_activity_ms, now);
     }
@@ -164,15 +157,7 @@ static void input_task(void *parameters) {
 
         /* The hold switch cuts the wheel's power, as on an iPod. */
         uint32_t now = platform_get_time_ms();
-        bool hold = hold_is_on();
-        AppleWheel_SetPower(!hold, now);
-
-        bool active = false;
-        bool more;
-        do {
-            more = AppleWheel_Update(now);
-            active |= update_controls(&controls, hold, now);
-        } while (more);
+        bool active = update_controls(&controls, hold_is_on(), now);
         atomic_store(&s_buttons_down, AppleWheel_GetState().buttons != 0u);
 
         if (active || Input_GetPendingCount() > 0u) {
@@ -482,12 +467,21 @@ static void housekeeping(uint32_t now) {
 /* --- App loop --------------------------------------------------------- */
 
 static void start_up(void) {
+    /* The charger and gauge must work even with the audio and display off. */
+    (void)Board_InitPowerBus();
+    (void)Power_Init();
+    if (!Sleep_Init()) {
+        Board_Fault();
+    }
+    Standby_Wait();
+    atomic_store(&s_edge_ms, platform_get_time_ms());
+    atomic_store(&s_plug_edge_ms, platform_get_time_ms());
+
     /* The 1.8 V rail feeds the DAC and the MCU pins that talk to it. */
     platform_gpio_write(PLATFORM_PIN_EN_1V8, true);
     platform_delay_ms(5u);
     HAL_PWREx_EnableVddIO2();
     (void)platform_i2c_init();
-    (void)Power_Init();
 
     if (xTaskCreate(charger_task, "Charger", CHARGER_STACK_WORDS, NULL,
                     CHARGER_PRIORITY, &s_charger_task) != pdPASS ||
@@ -514,7 +508,7 @@ static void start_up(void) {
     }
     applySettings();
 
-    if (!UsbDrive_Init() || !Sleep_Init()) {
+    if (!UsbDrive_Init()) {
         Board_Fault();
     }
 }
@@ -599,7 +593,6 @@ int main(void) {
     }
     Board_ClockInit();
     (void)platform_gpio_init();
-    Standby_Wait(); /* here for as long as the player is off */
     Board_StartWatchdog();
 
     if (xTaskCreate(app_task, "App", APP_STACK_WORDS, NULL, APP_PRIORITY, &s_app_task) != pdPASS) {
