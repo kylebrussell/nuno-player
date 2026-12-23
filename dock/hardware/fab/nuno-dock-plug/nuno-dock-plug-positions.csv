@@ -1,0 +1,4 @@
+Ref,Val,Package,PosX,PosY,Rot,Side
+"J5","USB-C plug","USB_C_Plug_Molex_105444",10.000000,0.000000,180.000000,bottom
+"C1","100nF","C_0603_1608Metric",14.600000,-9.600000,90.000000,top
+"J4","MAIN BOARD","Hirose_FH34SRJ-12S-0.5SH_1x12-1MP_P0.50mm_Horizontal",10.000000,-13.600000,0.000000,top
