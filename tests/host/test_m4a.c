@@ -187,6 +187,36 @@ static void test_he_aac(void) {
     free(all);
 }
 
+/* Mono with directions for making it stereo. They are not in every packet, so a
+ * seek must not lose them. */
+static void test_he_aac_v2_stays_stereo_after_a_seek(void) {
+    write_m4a_file(FILE_NAME, &(M4aOptions){ .content = M4A_HE_AAC_V2 });
+    size_t frames;
+    float *all = read_file(&frames);
+    TEST_ASSERT_EQUAL_UINT(60000u, frames);
+    TEST_ASSERT_EQUAL_UINT32(2u, format_decoder_get_channels(decoder));
+    for (size_t at = 4000u; at + 2048u <= 56000u; at += 1500u) {
+        float after[2048 * 2];
+        double left = 0.0, right = 0.0;
+        format_decoder_seek(decoder, at);
+        for (size_t got = 0u; got < 2048u;) {
+            size_t more = format_decoder_read(decoder, after + 2u * got, 2048u - got);
+            TEST_ASSERT_TRUE(more > 0u);
+            got += more;
+        }
+        for (size_t i = 0u; i < 2048u; ++i) {
+            left += (double)after[2u * i] * after[2u * i];
+            right += (double)after[2u * i + 1u] * after[2u * i + 1u];
+            TEST_ASSERT_FLOAT_WITHIN(0.002f, all[2u * (at + i)], after[2u * i]);
+            TEST_ASSERT_FLOAT_WITHIN(0.002f, all[2u * (at + i) + 1u], after[2u * i + 1u]);
+        }
+        /* It was 12 dB, but Apple's decoder makes it 14 as well: the format has
+         * few levels to choose from. */
+        TEST_ASSERT_FLOAT_WITHIN(0.5f, 14.0f, (float)(10.0 * log10(left / right)));
+    }
+    free(all);
+}
+
 /* Two at once, as at a change of track. */
 static void test_two_files_at_once(void) {
     write_m4a_file(FILE_NAME, &(M4aOptions){ .content = M4A_AAC });
@@ -318,6 +348,7 @@ int main(void) {
     RUN_TEST(test_short_aac_starts_in_the_flush);
     RUN_TEST(test_he_aac);
     RUN_TEST(test_he_aac_without_gapless_metadata);
+    RUN_TEST(test_he_aac_v2_stays_stereo_after_a_seek);
     RUN_TEST(test_two_files_at_once);
     RUN_TEST(test_making_room);
     RUN_TEST(test_files_that_we_cannot_play);

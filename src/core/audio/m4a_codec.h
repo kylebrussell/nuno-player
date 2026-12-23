@@ -17,6 +17,7 @@ struct M4aCodec {
     uint32_t packet_frames; /* what a packet decodes to */
     uint32_t delay;         /* frames that the decoder adds in front */
     uint32_t warm_up;       /* packets to decode first after a seek */
+    uint32_t intro;         /* before those, this many from the start of the file */
     uint8_t *input;         /* put the next packet here */
     size_t input_room;
 

@@ -153,11 +153,22 @@ static bool m4a_seek(FormatDecoder *decoder, uint64_t frame) {
     /* Count warm-up packets from the input that contains the sample.
      * Its delayed output may be more than one packet later, even past EOF. */
     uint32_t packet = (uint32_t)((s->target - codec->delay) / codec->packet_frames);
-    packet = packet > codec->warm_up ? packet - codec->warm_up : 0u;
+    packet = packet > codec->warm_up + codec->intro ? packet - codec->warm_up : 0u;
     s->next = (uint64_t)packet * codec->packet_frames;
     s->pcm_at = s->pcm_end = 0u;
     s->flushed = 0u;
     codec->reset(s->codec);
+    if (packet > 0u && codec->intro > 0u) {
+        if (!Mp4Packets_Seek(&s->packets, 0u)) {
+            return false;
+        }
+        for (uint32_t i = 0u; i < codec->intro; ++i) {
+            size_t size;
+            if (read_packet(decoder, s, &size) == PACKET_GOOD) {
+                (void)codec->decode(s->codec, size);
+            }
+        }
+    }
     return Mp4Packets_Seek(&s->packets, packet);
 }
 

@@ -15,6 +15,7 @@ typedef struct {
     HANDLE_AACDECODER decoder;
     UINT flags;     /* for the next call */
     bool probing;
+    bool mono_core; /* it makes stereo from mono: HE-AAC v2 */
     uint8_t input[MAX_INPUT];
     INT_PCM output[MAX_FRAMES * 2u];
 } Aac;
@@ -44,6 +45,7 @@ static size_t aac_decode(M4aCodec *codec, size_t size) {
         codec->channels = (uint32_t)info->numChannels;
         codec->packet_frames = (uint32_t)info->frameSize;
         codec->delay = info->outputDelay;
+        aac->mono_core = info->aacNumChannels == 1 && info->numChannels == 2;
     } else if ((uint32_t)info->frameSize != codec->packet_frames ||
                (uint32_t)info->numChannels != codec->channels) {
         return 0u; /* a file does not change halfway */
@@ -132,6 +134,13 @@ bool AacCodec_Probe(M4aCodec *codec, size_t size) {
     /* SBR needs more history to reproduce transients after seeking. Eight
      * packets still gave a different tail on the untrimmed HE-AAC tone. */
     codec->warm_up = codec->packet_frames > 1024u ? 12u : 2u;
+    if (aac->mono_core) {
+        /* The first packet has the settings for stereo, which a reset forgets
+         * and the file repeats only about once a second. Until then it would be
+         * mono. In between, many packets only say what changes. */
+        codec->intro = 2u;
+        codec->warm_up = 20u;
+    }
     aac_reset(codec);
     return good;
 }

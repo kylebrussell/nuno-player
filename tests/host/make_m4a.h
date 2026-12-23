@@ -6,7 +6,7 @@
 #include "m4a_packets.h"
 #include "make_audio.h"
 
-typedef enum { M4A_ALAC, M4A_AAC, M4A_HE_AAC, M4A_PLAIN } M4aContent;
+typedef enum { M4A_ALAC, M4A_AAC, M4A_HE_AAC, M4A_HE_AAC_V2, M4A_PLAIN } M4aContent;
 
 typedef struct {
     M4aContent content;
@@ -280,6 +280,13 @@ static inline void write_m4a_file(const char *path, const M4aOptions *o) {
             sizes = he_aac_sizes;
             put(&s.config, he_aac_config, sizeof(he_aac_config));
             put(&s.data, he_aac_data, sizeof(he_aac_data));
+            break;
+        case M4A_HE_AAC_V2:
+            s = (M4aStream){ .codec = "mp4a", .timescale = 22050u, .packet_ticks = 1024u, .delay = 2112u,
+                             .length = 30000u, .count = sizeof(he_aac_v2_sizes) / sizeof(he_aac_v2_sizes[0]) };
+            sizes = he_aac_v2_sizes;
+            put(&s.config, he_aac_v2_config, sizeof(he_aac_v2_config));
+            put(&s.data, he_aac_v2_data, sizeof(he_aac_v2_data));
             break;
         case M4A_PLAIN:
             s = (M4aStream){ .codec = "alac", .timescale = o->rate, .packet_ticks = o->packet_frames,
