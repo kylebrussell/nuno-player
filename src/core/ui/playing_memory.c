@@ -80,9 +80,14 @@ void PlayingMemory_Restore(void) {
         return;
     }
     MusicList list = s_memory.list;
+    if (list.kind == MUSIC_LIST_ON_THE_GO) {
+        /* The active queue can outlive a cleared or edited playlist. Use
+         * the rows just restored, before looking up a possibly missing row. */
+        list = MusicCatalog_List(MUSIC_LIST_ON_THE_GO);
+    }
     size_t row = s_memory.row;
     if (s_memory.catalog != MusicCatalog_Key() || row >= list.count || MusicList_Track(&list, row) != song) {
-        /* Files have come or gone since, so go on through the whole library. */
+        /* The source has changed, so go on through the whole library. */
         list = MusicCatalog_List(MUSIC_LIST_TRACKS);
         row = find_row(&list, song);
     }

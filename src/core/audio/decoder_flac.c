@@ -232,9 +232,10 @@ static bool flac_open(FormatDecoder *decoder) {
     if (!FLAC__stream_decoder_process_until_end_of_metadata(s->flac)) {
         return false;
     }
-    /* Only now does it know how much memory it needs. */
+    /* STREAMINFO can survive a truncated file. Only accept a decoder that
+     * can produce something on its first read, even under Repeat One. */
     next_block(decoder);
-    return decoder->last_error != FD_ERROR_MEMORY;
+    return decoder->last_error == FD_ERROR_NONE && (s->block_frames || s->silence);
 }
 
 static size_t flac_read(FormatDecoder *decoder, float *out, size_t frames) {

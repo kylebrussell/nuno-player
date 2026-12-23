@@ -581,6 +581,7 @@ static void app_task(void *parameters) {
 
         AudioTask_Lock();
         InputMapper_ProcessEvents();
+        now = platform_get_time_ms(); /* include presses queued while waiting for the lock */
         if (processUIEvents(&s_ui, now)) {
             s_dirty = true;
         }

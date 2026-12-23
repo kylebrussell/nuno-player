@@ -398,6 +398,9 @@ bool AudioPipeline_Seek(size_t sample_position) {
         return false;
     }
 
+    /* Pause preserves the read offset. The freshly primed stream starts
+     * at zero, including when the user sought while already paused. */
+    DMA_StopTransfer();
     if (was_playing) {
         return AudioPipeline_Play();
     }

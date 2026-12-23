@@ -129,6 +129,19 @@ static void test_volume_is_applied_once(void) {
     TEST_ASSERT_EQUAL_UINT8(70, AudioBuffer_GetVolume());
 }
 
+static void test_mute_is_effective_from_the_first_block(void) {
+    TEST_ASSERT_TRUE(AudioPipeline_SetVolume(0));
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    for (int i = 0; i < 4; ++i) {
+        TEST_ASSERT_EQUAL_INT32(0, play_block());
+    }
+    /* Changes during playback still ramp, after the already queued blocks. */
+    TEST_ASSERT_TRUE(AudioPipeline_SetVolume(100));
+    TEST_ASSERT_EQUAL_INT32(0, play_block());
+    TEST_ASSERT_EQUAL_INT32(0, play_block());
+    TEST_ASSERT_EQUAL_INT32(500, play_block()); /* track B at quarter gain */
+}
+
 static void test_skip_restarts_the_stream_on_the_new_track(void) {
     TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
     TEST_ASSERT_EQUAL_INT32(1000, play_block());
@@ -540,6 +553,7 @@ int main(void) {
     write_track(MUSIC "/nuno_test_b.flac", 44100, 9000, 2000);
     write_track(MUSIC "/nuno_test_c.flac", 48000, 9000, 3000);
     RUN_TEST(test_volume_is_applied_once);
+    RUN_TEST(test_mute_is_effective_from_the_first_block);
     RUN_TEST(test_skip_restarts_the_stream_on_the_new_track);
     RUN_TEST(test_skip_to_another_rate_reconfigures_everything);
     RUN_TEST(test_skip_while_paused_stays_paused);

@@ -129,8 +129,9 @@ bool AacCodec_Probe(M4aCodec *codec, size_t size) {
     aac->probing = true;
     bool good = aac_decode(codec, size) > 0u;
     aac->probing = false;
-    /* The overlap between packets; with SBR, more of a memory. */
-    codec->warm_up = codec->packet_frames > 1024u ? 8u : 2u;
+    /* SBR needs more history to reproduce transients after seeking. Eight
+     * packets still gave a different tail on the untrimmed HE-AAC tone. */
+    codec->warm_up = codec->packet_frames > 1024u ? 12u : 2u;
     aac_reset(codec);
     return good;
 }

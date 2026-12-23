@@ -9,7 +9,7 @@
 #include "platform/sim/sim_window.h"
 #include "platform/sim/storage_file.h"
 
-#include "nuno/audio_pipeline.h"
+#include "nuno/audio_task.h"
 #include "nuno/music_library.h"
 #include "nuno/settings.h"
 
@@ -435,7 +435,9 @@ static void switchDevice(size_t index, UIState *state, WheelInteraction *wheelSt
         return;
     }
     MenuRenderer_Init();
+    AudioTask_Lock();
     applySettings(); /* each screen has its own colours */
+    AudioTask_Unlock();
     goToMainMenu(state);
     refreshMenus(state);
     memset(wheelState, 0, sizeof(*wheelState));
@@ -597,16 +599,8 @@ int main(int argc, char **argv) {
     } else {
         fprintf(stderr, "No audio, so nothing can be played.\n");
     }
-    applySettings();
     MusicLibrary_StirRandom((uint32_t)SDL_GetPerformanceCounter());
-
-    if (musicPath && !MusicLibrary_Init(musicPath)) {
-        fprintf(stderr, "Cannot use music folder '%s'.\n", musicPath);
-    }
-    (void)MusicLibrary_Rescan(NULL, NULL);
-    printf("Music: %zu tracks in %s\n", MusicCatalog_TrackCount(), MusicLibrary_GetRoot());
-    libraryChanged(&uiState);
-    PlayingMemory_Restore();
+    SimAudio_LoadLibrary(&uiState, musicPath);
 
     g_artworkWanted = SDL_CreateSemaphore(0);
     SDL_Thread *artwork = SDL_CreateThread(artworkThread, "artwork", NULL);
@@ -687,8 +681,7 @@ int main(int argc, char **argv) {
         }
         handleMouseHold(&wheelState, currentTime);
 
-        processUIEvents(&uiState, currentTime);
-        (void)updateNowPlaying(&uiState);
+        SimAudio_UpdateUI(&uiState, currentTime);
         (void)Artwork_TakeNews(); /* every frame is drawn anyway */
         MenuRenderer_Render(&uiState, currentTime);
         SimWindow_Show(wheelState.leftDown ? wheelState.activeButton : 0);
@@ -699,7 +692,9 @@ int main(int argc, char **argv) {
     }
 
     if (!scripted) {
+        AudioTask_Lock();
         PlayingMemory_Save();
+        AudioTask_Unlock();
         Settings_Save();
     }
     Artwork_Stop();

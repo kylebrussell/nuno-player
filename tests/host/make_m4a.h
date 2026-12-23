@@ -10,8 +10,8 @@ typedef enum { M4A_ALAC, M4A_AAC, M4A_HE_AAC, M4A_PLAIN } M4aContent;
 
 typedef struct {
     M4aContent content;
-    /* For M4A_PLAIN */
-    unsigned rate, bits, channels, frames, packet_frames;
+    unsigned frames; /* M4A_PLAIN length, or shorten the AAC-LC test tone */
+    unsigned rate, bits, channels, packet_frames; /* M4A_PLAIN */
     /* How it is stored */
     bool moov_last;
     bool long_offsets;   /* co64, and an mdat with a 64-bit size */
@@ -19,6 +19,7 @@ typedef struct {
     bool other_tracks;   /* chapters and a picture, before the audio */
     bool quicktime;      /* the codec's settings inside 'wave' */
     bool edit_list;      /* instead of iTunSMPB */
+    bool omit_trim;      /* no iTunSMPB */
     unsigned movie_timescale;
     const char *sample_entry; /* instead of 'alac' or 'mp4a' */
     const Bytes *tags;   /* more contents for ilst */
@@ -241,7 +242,7 @@ static inline void put_moov(Bytes *out, const M4aOptions *o, const M4aStream *s,
     if (o->tags) {
         put(out, o->tags->data, o->tags->size);
     }
-    if (!o->edit_list) {
+    if (!o->edit_list && !o->omit_trim) {
         char text[128];
         snprintf(text, sizeof(text), " 00000000 %08X %08X %016X 00000000 00000000", s->delay,
                  (unsigned)(all - s->delay - s->length), s->length);
@@ -265,6 +266,10 @@ static inline void write_m4a_file(const char *path, const M4aOptions *o) {
         case M4A_AAC:
             s = (M4aStream){ .codec = "mp4a", .timescale = 22050u, .packet_ticks = 1024u, .delay = 2112u,
                              .length = 8000u, .count = sizeof(aac_sizes) / sizeof(aac_sizes[0]) };
+            if (o->frames && o->frames < s.length) {
+                s.length = o->frames;
+                s.count = (s.delay + s.length + s.packet_ticks - 1u) / s.packet_ticks;
+            }
             sizes = aac_sizes;
             put(&s.config, aac_config, sizeof(aac_config));
             put(&s.data, aac_data, sizeof(aac_data));

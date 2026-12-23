@@ -224,9 +224,7 @@ static inline float volume_percent_to_gain(uint8_t percent) {
  * gain in effect for the block being produced. Clamping the per-block step
  * removes zipper noise; once the target is reached this is a no-op. */
 static float advance_volume_gain(void) {
-    uint8_t percent = atomic_load_explicit(&g_buffer.volume_percent,
-                                           memory_order_relaxed);
-    float target = volume_percent_to_gain(percent);
+    float target = volume_percent_to_gain(AudioBuffer_GetVolume());
     float current = g_buffer.applied_gain;
     float delta = target - current;
     if (delta > VOLUME_RAMP_STEP) {
@@ -276,6 +274,8 @@ bool AudioBuffer_StartPlayback(void) {
 
     choose_block_count();
     AudioEq_Reset(); /* what it remembers is from before */
+    /* Ramp only live changes. Even the first queued block must respect mute. */
+    g_buffer.applied_gain = volume_percent_to_gain(AudioBuffer_GetVolume());
     atomic_store_explicit(&g_buffer.end_of_stream, false, memory_order_relaxed);
 
     if (!fill_buffer(0U)) {
@@ -804,8 +804,7 @@ static void reset_internal_state(void) {
     g_buffer.next_track_available = false;
     g_buffer.decoder = NULL;
 
-    /* Default master volume is 100% == bit-exact passthrough so nothing
-     * regresses; start the ramp already at unity to avoid a fade-in. */
+    /* Default master volume is 100% == bit-exact passthrough. */
     atomic_store_explicit(&g_buffer.volume_percent, VOLUME_MAX_PERCENT,
                           memory_order_relaxed);
     g_buffer.applied_gain = 1.0f;
@@ -1190,6 +1189,10 @@ static size_t read_raw_frames(int32_t *block, float gain) {
  * track when it ends. Returns the number of frames in the block. */
 static size_t decode_frames(int32_t *block, float gain) {
     size_t done = 0U;
+    /* A provider may reopen a track that returns EOF immediately. Allow one
+     * pass through the queue without output, even when repeat is enabled. */
+    const size_t limit = g_buffer.remaining_tracks ? g_buffer.remaining_tracks : 1U;
+    size_t advances = 0U;
 
     /* Snapshot the armed fade length once per fill. While > 0 the producer
      * captures a tail ring so it can crossfade on EOF; 0 keeps the existing
@@ -1206,6 +1209,9 @@ static size_t decode_frames(int32_t *block, float gain) {
             size_t emitted = crossfade_emit(block, done, AUDIO_BUFFER_FRAMES - done,
                                             gain, &fade_done);
             done += emitted;
+            if (emitted) {
+                advances = 0U;
+            }
             if (fade_done) {
                 /* Promote the incoming decoder to the primary decoder and
                  * resume normal filling from where the head left off. */
@@ -1220,6 +1226,10 @@ static size_t decode_frames(int32_t *block, float gain) {
 
         size_t got = decode_stereo(g_buffer.decoder, AUDIO_BUFFER_FRAMES - done);
         if (got == 0U) {
+            if (advances == limit) {
+                break;
+            }
+            advances++;
             // Current decoder is exhausted. With crossfade armed, overlap-mix the
             // captured tail with the incoming head; otherwise fall back to the
             // hard-cut gapless swap. If neither yields a next track, zero-pad.
@@ -1236,6 +1246,7 @@ static size_t decode_frames(int32_t *block, float gain) {
             break;
         }
 
+        advances = 0U;
         for (size_t i = 0U; i < got; i++) {
             float left = s_work[2U * i] * gain;
             float right = s_work[2U * i + 1U] * gain;

@@ -154,17 +154,20 @@ set(HOST_CATALOG_SOURCES
     src/platform/sim/library_cache_none.c
 )
 
-add_executable(nuno-sim
-    src/platform/sim/main_ui_test.c
-    src/platform/sim/sim_window.c
+set(SIM_AUDIO_SOURCES
     src/platform/sim/storage_file.c
-    src/core/ui/font5x7.c
-    src/platform/sim/device_profiles.c
     src/platform/sim/platform_sim.c
     src/platform/sim/audio_controller.c
     src/platform/filesystem.c
     src/platform/sim/audio_codec_sim.c
     ${HOST_CATALOG_SOURCES}
+)
+add_executable(nuno-sim
+    src/platform/sim/main_ui_test.c
+    src/platform/sim/sim_window.c
+    src/core/ui/font5x7.c
+    src/platform/sim/device_profiles.c
+    ${SIM_AUDIO_SOURCES}
 )
 target_include_directories(nuno-sim PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -290,6 +293,11 @@ if(BUILD_TESTS)
 
   nuno_test(test_transport tests/host/test_transport.c src/platform/dma.c)
   target_include_directories(test_transport PRIVATE include)
+
+  nuno_test(test_sim_audio tests/host/test_sim_audio.c ${SIM_AUDIO_SOURCES})
+  target_link_libraries(test_sim_audio PRIVATE core_ui SDL2::SDL2)
+  target_include_directories(test_sim_audio PRIVATE ${_sdl2_parent_dirs})
+  set_tests_properties(test_sim_audio PROPERTIES TIMEOUT 15)
 
   nuno_test(test_display tests/host/test_display.c src/platform/filesystem.c
       ${HOST_CATALOG_SOURCES})

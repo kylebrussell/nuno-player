@@ -142,6 +142,40 @@ static void test_aac(void) {
     }
 }
 
+static void test_short_aac_starts_in_the_flush(void) {
+    /* All three packets are consumed before the first music leaves the decoder. */
+    write_m4a_file(FILE_NAME, &(M4aOptions){ .content = M4A_AAC, .frames = 512u });
+    size_t frames;
+    float *all = read_file(&frames);
+    TEST_ASSERT_EQUAL_UINT(1024u, frames); /* upsampled from 22.05 kHz */
+    check_seeks(all, frames, 0.0f);
+    /* Compare to the same packets in the full clip, away from the resampler's edge. */
+    write_m4a_file(FILE_NAME, &(M4aOptions){ .content = M4A_AAC });
+    float *full = read_file(&frames);
+    TEST_ASSERT_EQUAL_MEMORY(full, all, 900u * sizeof(float));
+    free(full);
+    free(all);
+}
+
+static void test_he_aac_without_gapless_metadata(void) {
+    write_m4a_file(FILE_NAME, &(M4aOptions){ .content = M4A_HE_AAC, .omit_trim = true });
+    size_t frames;
+    float *all = read_file(&frames);
+    /* The decoder delay is longer than a packet. Seeking into the tail
+     * needs to drain both packets again. */
+    TEST_ASSERT_EQUAL_UINT(2048u * (sizeof(he_aac_sizes) / sizeof(he_aac_sizes[0])), frames);
+    check_seeks(all, frames, 0.001f);
+    const size_t channels = format_decoder_get_channels(decoder);
+    float tail[1024 * 2];
+    format_decoder_seek(decoder, frames - 1024u);
+    TEST_ASSERT_EQUAL_UINT(1024u, format_decoder_read(decoder, tail, 1024u));
+    for (size_t i = 0; i < 1024u * channels; ++i) {
+        TEST_ASSERT_FLOAT_WITHIN(0.001f, all[(frames - 1024u) * channels + i], tail[i]);
+    }
+    TEST_ASSERT_EQUAL_UINT(0u, format_decoder_read(decoder, tail, 1u));
+    free(all);
+}
+
 static void test_he_aac(void) {
     write_m4a_file(FILE_NAME, &(M4aOptions){ .content = M4A_HE_AAC });
     size_t frames;
@@ -281,7 +315,9 @@ int main(void) {
     RUN_TEST(test_ways_to_store_it);
     RUN_TEST(test_long_lossless_files);
     RUN_TEST(test_aac);
+    RUN_TEST(test_short_aac_starts_in_the_flush);
     RUN_TEST(test_he_aac);
+    RUN_TEST(test_he_aac_without_gapless_metadata);
     RUN_TEST(test_two_files_at_once);
     RUN_TEST(test_making_room);
     RUN_TEST(test_files_that_we_cannot_play);

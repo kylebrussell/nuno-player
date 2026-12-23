@@ -411,6 +411,31 @@ static void test_shuffle_songs(void) {
     TEST_ASSERT_EQUAL_HEX(0xF, seen); /* each of them once */
 }
 
+static void test_press_queued_after_clock_sample_is_a_tap(void) {
+    play_samples();
+    open_row("Music");
+    open_row("Songs");
+    /* The input task posted a press while the UI waited for the audio lock. */
+    handleButtonPress(BUTTON_CENTER, s_now + 1u);
+    processUIEvents(&s_ui, s_now);
+    handleButtonRelease(BUTTON_CENTER, s_now + 41u);
+    processUIEvents(&s_ui, s_now + 42u);
+    TEST_ASSERT_EQUAL(0, MusicCatalog_List(MUSIC_LIST_ON_THE_GO).count);
+    TEST_ASSERT_TRUE(s_ui.track.playing);
+}
+
+static void test_hold_across_clock_wrap(void) {
+    play_samples();
+    open_row("Music");
+    open_row("Songs");
+    handleButtonPress(BUTTON_CENTER, UINT32_MAX - 300u);
+    processUIEvents(&s_ui, 299u); /* 600 ms later */
+    handleButtonRelease(BUTTON_CENTER, 300u);
+    processUIEvents(&s_ui, 301u);
+    TEST_ASSERT_EQUAL(1, MusicCatalog_List(MUSIC_LIST_ON_THE_GO).count);
+    TEST_ASSERT_FALSE(s_ui.track.playing);
+}
+
 static void test_on_the_go(void) {
     play_samples();
     open_row("Music");
@@ -609,6 +634,40 @@ static void power_off_and_on(void) {
     TEST_ASSERT_EQUAL(0, MusicCatalog_List(MUSIC_LIST_ON_THE_GO).count);
     PlayingMemory_Restore();
     (void)updateNowPlaying(&s_ui);
+}
+
+static void play_and_clear_on_the_go(void) {
+    play_samples();
+    for (size_t i = 0; i < 3; ++i) {
+        TEST_ASSERT_TRUE(MusicCatalog_AddOnTheGo(i));
+    }
+    MusicList list = MusicCatalog_List(MUSIC_LIST_ON_THE_GO);
+    TEST_ASSERT_TRUE(AudioPipeline_PlayList(&list, 0));
+    MusicCatalog_ClearOnTheGo();
+}
+
+static void test_restore_after_clearing_on_the_go(void) {
+    play_and_clear_on_the_go();
+    power_off_and_on();
+    TEST_ASSERT_EQUAL(0, MusicCatalog_List(MUSIC_LIST_ON_THE_GO).count);
+    TEST_ASSERT_EQUAL(MUSIC_LIST_TRACKS, MusicLibrary_GetQueueSource().kind);
+    TEST_ASSERT_EQUAL_UINT(MusicCatalog_TrackCount(), MusicLibrary_GetTrackCount());
+    TEST_ASSERT_EQUAL_UINT(0, MusicLibrary_GetCurrentSong());
+    TEST_ASSERT_TRUE(MusicLibrary_OpenNextTrack());
+    TEST_ASSERT_EQUAL_UINT(1, MusicLibrary_GetCurrentSong());
+}
+
+static void test_restore_uses_the_current_on_the_go_length(void) {
+    play_and_clear_on_the_go();
+    TEST_ASSERT_TRUE(MusicCatalog_AddOnTheGo(0));
+    TEST_ASSERT_TRUE(MusicCatalog_AddOnTheGo(2));
+    power_off_and_on();
+    TEST_ASSERT_EQUAL(MUSIC_LIST_ON_THE_GO, MusicLibrary_GetQueueSource().kind);
+    TEST_ASSERT_EQUAL_UINT(2, MusicLibrary_GetTrackCount());
+    TEST_ASSERT_EQUAL_UINT(0, MusicLibrary_GetCurrentSong());
+    TEST_ASSERT_TRUE(MusicLibrary_OpenNextTrack());
+    TEST_ASSERT_EQUAL_UINT(2, MusicLibrary_GetCurrentSong());
+    TEST_ASSERT_FALSE(MusicLibrary_OpenNextTrack());
 }
 
 static void test_going_on_where_it_stopped(void) {
@@ -812,11 +871,15 @@ int main(void) {
     RUN_TEST(test_play_starts_the_chosen_row);
     RUN_TEST(test_main_menu_of_each_player);
     RUN_TEST(test_shuffle_songs);
+    RUN_TEST(test_press_queued_after_clock_sample_is_a_tap);
+    RUN_TEST(test_hold_across_clock_wrap);
     RUN_TEST(test_on_the_go);
     RUN_TEST(test_scrolling_speeds_up);
     RUN_TEST(test_scrubbing);
     RUN_TEST(test_volume_and_its_limit);
     RUN_TEST(test_settings);
+    RUN_TEST(test_restore_after_clearing_on_the_go);
+    RUN_TEST(test_restore_uses_the_current_on_the_go_length);
     RUN_TEST(test_going_on_where_it_stopped);
     RUN_TEST(test_covers_are_loaded_in_order_of_need);
     RUN_TEST(test_covers_no_longer_wanted_are_given_up);

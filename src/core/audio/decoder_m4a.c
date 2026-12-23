@@ -20,7 +20,7 @@ typedef struct {
     uint64_t next;            /* raw frame that the next packet starts with */
     size_t pcm_at, pcm_end;   /* frames left of the last one */
     bool silent;              /* it was damaged */
-    bool flushed;
+    size_t flushed;           /* delayed frames already drained at EOF */
 } M4aState;
 
 typedef enum { PACKET_GOOD, PACKET_BAD, PACKET_NONE } PacketResult;
@@ -47,13 +47,21 @@ static bool next_packet(FormatDecoder *decoder, M4aState *s) {
     M4aCodec *codec = s->codec;
     while (s->next < s->to) {
         size_t size = 0u, frames = codec->packet_frames;
-        PacketResult result = read_packet(decoder, s, &size);
+        PacketResult result = s->flushed ? PACKET_NONE : read_packet(decoder, s, &size);
         if (result == PACKET_NONE) {
-            /* The last bit can still be inside the decoder. */
-            if (s->flushed || codec->delay == 0u || codec->decode(codec, 0u) == 0u) {
+            /* HE-AAC can retain more than a packet. Bound the drain even
+             * if the file ends early and the codec keeps giving us silence. */
+            if (s->flushed >= codec->delay) {
                 return false;
             }
-            s->flushed = true;
+            frames = codec->decode(codec, 0u);
+            if (!frames) {
+                return false;
+            }
+            if (frames > codec->delay - s->flushed) {
+                frames = codec->delay - s->flushed;
+            }
+            s->flushed += frames;
             s->silent = false;
         } else {
             size_t got = result == PACKET_GOOD ? codec->decode(codec, size) : 0u;
@@ -106,14 +114,17 @@ static bool m4a_open(FormatDecoder *decoder) {
     decoder->source_rate = codec->rate;
 
     const uint64_t all = (uint64_t)file->packets * codec->packet_frames;
-    s->from = to_frames(s, file->delay) + codec->delay;
+    /* Only the encoder trim belongs to the packet timeline. For a short
+     * clip the first playable sample can be in the decoder's flush. */
+    uint64_t trim = to_frames(s, file->delay);
     uint64_t length = to_frames(s, file->length);
-    if (s->from >= all) {
-        s->from = 0u;
+    if (trim >= all) {
+        trim = 0u;
     }
-    if (length == 0u || length > all - s->from + codec->delay) {
-        length = all - s->from + codec->delay;
+    if (length == 0u || length > all - trim) {
+        length = all - trim;
     }
+    s->from = trim + codec->delay;
     s->to = s->from + length;
     decoder->source_length = length;
     return next_packet(decoder, s);
@@ -139,11 +150,13 @@ static bool m4a_seek(FormatDecoder *decoder, uint64_t frame) {
     M4aState *s = decoder->state;
     const M4aCodec *codec = s->codec;
     s->target = s->from + frame;
-    uint32_t packet = (uint32_t)(s->target / codec->packet_frames);
+    /* Count warm-up packets from the input that contains the sample.
+     * Its delayed output may be more than one packet later, even past EOF. */
+    uint32_t packet = (uint32_t)((s->target - codec->delay) / codec->packet_frames);
     packet = packet > codec->warm_up ? packet - codec->warm_up : 0u;
     s->next = (uint64_t)packet * codec->packet_frames;
     s->pcm_at = s->pcm_end = 0u;
-    s->flushed = false;
+    s->flushed = 0u;
     codec->reset(s->codec);
     return Mp4Packets_Seek(&s->packets, packet);
 }

@@ -376,7 +376,10 @@ static void release(UIState *state, uint8_t button) {
 
 /* True if a button has been down for long enough to do something more. */
 static bool hold(UIState *state, uint32_t now) {
-    if (s_down.button == 0u || now - s_down.ms < HOLD_MS) {
+    /* A poll time just before the press is stale. A real clock wrap still
+     * gives a small positive elapsed time. */
+    uint32_t elapsed = now - s_down.ms;
+    if (s_down.button == 0u || elapsed > INT32_MAX || elapsed < HOLD_MS) {
         return false;
     }
     bool first = !s_down.held;

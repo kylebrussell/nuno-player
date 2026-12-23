@@ -22,10 +22,8 @@ static SDL_Thread *g_producer_thread = NULL;
 static SDL_sem *g_producer_sem = NULL;
 static SDL_atomic_t g_producer_running;
 
-/* Held while decoding. As on the device, whoever changes the decoder or the
- * buffer from another thread has to hold it. The transport functions below take
- * it too, because the simulator's menu code calls the pipeline without it: once
- * the output is paused, the producer is idle until it starts again. */
+/* The UI and the producer share the decoder and queue. The transport takes
+ * this recursive lock too when it suspends or resumes the producer. */
 static SDL_mutex *g_audio_lock = NULL;
 static bool g_producer_held = true;  // guarded by g_audio_lock
 
@@ -227,6 +225,7 @@ bool DMA_Reconfigure(uint32_t sample_rate, uint8_t bit_depth) {
 }
 
 bool DMA_StartTransfer(void *buffer, size_t size) {
+    (void)buffer; /* audio_callback reads the active block directly */
     printf("DMA_StartTransfer called, size=%zu\n", size);
     if (!g_audio_initialised) {
         printf("Audio not initialized\n");

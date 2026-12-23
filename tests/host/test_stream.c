@@ -67,10 +67,34 @@ static void write_flac_at(const char *path, uint32_t rate) {
 
 static void write_flac(void) { write_flac_at(MUSIC "/a.flac", 44100); }
 
-static void test_last_block_is_not_replayed_while_waiting_for_ui(void) {
+static void test_repeat_rejects_flac_without_audio(void) {
     write_flac();
+    /* Retain just the marker and STREAMINFO, still advertising 9000 frames. */
+    unsigned char header[42];
+    FILE *file = fopen(MUSIC "/a.flac", "rb");
+    TEST_ASSERT_NOT_NULL(file);
+    TEST_ASSERT_EQUAL_UINT(sizeof(header), fread(header, 1, sizeof(header), file));
+    fclose(file);
+    header[4] |= 0x80; /* last metadata block */
+    file = fopen(MUSIC "/a.flac", "wb");
+    TEST_ASSERT_NOT_NULL(file);
+    TEST_ASSERT_EQUAL_UINT(sizeof(header), fwrite(header, 1, sizeof(header), file));
+    fclose(file);
+
     TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
-    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    FormatDecoder *decoder = format_decoder_create();
+    TEST_ASSERT_NOT_NULL(decoder);
+    bool opened = format_decoder_open(decoder, MUSIC "/a.flac");
+    format_decoder_destroy(decoder);
+    TEST_ASSERT_FALSE(opened);
+    MusicLibrary_SetRepeat(REPEAT_ONE);
+    TEST_ASSERT_FALSE(AudioPipeline_PlayTrack(0));
+    MusicLibrary_SetRepeat(REPEAT_ALL);
+    TEST_ASSERT_FALSE(AudioPipeline_PlayTrack(0));
+    TEST_ASSERT_EQUAL(PIPELINE_STATE_STOPPED, AudioPipeline_GetState());
+}
+
+static unsigned count_frames(void) {
     unsigned nonzero = 0;
     /* The app can go 250 ms between polls with the display off. */
     for (unsigned i = 0; i < 35; ++i) {
@@ -81,7 +105,29 @@ static void test_last_block_is_not_replayed_while_waiting_for_ui(void) {
         refill(i % 2);
         AudioBuffer_Service();
     }
-    TEST_ASSERT_EQUAL_UINT(9000, nonzero);
+    return nonzero;
+}
+
+static void test_seek_discards_the_old_dma_offset(void) {
+    write_flac();
+    TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    TEST_ASSERT_TRUE(AudioPipeline_SeekSeconds(0));
+    TEST_ASSERT_EQUAL_UINT(9000, count_frames());
+
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    TEST_ASSERT_TRUE(AudioPipeline_Pause());
+    TEST_ASSERT_TRUE(AudioPipeline_Seek(100));
+    TEST_ASSERT_EQUAL(PIPELINE_STATE_PAUSED, AudioPipeline_GetState());
+    TEST_ASSERT_TRUE(AudioPipeline_Play());
+    TEST_ASSERT_EQUAL_UINT(8900, count_frames());
+}
+
+static void test_last_block_is_not_replayed_while_waiting_for_ui(void) {
+    write_flac();
+    TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    TEST_ASSERT_EQUAL_UINT(9000, count_frames());
     TEST_ASSERT_EQUAL(BUFFER_STATE_END_OF_STREAM, AudioBuffer_GetState());
     AudioPipeline_HandleEndOfFile();
     TEST_ASSERT_EQUAL(PIPELINE_STATE_STOPPED, AudioPipeline_GetState());
@@ -175,6 +221,8 @@ static void test_failed_power_down_does_not_cost_the_next_song(void) {
 int main(void) {
     Fake_Reset();
     UNITY_BEGIN();
+    RUN_TEST(test_repeat_rejects_flac_without_audio);
+    RUN_TEST(test_seek_discards_the_old_dma_offset);
     RUN_TEST(test_last_block_is_not_replayed_while_waiting_for_ui);
     RUN_TEST(test_slow_file_plays_at_a_rate_the_dac_has);
     RUN_TEST(test_song_after_ones_that_the_dac_cannot_play);

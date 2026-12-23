@@ -149,7 +149,7 @@ static void test_attenuation_rounds_and_never_wraps(void) {
     TEST_ASSERT_TRUE(AudioBuffer_StartPlayback());
     for (size_t block = 0; block < 20; ++block) {
         const int32_t *data = AudioBuffer_GetBuffer();
-        for (size_t i = 0; block >= 6 && i < AUDIO_BUFFER_SIZE; ++i) { /* after the ramp */
+        for (size_t i = 0; i < AUDIO_BUFFER_SIZE; ++i) {
             double exact = value24(block * AUDIO_BUFFER_FRAMES + i / 2, i & 1) * 256.0 * gain;
             double error = fabs(data[i] - exact);
             /* The nearest float, then the nearest integer. */
@@ -245,6 +245,21 @@ static void test_a_late_producer_costs_time_but_no_music(void) {
         frame = play_ramp(frame);
         AudioBuffer_Service();
     }
+}
+
+static FormatDecoder *empty_track(void *context) {
+    (void)context;
+    /* Also bound a failing test if the producer never stops asking. */
+    return ++s_asked > 10 ? NULL : make(44100, 2, 0, half);
+}
+
+static void test_no_progress_in_a_repeating_queue(void) {
+    AudioBuffer_SetNextTrackProvider(empty_track, NULL);
+    AudioBuffer_SetNextTrackAvailability(true, 3);
+    TEST_ASSERT_TRUE(AudioBuffer_SetDecoder(make(44100, 2, 0, half)));
+    TEST_ASSERT_FALSE(AudioBuffer_StartPlayback());
+    TEST_ASSERT_EQUAL(3, s_asked);
+    TEST_ASSERT_EQUAL(BUFFER_STATE_END_OF_STREAM, AudioBuffer_GetState());
 }
 
 static void test_the_end_is_played_out_and_found_once(void) {
@@ -380,6 +395,7 @@ int main(void) {
     RUN_TEST(test_surround_is_mixed_down);
     RUN_TEST(test_time_in_hand_does_not_shrink_with_the_rate);
     RUN_TEST(test_a_late_producer_costs_time_but_no_music);
+    RUN_TEST(test_no_progress_in_a_repeating_queue);
     RUN_TEST(test_the_end_is_played_out_and_found_once);
     RUN_TEST(test_producer_and_consumer_threads);
     RUN_TEST(test_crossfade_memory_comes_and_goes);
