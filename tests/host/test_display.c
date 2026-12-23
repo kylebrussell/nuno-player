@@ -892,6 +892,12 @@ static void test_the_disc_docks_screen(void) {
         sum[stage] = frame_sum();
         for (unsigned other = 2; other < stage; other++) TEST_ASSERT_NOT_EQUAL(sum[other], sum[stage]);
     }
+    /* A disc that was already on the card finishes without copying a track. */
+    rip.track = 0;
+    rip.stage = RIP_STAGE_FINISHING;
+    MenuRenderer_RenderRip(&s_ui, &rip, 0);
+    TEST_ASSERT_NOT_EQUAL(sum[RIP_STAGE_IDENTIFYING], frame_sum());
+    rip.track = 2;
     /* A long title moves, and a finished screen does not. */
     memset(rip.title, 'W', sizeof(rip.title) - 1u);
     rip.stage = RIP_STAGE_COPYING;

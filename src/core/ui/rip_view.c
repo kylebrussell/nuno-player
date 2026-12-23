@@ -88,7 +88,8 @@ void RipView_Draw(const RipStatus *rip, uint32_t now) {
     }
 
     if (rip->stage <= RIP_STAGE_IDENTIFYING || rip->track == 0u) {
-        ui_text("Reading the disc", x, middle + step, width, ALIGN_CENTER, COLOR_ROLE_FOREGROUND);
+        ui_text(rip->stage == RIP_STAGE_FINISHING ? "Finishing" : "Reading the disc",
+                x, middle + step, width, ALIGN_CENTER, COLOR_ROLE_FOREGROUND);
         return;
     }
     snprintf(text, sizeof(text), "%u of %u", rip->track, rip->tracks);

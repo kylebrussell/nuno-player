@@ -243,6 +243,8 @@ static void connect_at(tusb_speed_t speed) {
 
 void setUp(void) {
     memset(s_pipes, 0, sizeof(s_pipes));
+    s_rip = (RipStatus){0};
+    s_rip_news = 0;
     for (size_t i = 0; i < sizeof(s_card); ++i) s_card[i] = (uint8_t)(i * 7u + (i >> 9));
     s_card_present = true;
     s_card_fails = false;
@@ -491,6 +493,36 @@ static void test_hears_from_the_disc_dock(void) {
     TEST_ASSERT_EQUAL_MEMORY(&sent, sector, sizeof(sector));
 }
 
+static void test_a_new_computer_clears_the_dock_result(void) {
+    RipStatus sent = { .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_FINISHING };
+    RipStatus got;
+    uint32_t seen = 0;
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_EQUAL(0, tell(&sent, sizeof(sent)));
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(RIP_STAGE_FINISHING, got.stage);
+
+    TEST_ASSERT_EQUAL(0, eject());
+    sent.stage = RIP_STAGE_DONE; /* the dock waits for the eject to succeed */
+    TEST_ASSERT_EQUAL(0, tell(&sent, sizeof(sent)));
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(RIP_STAGE_DONE, got.stage);
+    connect_at(TUSB_SPEED_HIGH);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* a bus reset after eject keeps the result */
+    UsbDrive_SetCable(false);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* leave the result up when lifted off */
+    UsbDrive_SetCable(true);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* a charger is fine too */
+
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_EQUAL(0, ready());
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(RIP_STAGE_IDLE, got.stage); /* show the computer's eject warning */
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_describes_itself);
@@ -505,5 +537,6 @@ int main(void) {
     RUN_TEST(test_eject_blocks_writes_before_the_app_polls);
     RUN_TEST(test_eject_prevents_a_pending_share);
     RUN_TEST(test_hears_from_the_disc_dock);
+    RUN_TEST(test_a_new_computer_clears_the_dock_result);
     return UNITY_END();
 }

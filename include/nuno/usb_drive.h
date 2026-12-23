@@ -26,7 +26,8 @@ bool UsbDrive_IsEjected(void);
 void UsbDrive_ShareCard(bool shared);
 
 /* The disc dock tells what it is copying. True if there is something newer than
- * `seen`, which starts at 0 and is updated. */
+ * `seen`, which starts at 0 and is updated. RIP_STAGE_IDLE clears a previous
+ * dock's status when the next USB host configures the drive. */
 bool UsbDrive_GetRip(RipStatus *status, uint32_t *seen);
 
 #endif /* NUNO_USB_DRIVE_H */

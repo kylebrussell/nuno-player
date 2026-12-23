@@ -411,7 +411,7 @@ static bool card_attempt_due(uint32_t now) {
 static void follow_rip(uint32_t now) {
     static uint32_t seen = 0u;
     if (UsbDrive_GetRip(&s_rip, &seen)) {
-        s_rip_shown = true;
+        s_rip_shown = s_rip.stage != RIP_STAGE_IDLE;
         s_rip_ms = now;
         light_screen(now);
         return;
@@ -423,9 +423,12 @@ static void follow_rip(uint32_t now) {
         }
         return;
     }
-    if (!s_shared) { /* lifted off the dock in the middle of it */
+    if (!s_shared) {
         s_rip_shown = false;
-        show_message("CD not finished");
+        s_dirty = true;
+        if (!UsbDrive_IsEjected()) { /* a clean eject can precede the result */
+            show_message("CD not finished");
+        }
     } else if (now - s_rip_ms >= RIP_SILENT_MS) {
         s_rip_shown = false;
         s_dirty = true;

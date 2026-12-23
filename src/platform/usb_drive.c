@@ -144,6 +144,18 @@ void UsbDrive_ShareCard(bool shared) {
 static RipStatus s_rip;
 static uint32_t s_rip_news;
 
+/* Keep the result through eject, unplug and charging. A host configuring the
+ * drive for a new session needs its own screen, even if the App has yet to
+ * pick up the previous dock's last message. */
+void tud_mount_cb(void) {
+    taskENTER_CRITICAL();
+    if (!atomic_load(&s_ejected) && s_rip.stage != RIP_STAGE_IDLE) {
+        s_rip = (RipStatus){ .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_IDLE };
+        ++s_rip_news;
+    }
+    taskEXIT_CRITICAL();
+}
+
 static bool take_rip(const void *data, size_t size) {
     static RipStatus status; /* only the USB task gets here */
     if (!RipStatus_Read(&status, data, size)) {
