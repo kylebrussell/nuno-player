@@ -65,14 +65,20 @@ uint32_t HAL_SD_GetError(const SD_HandleTypeDef *sd) {
 }
 HAL_StatusTypeDef HAL_SD_ReadBlocks_DMA(SD_HandleTypeDef *sd, uint8_t *data, uint32_t sector, uint32_t count) {
     sd->ErrorCode = HAL_SD_ERROR_NONE;
-    if (!s_card_present || s_card_fails || sector >= SECTORS || count > SECTORS - sector) return HAL_ERROR;
+    if (!s_card_present || s_card_fails || sector >= SECTORS || count > SECTORS - sector) {
+        sd->ErrorCode = 1u;
+        return HAL_ERROR;
+    }
     memcpy(data, s_card + sector * SECTOR_SIZE, count * SECTOR_SIZE);
     HAL_SD_RxCpltCallback(sd);
     return HAL_OK;
 }
 HAL_StatusTypeDef HAL_SD_WriteBlocks_DMA(SD_HandleTypeDef *sd, const uint8_t *data, uint32_t sector, uint32_t count) {
     sd->ErrorCode = HAL_SD_ERROR_NONE;
-    if (!s_card_present || s_card_fails || sector >= SECTORS || count > SECTORS - sector) return HAL_ERROR;
+    if (!s_card_present || s_card_fails || sector >= SECTORS || count > SECTORS - sector) {
+        sd->ErrorCode = 1u;
+        return HAL_ERROR;
+    }
     memcpy(s_card + sector * SECTOR_SIZE, data, count * SECTOR_SIZE);
     s_busy_ms = s_write_ms;
     HAL_SD_TxCpltCallback(sd);
@@ -395,6 +401,24 @@ static void test_eject(void) {
     TEST_ASSERT_EQUAL(0, ready());
 }
 
+static void test_past_errors_do_not_block_eject(void) {
+    uint8_t data[SECTOR_SIZE] = {0};
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    s_status_error = true; /* for one status reply */
+    TEST_ASSERT_EQUAL(1, flush());
+    TEST_ASSERT_EQUAL(SCSI_SENSE_MEDIUM_ERROR, sense(NULL)); /* a computer always asks */
+    s_status_error = false;
+    TEST_ASSERT_EQUAL(0, flush());
+
+    s_card_fails = true;
+    TEST_ASSERT_EQUAL(1, read10(1, 1, data));
+    TEST_ASSERT_EQUAL(SCSI_SENSE_NOT_READY, sense(NULL));
+    s_card_fails = false;
+    TEST_ASSERT_EQUAL(0, eject());
+    TEST_ASSERT_TRUE(UsbDrive_IsEjected());
+}
+
 static void test_eject_blocks_writes_before_the_app_polls(void) {
     uint8_t data[SECTOR_SIZE] = {0};
     connect_at(TUSB_SPEED_HIGH);
@@ -434,6 +458,7 @@ int main(void) {
     RUN_TEST(test_reports_status_error_after_dma);
     RUN_TEST(test_reports_a_failing_card);
     RUN_TEST(test_eject);
+    RUN_TEST(test_past_errors_do_not_block_eject);
     RUN_TEST(test_eject_blocks_writes_before_the_app_polls);
     RUN_TEST(test_eject_prevents_a_pending_share);
     return UNITY_END();

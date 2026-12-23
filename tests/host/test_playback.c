@@ -1,3 +1,4 @@
+#define _GNU_SOURCE /* RTLD_NEXT */
 #include "unity.h"
 
 #include "FLAC/stream_encoder.h"
@@ -10,6 +11,7 @@
 #include "nuno/music_catalog.h"
 #include "nuno/music_library.h"
 
+#include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +61,17 @@ uint32_t platform_get_time_ms(void) { return 0; }
 void platform_delay_ms(uint32_t ms) { (void)ms; }
 
 static void wake(void) {}
+
+/* Closing a file twice goes unnoticed on macOS but not on the device, where the
+ * second close can hit a file opened since. So count: this one is found before
+ * the C library's, by the decoder and libFLAC too. */
+static int s_closes;
+int fclose(FILE *file) {
+    int (*real)(FILE *);
+    *(void **)&real = dlsym(RTLD_NEXT, "fclose");
+    ++s_closes;
+    return real(file);
+}
 
 static void write_track(const char *name, unsigned rate, unsigned frames, int level) {
     FLAC__StreamEncoder *encoder = FLAC__stream_encoder_new();
@@ -327,7 +340,7 @@ static void test_play_after_decoder_failure_stays_silent(void) {
     TEST_ASSERT_NULL(AudioBuffer_GetDecoder());
 }
 
-static void test_flac_cleanup_after_open_and_truncated_metadata(void) {
+static void test_flac_files_are_closed_once(void) {
     const char *bad = "nuno_test_truncated.flac";
     FILE *file = fopen(bad, "wb");
     TEST_ASSERT_NOT_NULL(file);
@@ -337,11 +350,19 @@ static void test_flac_cleanup_after_open_and_truncated_metadata(void) {
     fclose(file);
     FormatDecoder *decoder = format_decoder_create();
     TEST_ASSERT_NOT_NULL(decoder);
-    TEST_ASSERT_FALSE(format_decoder_open(decoder, bad));
+    s_closes = 0;
+    bool opened = format_decoder_open(decoder, bad);
     remove(bad);
+    TEST_ASSERT_FALSE(opened);
+    TEST_ASSERT_EQUAL(1, s_closes);
+
+    s_closes = 0;
     TEST_ASSERT_TRUE(format_decoder_open(decoder, MUSIC "/nuno_test_a.flac"));
+    TEST_ASSERT_EQUAL(0, s_closes);
     format_decoder_close(decoder);
+    TEST_ASSERT_EQUAL(1, s_closes);
     format_decoder_destroy(decoder);
+    TEST_ASSERT_EQUAL(1, s_closes);
 }
 
 static void test_remount_discards_a_preloaded_song(void) {
@@ -378,7 +399,7 @@ int main(void) {
     RUN_TEST(test_mp3_behind_a_large_tag);
     RUN_TEST(test_mp3_decodes_to_its_full_length);
     RUN_TEST(test_play_after_decoder_failure_stays_silent);
-    RUN_TEST(test_flac_cleanup_after_open_and_truncated_metadata);
+    RUN_TEST(test_flac_files_are_closed_once);
     RUN_TEST(test_remount_discards_a_preloaded_song);
     return UNITY_END();
 }

@@ -10,6 +10,7 @@
 #include "nuno/cs43131.h"
 #include "nuno/dma.h"
 #include "nuno/format_decoder.h"
+#include "nuno/music_catalog.h"
 #include "nuno/music_library.h"
 
 #include <stdio.h>
@@ -42,19 +43,21 @@ void tearDown(void) {
     AudioPipeline_Stop();
     AudioBuffer_Cleanup();
     remove(MUSIC "/a.flac");
+    remove(MUSIC "/b.flac");
+    remove(MUSIC "/c.flac");
     remove(MUSIC "/b.mp3");
     remove(MUSIC "/c.mp3");
     TEST_ASSERT_EQUAL_MESSAGE(0, g_fake_violations, g_fake_violation);
 }
 
-static void write_flac(void) {
+static void write_flac_at(const char *path, uint32_t rate) {
     FLAC__StreamEncoder *enc = FLAC__stream_encoder_new();
     TEST_ASSERT_NOT_NULL(enc);
     FLAC__stream_encoder_set_channels(enc, 2);
     FLAC__stream_encoder_set_bits_per_sample(enc, 16);
-    FLAC__stream_encoder_set_sample_rate(enc, 44100);
+    FLAC__stream_encoder_set_sample_rate(enc, rate);
     TEST_ASSERT_EQUAL(FLAC__STREAM_ENCODER_INIT_STATUS_OK,
-                      FLAC__stream_encoder_init_file(enc, MUSIC "/a.flac", NULL, NULL));
+                      FLAC__stream_encoder_init_file(enc, path, NULL, NULL));
     FLAC__int32 pair[] = {1000, -1000};
     for (int i = 0; i < 9000; ++i) {
         TEST_ASSERT_TRUE(FLAC__stream_encoder_process_interleaved(enc, pair, 1));
@@ -62,6 +65,8 @@ static void write_flac(void) {
     TEST_ASSERT_TRUE(FLAC__stream_encoder_finish(enc));
     FLAC__stream_encoder_delete(enc);
 }
+
+static void write_flac(void) { write_flac_at(MUSIC "/a.flac", 44100); }
 
 static void test_last_block_is_not_replayed_while_waiting_for_ui(void) {
     write_flac();
@@ -133,11 +138,32 @@ static void test_dac_reinitializes_on_resume_after_failed_power_down(void) {
     TEST_ASSERT_TRUE(CS43131_IsPoweredUp());
 }
 
+static void test_failed_power_down_does_not_cost_the_next_song(void) {
+    write_flac();
+    write_flac_at(MUSIC "/b.flac", 48000);
+    write_flac_at(MUSIC "/c.flac", 48000);
+    TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    g_fake_dac_pdn_timeout = true;
+    MusicList songs = MusicCatalog_List(MUSIC_LIST_TRACKS);
+    for (size_t i = 0; i < 4; ++i) { /* chosen from the menu, at either rate */
+        TEST_ASSERT_TRUE(AudioPipeline_PlayList(&songs, i % 2));
+        TEST_ASSERT_EQUAL_UINT(i % 2, MusicLibrary_GetCurrentIndex());
+        TEST_ASSERT_TRUE(CS43131_IsPoweredUp());
+    }
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(0));
+    AudioPipeline_HandleEndOfFile(); /* reached by itself */
+    TEST_ASSERT_EQUAL(PIPELINE_STATE_PLAYING, AudioPipeline_GetState());
+    TEST_ASSERT_EQUAL_UINT(1, MusicLibrary_GetCurrentIndex());
+    TEST_ASSERT_TRUE(CS43131_IsPoweredUp());
+}
+
 int main(void) {
     Fake_Reset();
     UNITY_BEGIN();
     RUN_TEST(test_last_block_is_not_replayed_while_waiting_for_ui);
     RUN_TEST(test_failed_rate_change_does_not_apply_to_next_song);
     RUN_TEST(test_dac_reinitializes_on_resume_after_failed_power_down);
+    RUN_TEST(test_failed_power_down_does_not_cost_the_next_song);
     return UNITY_END();
 }

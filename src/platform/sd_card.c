@@ -280,6 +280,9 @@ bool SdCard_SyncRaw(void) {
         return false;
     }
     Sleep_Hold();
+    /* The HAL keeps its last error until the next transfer. That one has been
+     * reported already, and would otherwise refuse every eject from here on. */
+    s_sd.ErrorCode = HAL_SD_ERROR_NONE;
     bool ok = write_complete();
     Sleep_Release();
     return ok;

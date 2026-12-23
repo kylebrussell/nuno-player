@@ -204,7 +204,7 @@ if(BUILD_TESTS)
 
   nuno_test(test_playback tests/host/test_playback.c src/platform/filesystem.c
       ${HOST_CATALOG_SOURCES})
-  target_link_libraries(test_playback PRIVATE core_audio)
+  target_link_libraries(test_playback PRIVATE core_audio ${CMAKE_DL_LIBS})
   target_compile_definitions(test_playback PRIVATE NUNO_TEST_MP3="${CMAKE_CURRENT_SOURCE_DIR}/assets/music/bach/open-goldberg-variations/Kimiko_Ishizaka_-_Open_Goldberg_Variations_-_01_Aria.mp3")
 
   nuno_test(test_stream tests/host/test_stream.c tests/host/fake_board.c

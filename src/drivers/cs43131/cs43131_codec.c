@@ -18,11 +18,10 @@ bool AudioCodec_Init(uint32_t sample_rate, uint8_t bit_depth) {
 
     bool was_powered = CS43131_IsPoweredUp();
     if (!CS43131_PowerDown() || !CS43131_SetSampleRate(sample_rate)) {
-        /* Start again from a hardware reset next time. */
-        s_initialised = false;
-        return false;
+        /* Start again from a hardware reset. */
+        s_initialised = CS43131_Init(sample_rate);
     }
-    return !was_powered || AudioCodec_PowerUp();
+    return s_initialised && (!was_powered || AudioCodec_PowerUp());
 }
 
 bool AudioCodec_PowerUp(void) {

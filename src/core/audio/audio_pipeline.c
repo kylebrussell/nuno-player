@@ -209,15 +209,16 @@ bool AudioPipeline_PlayList(const MusicList *list, size_t track_index) {
         return false;
     }
     /* The queue must not change under the producer, which steps through it. */
-    if (!AudioPipeline_Stop()) {
-        return false;
-    }
+    (void)AudioPipeline_Stop();
     MusicLibrary_SetQueue(list);
     return AudioPipeline_PlayTrack(track_index);
 }
 
 bool AudioPipeline_PlayTrack(size_t track_index) {
-    if (!AudioPipeline_Stop() || !MusicLibrary_OpenTrack(track_index)) {
+    /* Playback has stopped even if the codec did not shut down cleanly. That is
+     * repaired when the output starts again, so it need not cost the user a try. */
+    (void)AudioPipeline_Stop();
+    if (!MusicLibrary_OpenTrack(track_index)) {
         return false;
     }
     AudioPipeline_ResetEndOfPlaylistFlag();
