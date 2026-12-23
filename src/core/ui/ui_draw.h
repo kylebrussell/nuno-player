@@ -4,6 +4,7 @@
 #include "ui_state.h"
 
 #include "nuno/display.h"
+#include "nuno/rip_status.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,5 +45,7 @@ void ui_marker(int x, int y, int width, int value, int highest);
 /* The views, below the title bar. */
 void NowPlaying_Draw(const UIState *state, uint32_t now);
 void CoverFlow_Draw(const UIState *state, uint32_t now, float ms, bool fresh);
+void RipView_Draw(const RipStatus *rip, uint32_t now);
+const char *RipView_Title(const RipStatus *rip);
 
 #endif /* NUNO_UI_DRAW_H */

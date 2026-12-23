@@ -860,6 +860,71 @@ static void test_cover_flow(void) {
     TEST_ASSERT_EQUAL(10, shownMenu(&s_ui)->selectedIndex); /* at what is playing */
 }
 
+/* --- The disc dock's screen --- */
+
+static uint32_t frame_sum(void) {
+    uint32_t sum = 2166136261u;
+    for (int i = 0; i < DISPLAY_WIDTH * DISPLAY_HEIGHT; i++) sum = (sum ^ DisplayFb_GetPixels()[i]) * 16777619u;
+    return sum;
+}
+static int blue_in_the_bar(void) { /* how much of the progress bar is filled */
+    const UiMetrics *m = Display_GetMetrics();
+    int y = m->edgeInset + ((DISPLAY_HEIGHT - 2 * m->edgeInset) / m->fontScale - 18) * m->fontScale + 3 * m->fontScale, count = 0;
+    uint16_t empty = DisplayFb_GetPixels()[y * DISPLAY_WIDTH + DISPLAY_WIDTH - m->textMargin - 4 * m->fontScale];
+    for (int x = m->textMargin + 3 * m->fontScale; x < DISPLAY_WIDTH - m->textMargin - 4 * m->fontScale; x++) count += DisplayFb_GetPixels()[y * DISPLAY_WIDTH + x] != empty;
+    return count;
+}
+
+static void test_the_disc_docks_screen(void) {
+    RipStatus rip = { .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_COPYING, .track = 2, .tracks = 9,
+                      .album = "Night Drive", .artist = "The Paper Lanterns", .title = "Paper Boats", .message = "The card is full" };
+    int before = -1;
+    for (unsigned i = 0; i < 10; i++) {
+        rip.permille = (uint16_t)(i * 100);
+        MenuRenderer_RenderRip(&s_ui, &rip, 0);
+        TEST_ASSERT_GREATER_THAN(before, blue_in_the_bar());
+        before = blue_in_the_bar();
+    }
+    uint32_t sum[8] = {0};
+    for (unsigned stage = 0; stage <= RIP_STAGE_FAILED; stage++) {
+        rip.stage = (uint8_t)stage;
+        MenuRenderer_RenderRip(&s_ui, &rip, 0);
+        sum[stage] = frame_sum();
+        for (unsigned other = 2; other < stage; other++) TEST_ASSERT_NOT_EQUAL(sum[other], sum[stage]);
+    }
+    /* A long title moves, and a finished screen does not. */
+    memset(rip.title, 'W', sizeof(rip.title) - 1u);
+    rip.stage = RIP_STAGE_COPYING;
+    MenuRenderer_RenderRip(&s_ui, &rip, 0);
+    TEST_ASSERT_TRUE(MenuRenderer_IsAnimating());
+    rip.stage = RIP_STAGE_DONE;
+    MenuRenderer_RenderRip(&s_ui, &rip, 0);
+    TEST_ASSERT_FALSE(MenuRenderer_IsAnimating());
+    /* Whatever a dock may send, nothing is drawn outside the screen. */
+    memset(rip.album, 'a', sizeof(rip.album) - 1u), memset(rip.artist, ' ', sizeof(rip.artist) - 1u), memset(rip.message, 'm', sizeof(rip.message) - 1u);
+    rip.track = rip.tracks = 255, rip.seconds_left = 65535, rip.permille = 1000, rip.doubtful = UINT32_MAX;
+    for (unsigned stage = 0; stage <= RIP_STAGE_FAILED; stage++) {
+        rip.stage = (uint8_t)stage;
+        MenuRenderer_RenderRip(&s_ui, &rip, 123456);
+    }
+    MenuRenderer_Render(&s_ui, s_now);
+}
+
+static void test_input_that_only_clears_a_message(void) {
+    TEST_ASSERT_FALSE(discardInput());
+    handleButtonRelease(BUTTON_MENU, 0);
+    TEST_ASSERT_FALSE(discardInput());
+    handleButtonPress(BUTTON_MENU, 0);
+    TEST_ASSERT_TRUE(discardInput());
+    handleButtonRelease(BUTTON_MENU, 0); /* of the button that was forgotten */
+    uint32_t slides = s_ui.slides;
+    (void)processUIEvents(&s_ui, 20);
+    TEST_ASSERT_EQUAL(slides, s_ui.slides);
+    handleRotation(1, 0);
+    TEST_ASSERT_TRUE(discardInput());
+    TEST_ASSERT_FALSE(discardInput());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_menus_stay_clear_of_the_corners);
@@ -884,5 +949,7 @@ int main(void) {
     RUN_TEST(test_covers_are_loaded_in_order_of_need);
     RUN_TEST(test_covers_no_longer_wanted_are_given_up);
     RUN_TEST(test_cover_flow);
+    RUN_TEST(test_the_disc_docks_screen);
+    RUN_TEST(test_input_that_only_clears_a_message);
     return UNITY_END();
 }

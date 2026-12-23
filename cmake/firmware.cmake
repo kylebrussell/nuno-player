@@ -105,6 +105,7 @@ add_executable(nuno-firmware
     src/platform/library_cache_flash.c
     src/platform/main.c
     src/platform/memory.c
+    src/platform/newlib_rtos.c
     src/platform/power.c
     src/platform/screen.c
     src/platform/sd_card.c

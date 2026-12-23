@@ -111,6 +111,7 @@ target_include_directories(usb_share PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include
 add_library(core_ui
     src/core/input/click_wheel.c
     src/core/input/controls.c
+    src/core/rip_status.c
     src/core/settings.c
     src/core/ui/artwork.c
     src/core/ui/cover_flow_view.c
@@ -120,6 +121,7 @@ add_library(core_ui
     src/core/ui/now_playing_view.c
     src/core/ui/nuno_mini_profile.c
     src/core/ui/playing_memory.c
+    src/core/ui/rip_view.c
     src/core/ui/themes.c
     src/core/ui/ui_draw.c
     src/core/ui/ui_font.c
@@ -245,7 +247,7 @@ if(BUILD_TESTS)
 
   set(TINYUSB_SRC "${CMAKE_CURRENT_SOURCE_DIR}/external/tinyusb/src")
   if(EXISTS "${TINYUSB_SRC}/tusb.c")
-    nuno_test(test_usb_drive tests/host/test_usb_drive.c src/platform/sd_card.c
+    nuno_test(test_usb_drive tests/host/test_usb_drive.c src/platform/sd_card.c src/core/rip_status.c
         "${TINYUSB_SRC}/tusb.c" "${TINYUSB_SRC}/common/tusb_fifo.c"
         "${TINYUSB_SRC}/device/usbd.c" "${TINYUSB_SRC}/class/msc/msc_device.c")
     target_include_directories(test_usb_drive BEFORE PRIVATE tests/host/fake_usb include)

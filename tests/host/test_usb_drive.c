@@ -448,6 +448,49 @@ static void test_eject_prevents_a_pending_share(void) {
     TEST_ASSERT_EQUAL(1, write10(1, 1, data));
 }
 
+/* What the disc dock tells about the CD that it is copying. */
+static int tell(const void *data, uint32_t size) { return scsi((uint8_t[6]){ RIP_STATUS_COMMAND }, 6, NULL, data, size); }
+
+static void test_hears_from_the_disc_dock(void) {
+    RipStatus sent = { .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_COPYING, .track = 3,
+                       .tracks = 12, .permille = 250, .seconds_left = 400, .album = "Album", .artist = "Artist", .title = "Song" };
+    RipStatus got = {0};
+    uint32_t seen = 0;
+    connect_at(TUSB_SPEED_HIGH);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(0, tell(&sent, sizeof(sent))); /* also without a card */
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL_MEMORY(&sent, &got, sizeof(sent));
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* no news */
+
+    /* Text without an end, and more than all of it. */
+    RipStatus wild = sent;
+    memset(wild.album, 'a', sizeof(wild.album));
+    memset(wild.message, 'm', sizeof(wild.message));
+    wild.permille = 65000;
+    TEST_ASSERT_EQUAL(0, tell(&wild, sizeof(wild)));
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(sizeof(got.album) - 1u, strlen(got.album));
+    TEST_ASSERT_EQUAL(sizeof(got.message) - 1u, strlen(got.message));
+    TEST_ASSERT_EQUAL(1000, got.permille);
+
+    /* Not from a dock that we know. */
+    RipStatus other[4] = { sent, sent, sent, sent };
+    other[0].magic ^= 1u, other[1].version++, other[2].stage = 99;
+    for (int i = 0; i < 3; i++) TEST_ASSERT_EQUAL(1, tell(&other[i], sizeof(sent)));
+    TEST_ASSERT_EQUAL(1, tell(&sent, 100));
+    TEST_ASSERT_EQUAL(1, tell(other, 2u * sizeof(sent)));
+    TEST_ASSERT_EQUAL(1, scsi((uint8_t[6]){ RIP_STATUS_COMMAND }, 6, NULL, NULL, 0));
+    TEST_ASSERT_EQUAL(SCSI_SENSE_ILLEGAL_REQUEST, sense(NULL));
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen));
+
+    uint8_t sector[SECTOR_SIZE]; /* and it is still a drive */
+    TEST_ASSERT_EQUAL(0, write10(5, 1, &sent));
+    TEST_ASSERT_EQUAL(0, read10(5, 1, sector));
+    TEST_ASSERT_EQUAL_MEMORY(&sent, sector, sizeof(sector));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_describes_itself);
@@ -461,5 +504,6 @@ int main(void) {
     RUN_TEST(test_past_errors_do_not_block_eject);
     RUN_TEST(test_eject_blocks_writes_before_the_app_polls);
     RUN_TEST(test_eject_prevents_a_pending_share);
+    RUN_TEST(test_hears_from_the_disc_dock);
     return UNITY_END();
 }

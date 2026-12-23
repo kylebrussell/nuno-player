@@ -65,6 +65,8 @@
 #define RESTING_CHECK_MS      30000u /* the same, while the processor is stopped */
 #define CARD_RETRY_MS         5000u
 #define MESSAGE_MS            2000u
+#define RIP_RESULT_MS      600000u /* what became of a CD stays on the screen for */
+#define RIP_SILENT_MS      150000u /* the dock tells twice a second, but a scratch can take it a while */
 #define SAVE_SETTINGS_MS      3000u /* after the last input, to spare the flash */
 
 /* How long to stay awake after an input changed, and how long the 5 V input must
@@ -196,6 +198,9 @@ static bool s_cable = false;         /* 5 V present, debounced */
 static UsbShare s_share;
 static bool s_shared = false;        /* a computer has the card */
 static bool s_shared_card = false;   /* and there is one in the slot */
+static RipStatus s_rip;              /* the last word from the disc dock */
+static bool s_rip_shown = false;     /* also for a while after it has finished */
+static uint32_t s_rip_ms = 0u;
 
 static void show_message(const char *message) {
     s_message = message;
@@ -206,6 +211,8 @@ static void show_message(const char *message) {
 static void draw(uint32_t now) {
     if (s_message) {
         MenuRenderer_RenderMessage(&s_message, 1u);
+    } else if (s_rip_shown) {
+        MenuRenderer_RenderRip(&s_ui, &s_rip, now);
     } else if (s_shared) {
         static const char *const with_card[] = { "Connected", "", "Eject before", "unplugging" };
         static const char *const without[] = { "Connected", "", "Insert a card" };
@@ -365,7 +372,7 @@ static void drop_input(void) {
     InputEvent event;
     while (Input_PopEvent(&event)) {
     }
-    discardInput();
+    (void)discardInput();
 }
 
 static void read_card(void) {
@@ -397,6 +404,32 @@ static bool card_attempt_due(uint32_t now) {
     s_card_tried = true;
     last_ms = now;
     return true;
+}
+
+/* While the dock copies a disc the screen stays on. The result stays until somebody
+ * has seen it. */
+static void follow_rip(uint32_t now) {
+    static uint32_t seen = 0u;
+    if (UsbDrive_GetRip(&s_rip, &seen)) {
+        s_rip_shown = true;
+        s_rip_ms = now;
+        light_screen(now);
+        return;
+    }
+    if (!s_rip_shown || s_rip.stage >= RIP_STAGE_DONE) {
+        if (s_rip_shown && now - s_rip_ms >= RIP_RESULT_MS) {
+            s_rip_shown = false;
+            s_dirty = true;
+        }
+        return;
+    }
+    if (!s_shared) { /* lifted off the dock in the middle of it */
+        s_rip_shown = false;
+        show_message("CD not finished");
+    } else if (now - s_rip_ms >= RIP_SILENT_MS) {
+        s_rip_shown = false;
+        s_dirty = true;
+    }
 }
 
 static void share_card(uint32_t now) {
@@ -530,6 +563,7 @@ static void app_task(void *parameters) {
         Board_FeedWatchdog();
         uint32_t now = platform_get_time_ms();
         share_card(now);
+        follow_rip(now);
         if (atomic_load(&s_power_off_requested)) {
             switch_off(false);
         }
@@ -554,6 +588,10 @@ static void app_task(void *parameters) {
 
         AudioTask_Lock();
         InputMapper_ProcessEvents();
+        if (s_rip_shown && !s_shared && discardInput()) { /* a touch clears the result, and only that */
+            s_rip_shown = false;
+            s_dirty = true;
+        }
         now = platform_get_time_ms(); /* include presses queued while waiting for the lock */
         if (processUIEvents(&s_ui, now)) {
             s_dirty = true;
