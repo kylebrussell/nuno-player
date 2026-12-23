@@ -1,0 +1,11 @@
+partdown 2
+part "Back pad" {
+  material "Felt" (density: 0.0003 g/mm3)
+  bought
+  color "#8a9298"
+  designation "Self-adhesive felt, 1 mm"
+  param pad: length = 1 "Thickness"
+  sketch back_plan on xz(-(0.42 + 6.95 + pad)) { pad_shape = rect(34, 38, center: [0, 28], corner: 6) }
+  back = extrude(back_plan, pad)
+  frame seat = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

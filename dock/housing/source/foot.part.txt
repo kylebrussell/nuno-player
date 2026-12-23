@@ -1,0 +1,11 @@
+partdown 2
+part "Foot" {
+  material "Silicone" (density: 0.00115 g/mm3)
+  bought
+  color "#8b8f92"
+  designation "Self-adhesive silicone bumper 12 x 3 mm"
+  sketch plan on xy { pad = circle(d: 12) }
+  pad = extrude(plan, 3)
+  soft = fillet(edges(pad.top, pad.sides), 1)
+  frame seat = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

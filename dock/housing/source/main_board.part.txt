@@ -1,0 +1,32 @@
+partdown 2
+part "Main board" {
+  // rough: only the tall parts are shown, as plain blocks where the finished board has them.
+  material "FR4" (density: 0.0019 g/mm3)
+  mass 38 g
+  bought
+  designation "Dock main board, made from its circuit files"
+  color "#2f6b4f"
+  sketch plan on xy(15.4) { board = rect(96, 61, center: [0, 131.5], corner: 2) }
+  board = extrude(plan, 1.6)
+  holes = hole(board.top, at: [[-44, 105], [44, 105], [-44, 158], [44, 158]], d: 2.7)
+  // Power in.
+  sketch usb_c_plan on xz(-162.43) { body = rect(8.94, 3.2, center: [32, 18.6], corner: 1.3) }
+  usb_c = extrude(usb_c_plan, 7.3)
+  // The drive's cable plugs in underneath.
+  sketch usb_a_plan on xy(8.4) { body = rect(14.1, 14.5, center: [19.5, 149]) }
+  usb_a = extrude(usb_a_plan, 7.2)
+  sketch usb_a_mouth on yz(25) { mouth = rect(12.5, 5.2, center: [149, 11.9]) }
+  usb_a_open = cut(usb_a_mouth, depth: 13)
+  sketch flat_plan on board.top { body = rect(8, 3.8, center: [0, 146]) }
+  flat_socket = extrude(flat_plan, 1)
+  sketch switch_plan on board.top { body = rect(5.1, 5.1, center: [-36, 108]) }
+  switch = extrude(switch_plan, 1.5)
+  sketch light_plan on board.top { lights = repeat(rect(3.5, 3.5), at: row(from: [-16, 108], to: [16, 108], count: 5)) }
+  lights = extrude(light_plan, 1.9)
+  color usb_c "#c4c8cb"
+  color usb_a "#c4c8cb"
+  color flat_socket "#e8e2d0"
+  color lights "#f4f4f0"
+  frame screw_seats = axis(holes, at: board.bottom)
+  frame origin = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

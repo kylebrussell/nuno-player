@@ -1,0 +1,12 @@
+partdown 2
+part "Drive cable, drive end" {
+  // rough: only the plug, as a block. The cable bends freely and is not shown.
+  material "PVC" (density: 0.00135 g/mm3)
+  bought
+  designation ""
+  mass 12 g
+  color "#5c6064"
+  sketch plan on xy(3.4) { plug = rect(30, 17, center: [-42.75, 141.2], corner: 2) }
+  plug = extrude(plan, 9.6)
+  frame origin = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

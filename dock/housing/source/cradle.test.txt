@@ -1,0 +1,79 @@
+{
+ "title": "Test cradle",
+ "format": "3.144",
+ "target": 2,
+ "maxDeflection_mm": 4,
+ "body": "cradle",
+ "inputs": [
+  "cradle.back_height",
+  "cradle.front_lip",
+  "cradle.lean",
+  "cradle.pad"
+ ],
+ "partMaterial": "PETG",
+ "madeFor": {
+  "loads": "source=d1mqd2412166136261;axis=z;parts=0bapn,4,0 0k8o8,1,0 1ugzm,1,0 597tz,1,1 6avgc,1,1 7vj03,1,1 bepmm,1,0 cie9w,4,0 d7gt2,1,0 fwrwo,4,4 gkhcv,1,0 ivoko,1,1 ji1qf,3,0 l6v6z,1,1 ojxsz,1,0 otr1t,1,1 r2mxi,1,0 rvfg0,1,0 teei1,2,2 yk7b0,1,1 zco49,1,0 zne2r,2,0 znhmw,2,2;597tz:contact=-50,50,-22.5,22.5 114.5,154.3,126.2,139.1 23.6,87.2,37.5,41.2;6avgc:contact=-50,50,-10.4,10.4 114.5,154.3,126,131 23.6,87.2,28.4,37.9;7vj03:contact=-50,50,-17,17 114.5,154.3,141.1,150 23.6,87.2,47.1,84.4;fwrwo:contact=-50,50,-44.8,-44.8,39.2,39.2,-39.2,-39.2,44.8,44.8 114.5,154.3,118.7,118.7,142.7,142.7,124.3,124.3,148.3,148.3 23.6,87.2,23.6,23.6,23.6,23.6,26.2,26.2,26.2,26.2;ivoko:contact=-50,50,-50,50 114.5,154.3,114.5,154.3 23.6,87.2,23.6,23.6;l6v6z:contact=-50,50,-25.6,25.6 114.5,154.3,125.6,154.3 23.6,87.2,38.5,87.2;otr1t:contact=-50,50,-10,10 114.5,154.3,127,134.8 23.6,87.2,23.6,47.8;teei1:contact=-50,50,-9.1,5.4,-5.4,9.1 114.5,154.3,126.6,126.6,136.7,136.7 23.6,87.2,29.8,29.8,35.5,35.5;yk7b0:contact=-50,50,-42.5,-29.5 114.5,154.3,114.5,114.5 23.6,87.2,23.6,24.1;znhmw:contact=-50,50,-9.3,5.3,-5.3,9.3 114.5,154.3,126.5,126.5,129.1,129.1 23.6,87.2,31,31,35.8,35.8;ivoko:material=PETG;fwrwo:material=Steel;cradle.back_height=50;cradle.front_lip=6.5;cradle.lean=12;cradle.pad=1;#=1r2iclx",
+  "touches": "0=1;0:ivoko=0.33;0:fwrwo=1;1=1;1:ivoko=0.33;1:fwrwo=1;2=1;2:ivoko=0.32;2:fwrwo=1;3=1;3:ivoko=0.32;3:fwrwo=1;4=1;4:ivoko=1;5=1;5:7vj03=1;5:l6v6z=1;6=0",
+  "strength": "formed=",
+  "answer": "source=d1mqd2412166136261;axis=z;solid=205674200;strength=344675337;up=[0,0,1];asked=340557806;seconds=11",
+  "edges": "14lscap=x 0~0 -18.9~18.9 middle min:-18.9 max:18.9,y 149.75~149.75 139.98~150.58 near min0:149.95 min:139.98,z 83.25~83.25 37.28~87.17 near min1:86.37 max2:40.59|taper flat [0,1,-0.1] from [-27.15,149.95,42.83] to [27.15,154.32,86.37] 0t7z-lpm3-90-@wqnt|round_top flat [0,0.21,0.98] from [-13.5,150.58,86.37] to [13.5,154.32,87.17] 0t7z-lpm3-102-@c1ly|cup flat [0,0.21,0.98] from [-26.3,124.43,37.28] to [26.3,139.98,40.59] 0t7z-lpm3-76-@vawx;2xwytw=x 0~0 -18.9~18.9 middle min:-18.9 max:18.9,y 125.67~125.67 124.43~125.99 near max:125.99 min:124.43,z 46.46~46.46 40.59~47.92 near min0:47.19 min:40.59|sweep flat [0,0.21,0.98] from [-28.77,122.86,47.19] to [28.77,129.44,48.59] 0t7z-lpm3-49-@0uvl"
+ },
+ "partBox": [
+  [-50,114.5,23.6],
+  [50,154.32,87.17]
+ ],
+ "partUp": [0,0,1],
+ "down": [0,0,-1],
+ "seconds": 0,
+ "clamps": [
+  {
+   "name": "Front left screw",
+   "faces": [
+    "cradle_screws hole [0,0,1] from [-43.3,120.2,23.6] to [-40.7,122.8,26.8] 0t7z-lbb2-314-wayw-mpci-@wn7y"
+   ]
+  },
+  {
+   "name": "Front right screw",
+   "faces": [
+    "cradle_screws hole [0,0,1] from [40.7,120.2,23.6] to [43.3,122.8,26.8] 0t7z-em1k-314-2s3p-ow3f-@kkhx"
+   ]
+  },
+  {
+   "name": "Back left screw",
+   "faces": [
+    "cradle_screws hole [0,0,1] from [-43.3,144.2,23.6] to [-40.7,146.8,26.8] 0t7z-bkrc-314-ow3f-2s3p-@7hrk"
+   ]
+  },
+  {
+   "name": "Back right screw",
+   "faces": [
+    "cradle_screws hole [0,0,1] from [40.7,144.2,23.6] to [43.3,146.8,26.8] 0t7z-seke-314-mpci-wayw-@o79j"
+   ]
+  },
+  {
+   "name": "Deck",
+   "faces": [
+    "foot flat [0,0,-1] from [-50,114.5,23.6] to [50,153,23.6] 0t7z-lpm3-91-@6va5"
+   ],
+   "rests": true
+  }
+ ],
+ "forces": [
+  {
+   "name": "Back rest",
+   "faces": [
+    "cup flat [0,-0.98,0.21] from [-18.9,139.98,37.28] to [18.9,150.58,87.17] 0t7z-lpm3-102-@f6mv"
+   ],
+   "spot": [0,149.75,83.25],
+   "newtons": [0,58.7,-12.5]
+  },
+  {
+   "name": "Front lip",
+   "faces": [
+    "cup flat [0,0.98,-0.21] from [-18.9,124.43,40.59] to [18.9,125.99,47.92] 0t7z-lpm3-102-@dtn5"
+   ],
+   "spot": [0,125.67,46.46],
+   "newtons": [0,-29.3,6.2]
+  }
+ ]
+}

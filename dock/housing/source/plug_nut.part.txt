@@ -1,0 +1,10 @@
+partdown 2
+part "Plug nut" {
+  material "Steel" (density: 0.00785 g/mm3)
+  bought
+  color "#a9adb0"
+  designation "M2 hex nut"
+  sketch plan on xy(-1.65) { nut = polygon([[2, 1.15], [0, 2.3], [-2, 1.15], [-2, -1.15], [0, -2.3], [2, -1.15]]) - circle(d: 1.95) }
+  nut = extrude(plan, 1.6)
+  frame seat = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

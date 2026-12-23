@@ -1,0 +1,17 @@
+partdown 2
+part "Button" {
+  material "PETG"
+  color "#f2f3f3"
+  made by print(walls: 3, infill: 100, layer: 0.12)
+  param switch_top: length = 18.5 in 18..19.8 "Height of the switch on the board"
+  sketch cap_plan on xy(20.1) { cap = circle(d: 10) }
+  cap = extrude(cap_plan, 4)
+  soft = fillet(edges(cap.top, cap.sides), 0.8)
+  // The ledge keeps it from falling out. The bite clears a screw boss, and stops it turning.
+  sketch ledge_plan on xy(19.8) { ledge = circle(d: 13) - circle(d: 7.6, center: [-8, -3]) }
+  ledge = extrude(ledge_plan, 1.2)
+  sketch stem_plan on xy(switch_top + 0.1) { stem = circle(d: 3.6) }
+  stem = extrude(stem_plan, 2)
+  frame origin = place(origin: [36, -108, 0], z: [0, 0, 1])
+  frame print_bed = place(cap.top, at: [0, 0])
+}

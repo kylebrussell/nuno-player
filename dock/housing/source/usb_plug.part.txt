@@ -1,0 +1,16 @@
+partdown 2
+part "Drive cable, USB end" {
+  // rough: only the plug, as a block. The cable is not shown.
+  // why: 33 mm is the longest grip that leaves the cable room to turn before the drive's plug.
+  material "PVC" (density: 0.00135 g/mm3)
+  bought
+  designation ""
+  mass 10 g
+  color "#5c6064"
+  sketch grip_plan on yz(-21) { grip = rect(16, 7.4, center: [149, 11.4], corner: 1.5) }
+  grip = extrude(grip_plan, 33)
+  sketch tip_plan on yz(11.5) { tip = rect(12, 4.5, center: [149, 11.9]) }
+  tip = extrude(tip_plan, 12)
+  color tip "#c4c8cb"
+  frame origin = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

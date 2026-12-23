@@ -1,0 +1,111 @@
+partdown 2
+part "Top shell" {
+  material "PETG"
+  color "#d3d6d8"
+  made by print(walls: 4, infill: 25)
+  or made by print(process: "SLS"), material "PA12"
+
+  param width: length = 140 "Width"
+  param depth: length = 166 "Depth"
+  param wall: length = 2.4 "Wall and deck thickness"
+  param soft: length = 7.5 in 4..7.8 "Roundness of the top edge"
+  param lean: angle = 12 in 8..18 "Lean of the player"
+  // All heights are those of a 9.5 mm drive. The assembly lifts this part for a taller one.
+  let seam = 14.9
+  let deck = 23.6
+
+  sketch plan on xy(seam) { outline = rect(width, depth, center: [0, depth / 2], corner: [8, 8, 18, 18]) }
+  // why: the round edge is cut off where it leans 45 degrees, so it prints face down without supports.
+  lid = extrude(plan, deck + soft * (1 - sqrt(0.5)) - seam)
+  soft_edge = fillet(edges(lid.top, lid.sides), soft)
+  deck_cut = cut(above: xy(deck))
+  hollow = shell(open: lid.bottom, wall: wall)
+
+  // Room for the base's lip.
+  sketch rebate_plan on xy(16.4) {
+    inside = offset(rect(width, depth, center: [0, depth / 2], corner: [8, 8, 18, 18]), -1.1)
+    front = rect(129.4, 20, center: [0, 0])
+    step = inside - front
+  }
+  rebate = cut(rebate_plan, depth: 5)
+  // The front edge comes down to the drive's bezel.
+  sketch brow_plan on xy(14.2) { brow = rect(129.4, 2.4, center: [0, 1.2]) }
+  brow = extrude(brow_plan, 3)
+
+  // Hides the gap above the drive's bezel, and keeps the drive from lifting.
+  sketch baffle_plan on xy(13.5) { baffle = rect(124, 1.8, center: [0, 7.9]) }
+  baffle = extrude(baffle_plan, 8.5)
+  // Ribs under the deck, around the main board, stiffen it under the cradle.
+  sketch rib_plan on xy(15) {
+    left = rect(2.4, 66.4, center: [-51.2, 129.4])
+    right = rect(2.4, 66.4, center: [51.2, 129.4])
+    front = rect(104.8, 2.4, center: [0, 97.4])
+    all = left + right + front
+  }
+  ribs = extrude(rib_plan, 7.4)
+  // why: near the back wall they start higher, to clear the base's lip.
+  sketch rib_end_plan on xy(16.8) { ends = rect(2.4, 6, center: [-51.2, 161.6]) + rect(2.4, 6, center: [51.2, 161.6]) }
+  rib_ends = extrude(rib_end_plan, 5.4)
+
+  // The main board hangs from these.
+  sketch boss_plan on xy(17) { bosses = repeat(circle(d: 6.4), at: [[-44, 105], [44, 105], [-44, 158], [44, 158]]) }
+  bosses = extrude(boss_plan, 5)
+  board_screws = hole(bosses.start, at: [[-44, -105], [44, -105], [-44, -158], [44, -158]], d: 2.1, depth: 5.6)
+
+  // The closing screws bite here.
+  sketch post_plan on xy(seam) { posts = circle(d: 8.4, center: [-58.7, 156.6]) + circle(d: 8.4, center: [58.7, 156.6]) }
+  posts = extrude(post_plan, 7)
+  // Above the base's lip, the posts join the wall and the ribs.
+  sketch post_root_plan on xy(17) {
+    roots = circle(d: 11, center: [-58.7, 156.6]) + circle(d: 11, center: [58.7, 156.6])
+    webs = rect(9, 12, center: [-54.5, 156], corner: 1) + rect(9, 12, center: [54.5, 156], corner: 1)
+    both_sides = roots + webs
+  }
+  post_roots = extrude(post_root_plan, 5)
+  // Thicker patches of deck spread the pull of the posts and the clips.
+  sketch patch_plan on xy(19.4) {
+    back = rect(14, 24, center: [-56, 148], corner: 3) + rect(14, 24, center: [56, 148], corner: 3)
+    side = rect(15, 22, center: [-57.5, 100], corner: 3) + rect(15, 22, center: [57.5, 100], corner: 3)
+    patches = back + side
+  }
+  patches = extrude(patch_plan, 2.6)
+  close_screws = hole(posts.start, at: [[-58.7, -156.6], [58.7, -156.6]], d: 2.6, depth: 7.6)
+
+  // Springy tongues that click into the base.
+  sketch tongue_plan on xz(-30) { tongue = polygon([[65.2, 6], [66.4, 6], [68.4, 8], [67, 8.8], [67, 20], [68, 20.6], [68, 22], [62.8, 22], [65.2, 18.5]]) }
+  tongue_a = extrude(tongue_plan, 20)
+  sketch middle_plan on xz(-113) { tongue = polygon([[65.2, 6], [66.4, 6], [68.4, 8], [67, 8.8], [67, 20], [68, 20.6], [68, 22], [62.8, 22], [65.2, 18.5]]) }
+  tongue_b = extrude(middle_plan, 32)
+  tongues_left = mirror(tongue_a + tongue_b, across: yz)
+
+  // The charger's plug goes in here.
+  sketch power_plan on lid.back { opening = rect(13, 14, center: [-32, 22.25 - 7], corner: 3.2) }
+  power = cut(power_plan, depth: 4)
+
+  // The light bar and its ledge.
+  sketch light_plan on xy(deck) { bar = slot(from: [-18, 108], to: [18, 108], width: 3.4) }
+  light = cut(light_plan, depth: 4)
+
+  // The button.
+  button_hole = hole(deck_cut.floor, at: [-36, 108], d: 10.6)
+
+  // The plug board's cable comes up through here, and four flat-headed screws hold the cradle.
+  sketch cable_plan on xy(deck) { slot_hole = rect(22, 15, center: [0, 128.5], corner: 3) }
+  cable_way = cut(cable_plan, depth: 4)
+  frame underside = place(origin: [0, 0, 21.2], z: [0, 0, -1], x: [1, 0, 0])
+  cradle_screws = hole(underside, at: [[-42, -121.5], [42, -121.5], [-42, -145.5], [42, -145.5]], d: 3.4, countersink_d: 6.6)
+
+  // Corner marks for the steel plate.
+  sketch plate_plan on xy(19.7) {
+    frame_out = rect(104, 84, center: [0, 51])
+    frame_in = rect(101, 81, center: [0, 51])
+    gaps = rect(80, 100, center: [0, 51]) + rect(120, 60, center: [0, 51])
+    marks = frame_out - frame_in - gaps
+  }
+  plate_marks = extrude(plate_plan, 2)
+
+  frame cradle_seats = axis(cradle_screws, at: deck_cut.floor)
+  frame origin = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame lean_seat = place(origin: [0, 132, 40], z: [0, sin(lean), cos(lean)], x: [1, 0, 0])
+  frame print_bed = place(origin: [0, 83, deck], z: [0, 0, 1])
+}
