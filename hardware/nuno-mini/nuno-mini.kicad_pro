@@ -461,6 +461,14 @@
       },
       {
         "netclass": "Rail",
+        "pattern": "*WHEEL_3V3"
+      },
+      {
+        "netclass": "Rail",
+        "pattern": "*WHEEL_SW"
+      },
+      {
+        "netclass": "Rail",
         "pattern": "*LCD_LEDK"
       },
       {

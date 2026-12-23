@@ -61,15 +61,14 @@ block("power", "Charger and power path", [
     C(2, "10uF", "CHG_PMID", fp=C08, desc="X5R 25V"), C(3, "100nF", "CHG_PMID", desc="X7R 25V", fp=C06), C(4, "47nF", "CHG_BTST", "CHG_SW", desc="X7R 25V"),
     C(5, "4.7uF", "CHG_REGN", desc="X5R 10V", fp=C06), C(6, "10uF", "VSYS", fp=C06), C(7, "10uF", "VSYS", fp=C06), C(8, "10uF", "VBAT", fp=C06),
     R(3, "1.69k", "CHG_ILIM", desc="1% - 1.5 A input clamp"), R(4, "5.23k", "CHG_TSBIAS", "BAT_NTC"), R(5, "30.1k", "BAT_NTC"),
-    R(6, "10k", "+3V3", "CHG_INT_N"), R(7, "10k", "+3V3", "CHG_PG_N"),
-    two("D5", "Device:D_Schottky", "BAT54", "Diode_SMD:D_SOD-523", "BTN_PLAY", "CHG_QON", mpn="onsemi BAT54XV2T1G")],
-    "PLAY pulls /QON low through D5: about 1 s wakes from ship mode, about 12 s forces a full power cycle.")
+    R(6, "10k", "+3V3", "CHG_INT_N"), R(7, "10k", "+3V3", "CHG_PG_N")],
+    "/QON goes to TP7 only: short it to TP6 (GND) for about 12 s to force a full power cycle.")
 block("power", "Battery and fuel gauge", [
-    P("J5", "Connector_Generic_MountingPin:Conn_01x03_MountingPin", "BATTERY", "Connector_JST:JST_SH_SM03B-SRSS-TB_1x03-1MP_P1.00mm_Horizontal",
-      {1: "VBAT", 2: "BAT_NTC", 3: "GND", "MP": "GND"}, mpn="JST SM03B-SRSS-TB(LF)(SN)", desc="1 BAT+, 2 NTC (10k 103AT), 3 BAT-"),
+    P("J5", "Connector_Generic_MountingPin:Conn_01x03_MountingPin", "BATTERY", "Connector_JST:JST_SH_BM03B-SRSS-TB_1x03-1MP_P1.00mm_Vertical",
+      {1: "VBAT", 2: "BAT_NTC", 3: "GND", "MP": "GND"}, mpn="JST BM03B-SRSS-TB(LF)(SN)", desc="1 BAT+, 2 NTC (10k 103AT), 3 BAT-"),
     P("U8", "nuno:MAX17048", "MAX17048G+", "Package_DFN_QFN:TDFN-8-1EP_2x2mm_P0.5mm_EP0.8x1.2mm",
       {1: "GND", 2: "VBAT", 3: "VBAT", 4: "GND", 5: "GAUGE_ALRT_N", 6: "GND", 7: "I2C1_SCL", 8: "I2C1_SDA", 9: "GND"}, mpn="ADI MAX17048G+T10"),
-    C(9, "100nF", "VBAT")], "1S Li-Po with NTC, about 1200 mAh in the mini envelope.")
+    C(9, "100nF", "VBAT"), R(35, "4.7k", "+3V3", "I2C1_SCL"), R(36, "4.7k", "+3V3", "I2C1_SDA")], "I2C1 is shared with the charger. 1S Li-Po with NTC, about 1200 mAh in the mini envelope.")
 
 
 def buckboost(u, l, cin, cout, rail, en, cfg3, note, title):
@@ -91,17 +90,19 @@ block("power", "1.8 V analog (DAC VA only)", [
 # ------------------------------------------------------------------ MCU
 MCU = {6: "+3V3", 30: "GND", 31: "VDDA", 32: "VDDA", 68: "SMPS_LX", 69: "+3V3", 70: "GND", 71: "VDD11", 142: "VDD11", 95: "+1V8", 130: "+1V8", 106: "+3V3",
        25: "NRST", 137: "BOOT0", 8: "LSE_IN", 9: "LSE_OUT", 23: "HSE_IN", 24: "HSE_OUT",
-       105: "SWDIO", 109: "SWCLK", 132: "SWO", 103: "USB_DM", 104: "USB_DP",
+       105: "SWDIO", 109: "SWCLK", 103: "USB_DM", 104: "USB_DP",
        # audio, all on the 1.8 V VDDIO2 bank except reset
        87: "I2S_SCLK", 88: "I2S_LRCK", 90: "I2S_SDATA", 91: "DAC_INT_N", 92: "I2C3_SCL", 93: "I2C3_SDA", 86: "DAC_RESET_N",
        # storage
        98: "SD_D0", 99: "SD_D1", 111: "SD_D2", 112: "SD_D3", 113: "SD_CLK_MCU", 116: "SD_CMD", 114: "SD_PWR_EN", 115: "SD_DET_N",
        # display
        60: "LCD_TE", 61: "LCD_RST_N", 62: "LCD_CS_N", 63: "LCD_SCK", 65: "LCD_MOSI", 64: "LCD_DC", 66: "LCD_BL",
-       # sensors, power, buttons
-       138: "I2C1_SCL", 139: "I2C1_SDA", 140: "TOUCH_RDY", 141: "TOUCH_RST_N",
+       # Click Wheel: clock and data on SPI3, which can wake the MCU from Stop 2
+       132: "WHEEL_CLK", 133: "WHEEL_CMD", 134: "WHEEL_DATA", 135: "WHEEL_CFG", 136: "WHEEL_PWR_EN", 140: "WHEEL_BTN",
+       # power, hold
+       138: "I2C1_SCL", 139: "I2C1_SDA",
        1: "CHG_INT_N", 5: "CHG_PG_N", 20: "GAUGE_ALRT_N", 3: "EN_1V8", 4: "EN_4V", 28: "USB_CC1", 29: "USB_CC2",
-       7: "BTN_CENTER", 2: "BTN_PREV", 123: "BTN_MENU", 118: "BTN_NEXT", 119: "BTN_PLAY", 46: "HOLD_N"}
+       46: "HOLD_N"}
 for p in (17, 38, 49, 59, 73, 84, 108, 121, 144): MCU[p] = "+3V3"
 for p in (16, 37, 48, 58, 72, 83, 94, 107, 120, 129, 143): MCU[p] = "GND"
 for p in range(1, 145): MCU.setdefault(p, "~")
@@ -122,10 +123,10 @@ block("mcu", "Clocks", [
 TP = "TestPoint:TestPoint_Pad_D1.0mm"
 block("mcu", "Debug, reset, boot, test points", [
     P("J6", "Connector:Conn_ARM_SWD_TagConnect_TC2030-NL", "SWD", "Connector:Tag-Connect_TC2030-IDC-NL_2x03_P1.27mm_Vertical",
-      {1: "+3V3", 2: "SWDIO", 3: "NRST", 4: "SWCLK", 5: "GND", 6: "SWO"}, bom=False),
+      {1: "+3V3", 2: "SWDIO", 3: "NRST", 4: "SWCLK", 5: "GND", 6: "~"}, bom=False),
     C(45, "100nF", "NRST"), R(12, "10k", "BOOT0")] +
-    [P(f"TP{i}", "Connector:TestPoint", n, TP, {1: n}, bom=False) for i, n in enumerate(["BOOT0", "VSYS", "+3V3", "+1V8", "+4V", "GND"], 1)],
-    "Short TP1 (BOOT0) to +3V3 at reset for the ROM USB bootloader.")
+    [P(f"TP{i}", "Connector:TestPoint", n, TP, {1: n}, bom=False) for i, n in enumerate(["BOOT0", "VSYS", "+3V3", "+1V8", "+4V", "GND", "CHG_QON"], 1)],
+    "Short TP1 (BOOT0) to +3V3 at reset for the ROM USB bootloader. No SWO: the Click Wheel needs that pin.")
 
 # ------------------------------------------------------------------ AUDIO
 DAC = {1: "I2C3_SCL", 2: "I2S_SDATA", 3: "~", 4: "+1V8", 5: "DAC_FILTP", 6: "DAC_FILTN", 7: "+1V8A", 8: "GND", 9: "DAC_NVA", 10: "DAC_FLYP_VA", 11: "DAC_FLYN_VA",
@@ -173,22 +174,23 @@ block("ui", "EastRising ER-TFT1.69-3 colour IPS display (240 x 280, ST7789)", [
     R(39, "10", "+3V3", "+3V3_LCD", desc="1% - filter; keeps the panel below its 3.3 V limit"), C(81, "1uF", "+3V3_LCD"), C(82, "1uF", "+3V3_LCD"),
     R(37, "22", "LCD_LEDK", "LCD_LEDSW", desc="1% 0.1 W - 45 mA typical, 57 mA worst case (panel limit 60 mA)", fp=R06), R(38, "100k", "LCD_BL"), R(40, "100k", "LCD_RST_N")],
     "J4 pin n = display pin 13 - n: the cable folds twice. Backlight dims by PWM on LCD_BL (TIM2 channel 3).")
-EL = ["WHEEL_N", "WHEEL_E", "WHEEL_S", "WHEEL_W"]
-IQS = {1: "+3V3", 2: "IQS_VREGD", 3: "GND", 4: "IQS_VREGA", 5: "CRX0", 6: "CRX1", 7: "CRX2", 8: "CRX3", 17: "TOUCH_RDY", 18: "I2C1_SCL", 19: "I2C1_SDA", 20: "TOUCH_RST_N", 21: "GND"}
-for p in range(9, 17): IQS[p] = "~"
-block("ui", "Capacitive wheel", [
-    P("U9", "nuno:IQS7222A", "IQS7222A001QNR", "Package_DFN_QFN:UQFN-20-1EP_3x3mm_P0.4mm_EP1.7x1.7mm", IQS, mpn="Azoteq IQS7222A001QNR"),
-    P("TW1", "nuno:TouchWheel4", "WHEEL", "nuno:TouchWheel_4seg_D30mm", {i + 1: n for i, n in enumerate(EL)}, bom=False),
-    C(83, "4.7uF", "+3V3"), C(84, "100pF", "+3V3"), C(85, "2.2uF", "IQS_VREGD"), C(86, "100pF", "IQS_VREGD"), C(87, "2.2uF", "IQS_VREGA"), C(88, "100pF", "IQS_VREGA")] +
-    [R(30 + i, "470", f"CRX{i}", n) for i, n in enumerate(("WHEEL_W", "WHEEL_N", "WHEEL_S", "WHEEL_E"))] + [R(34, "4.7k", "+3V3", "TOUCH_RST_N"), C(89, "100nF", "TOUCH_RST_N"), R(35, "4.7k", "+3V3", "I2C1_SCL"), R(36, "4.7k", "+3V3", "I2C1_SDA")],
-    "CRX0-3 = W, N, S, E. Firmware computes angle = atan2(N-S, E-W).")
-B3U = "Button_Switch_SMD:SW_SPST_B3U-1000P"
-block("ui", "Buttons and hold", [
-    two(f"SW{i}", "Switch:SW_Push", n, B3U, f"BTN_{n}", "GND", mpn="Omron B3U-1000P") for i, n in enumerate(["MENU", "NEXT", "PLAY", "PREV", "CENTER"], 1)] +
-    [P("SW6", "Switch:SW_SPDT", "HOLD", "Button_Switch_SMD:SW_SPDT_PCM12", {1: "GND", 2: "HOLD_N", 3: "~"}, mpn="C&K PCM12SMTR")],
-    "Active low, MCU pull-ups. Every button has its own EXTI line.")
-block("ui", "Mechanical", [P(f"H{i}", "Mechanical:MountingHole", "M1.6", "nuno:MountingHole_1.7mm", {}, bom=False) for i in range(1, 5)] +
+# Original iPod mini (2nd generation) Click Wheel. Apple's socket and pin order are not published, so J7 is a row of
+# pads for a small adapter carrying the socket, or for wires. The series resistors survive a wrongly wired one.
+WHEEL_PORT = ["WHEEL_3V3", "GND", "WHEEL_CLK_J", "WHEEL_DATA_J", "WHEEL_CFG_J", "WHEEL_CMD_J", "WHEEL_BTN_J", "GND"]
+block("ui", "Click Wheel port", [
+    P("J7", "Connector_Generic:Conn_01x08", "CLICK WHEEL", "nuno:WheelPort_1x08_P1.27mm", {i + 1: n for i, n in enumerate(WHEEL_PORT)}, bom=False),
+    *[R(n, "220", w, w + "_J") for n, w in ((41, "WHEEL_CLK"), (42, "WHEEL_DATA"), (43, "WHEEL_CFG"), (44, "WHEEL_CMD"), (45, "WHEEL_BTN"))],
+    R(33, "10k", "WHEEL_3V3", "WHEEL_CLK_J"), R(34, "10k", "WHEEL_3V3", "WHEEL_DATA_J"), C(86, "100nF", "WHEEL_3V3")],
+    "The wheel drives the clock (55 kHz) and data. CFG high: it speaks only when touched or pressed. CMD and BTN are spare.")
+block("ui", "Click Wheel power switch", [
+    P("U12", "Power_Management:TPS22917DBV", "TPS22917", "Package_TO_SOT_SMD:SOT-23-6", {1: "+3V3", 2: "GND", 3: "WHEEL_PWR_EN", 4: "WHEEL_CT", 5: "WHEEL_QOD", 6: "WHEEL_SW"}, mpn="TI TPS22917DBVR"),
+    C(83, "1uF", "+3V3"), C(84, "1nF", "WHEEL_CT", "+3V3"), R(31, "100", "WHEEL_SW", "WHEEL_QOD"), R(32, "100k", "WHEEL_PWR_EN"),
+    R(30, "22", "WHEEL_SW", "WHEEL_3V3", desc="1% 0.1 W - limits a miswired wheel to 150 mA", fp=R06), C(85, "1uF", "WHEEL_3V3")], "The hold switch cuts the wheel's supply, as in an iPod.")
+block("ui", "Hold switch", [
+    P("SW6", "Switch:SW_SPDT", "HOLD", "Button_Switch_SMD:SW_SPDT_PCM12", {1: "GND", 2: "HOLD_N", 3: "~"}, mpn="C&K PCM12SMTR")],
+    "Low while on, MCU pull-up.")
+block("ui", "Mechanical", [P("H2", "Mechanical:MountingHole", "M1.6", "nuno:MountingHole_1.7mm", {}, bom=False)] +
       [P(f"FID{i}", "Mechanical:Fiducial", "Fiducial", "Fiducial:Fiducial_0.5mm_Mask1mm", {}, bom=False) for i in range(1, 4)])
 
 FLAGS = ["+3V3_LCD", "VBUS", "GND", "VBAT", "VDD11", "SMPS_LX", "VDDA", "+1V8_CP"]   # nets fed through passives: tell ERC they are driven
-SHEETS = OrderedDict([("power", "Power, USB and battery"), ("mcu", "Microcontroller"), ("audio", "Audio"), ("storage", "microSD storage"), ("ui", "Display, wheel and buttons")])
+SHEETS = OrderedDict([("power", "Power, USB and battery"), ("mcu", "Microcontroller"), ("audio", "Audio"), ("storage", "microSD storage"), ("ui", "Display, Click Wheel and hold")])

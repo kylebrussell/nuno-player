@@ -1,5 +1,5 @@
 """Write lib/nuno.kicad_sym and lib/nuno.pretty: parts KiCad does not ship."""
-import math, os, sys
+import os, sys
 from sexp import q
 HERE = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.join(HERE, "..", "nuno-mini", "lib")
 FONT = "(effects (font (size 1.27 1.27))%s)"
@@ -45,11 +45,7 @@ syms = [
        [("16", "SW", PS), ("1", "BTST", PS), ("9", "SYS", WO), ("8", "BAT", PS), ("2", "REGN", PS), None, ("4", "ILIM", PS), ("5", "TS_BIAS", PS), ("6", "TS", I), ("15", "GND", W)], [], [], 25.4,
        "I2C 1-cell 3.5 A buck charger with NVDC power path", "https://www.ti.com/lit/ds/symlink/bq25622.pdf", "nuno:TI_WQFN-18_RYK_2.5x3.0mm"),
     ic("MAX17048", [("2", "CELL", I), ("3", "VDD", W), None, ("1", "CTG", PS), ("4", "GND", W)], [("7", "SCL", I), ("8", "SDA", B), ("5", "~{ALRT}", OC), ("6", "QSTRT", I), ("9", "EP", PS)], [], [], 17.78,
-       "1-cell ModelGauge fuel gauge", "https://www.analog.com/media/en/technical-documentation/data-sheets/MAX17048-MAX17049.pdf", "Package_DFN_QFN:TDFN-8-1EP_2x2mm_P0.5mm_EP0.8x1.2mm"),
-    ic("IQS7222A", [("1", "VDD", W), ("2", "VREGD", PS), ("4", "VREGA", PS), ("3", "VSS", W), ("21", "TAB", PS), None, ("18", "SCL", I), ("19", "SDA", B), ("17", "RDY", OC), ("20", "~{MCLR}", I), ("14", "OUTA", O)],
-       [(str(5 + i), f"CRX{i}", PS) for i in range(8)] + [("13", "CTX8", PS), ("15", "NC", NC), ("16", "NC", NC)], [], [], 22.86,
-       "8-channel capacitive/inductive sensing controller, I2C", "https://www.azoteq.com/images/stories/pdf/iqs7222a_datasheet.pdf", "Package_DFN_QFN:UQFN-20-1EP_3x3mm_P0.4mm_EP1.7x1.7mm"),
-    ic("TouchWheel4", [(str(i + 1), n, PS) for i, n in enumerate("NESW")], [], [], [], 12.7, "Four-quadrant interleaved copper wheel electrode", "", "nuno:TouchWheel_4seg_D30mm")]
+       "1-cell ModelGauge fuel gauge", "https://www.analog.com/media/en/technical-documentation/data-sheets/MAX17048-MAX17049.pdf", "Package_DFN_QFN:TDFN-8-1EP_2x2mm_P0.5mm_EP0.8x1.2mm")]
 syms += [rail(n) for n in ("VBAT", "VSYS", "+1V8A", "+1V8_CP", "+3V3_SD", "+3V3_LCD", "+4V")]
 os.makedirs(OUT + "/nuno.pretty", exist_ok=True)
 open(OUT + "/nuno.kicad_sym", "w").write('(kicad_symbol_lib\n\t(version 20241209)\n\t(generator "nuno_gen")\n\t(generator_version "9.0")\n' + "\n".join(syms) + "\n)\n")
@@ -95,54 +91,8 @@ fp("MountingHole_1.7mm", "M1.6 clearance hole", ['\t(pad "" np_thru_hole circle 
    '\t(fp_circle (center 0 0) (end 1.6 0) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))', '\t(fp_circle (center 0 0) (end 1.6 0) (stroke (width 0.05) (type solid)) (fill no) (layer "B.CrtYd"))'],
    attr="exclude_from_pos_files exclude_from_bom", ref_y=-2.4)
 
-# Wheel: four quadrants, interleaved teeth. Even electrodes own the teeth, odd ones the complement.
-R0, R1, GAP, N = 7.6, 15.0, 0.30, 3
-def wheel(i):
-    c = math.radians(-90 + 90 * i); w = (R1 - R0) / N; A = i % 2 == 0; base = math.radians(6); span = math.pi / 2 - base * 2
-    xy = lambda r, t: (r * math.cos(t), r * math.sin(t))
-    def half(t):
-        """radial intervals owned at angular distance t (0..90deg) from this electrode's centre"""
-        f = min(max((t - base) / span, 0), 1); full = f <= 0; none = t >= math.pi / 2 - base
-        return f
-    path = []; steps = 14
-    def side(s):
-        # walk teeth from inner to outer radius on the side s=+1/-1
-        pts = []; tmax = math.pi / 2 - base - math.radians(2.4)      # stop short of the neighbour's solid base
-        if A:
-            for k in range(N):
-                rc = R0 + w * (k + .5); h0 = w / 2 - (GAP / 2 if 0 < k or True else 0); tip = 0.18
-                prof = lambda f: max(h0 * (1 - f) + tip * f, tip)
-                up = [(rc - prof(j / steps), base + (tmax - base) * j / steps) for j in range(steps + 1)]
-                dn = [(rc + prof(j / steps), base + (tmax - base) * j / steps) for j in range(steps, -1, -1)]
-                if k == 0: up[0] = (R0, base)
-                if k == N - 1: dn[-1] = (R1, base)
-                pts += up + dn
-        else:
-            for k in range(N + 1):
-                # complement: the valley around the boundary radius between A teeth
-                rb = R0 + w * k; lo = rb if k == 0 else None; hi = rb if k == N else None; tip = 0.18
-                # at this electrode's centre (f=0) the A tooth has half-width tip; at f=1 it is w/2
-                atooth = lambda f: 0.18 * (1 - f) + (w / 2 - GAP / 2) * f
-                prof = lambda f: max(w / 2 - atooth(f) - GAP, 0.0)
-                fr = [j / steps for j in range(steps + 1)]
-                # stop where the sliver would get thinner than 0.2 mm
-                need = 0.2 if k in (0, N) else 0.1
-                fr = [f for f in fr if prof(f) >= need]
-                up = [((rb if k == 0 else rb - prof(f)), base + (tmax - base) * f) for f in fr]
-                dn = [((rb if k == N else rb + prof(f)), base + (tmax - base) * f) for f in reversed(fr)]
-                pts += up + dn
-        return [(r, c + s * t) for r, t in pts]
-    a = side(+1); b_ = side(-1)
-    inner = [(R0, c + math.radians(d)) for d in range(-5, 6)]
-    outer = [(R1, c + math.radians(d)) for d in range(5, -6, -1)]
-    return [xy(r, t) for r, t in inner + a + outer + b_[::-1]], xy(R0 + 0.55, c)
-
-
-body = []
-for i in range(4):
-    pts, (ax, ay) = wheel(i)
-    body.append(f'\t(pad "{i+1}" smd custom (at {ax:.4f} {ay:.4f}) (size 0.8 0.8) (layers "F.Cu") (zone_connect 0) (options (clearance outline) (anchor circle)) (primitives (gr_poly (pts '
-                + " ".join(f"(xy {x-ax:.3f} {y-ay:.3f})" for x, y in pts) + ") (width 0) (fill yes))))")
-body += [f'\t(fp_circle (center 0 0) (end 18 0) (stroke (width 0.1) (type dash)) (fill no) (layer "F.Fab"))', f'\t(fp_circle (center 0 0) (end {R1+.2} 0) (stroke (width 0.12) (type solid)) (fill no) (layer "F.SilkS"))']
-fp("TouchWheel_4seg_D30mm", "Click-wheel electrode, 4 interleaved quadrants, 15.2 mm ID / 30 mm OD, under solder mask", body, attr="exclude_from_pos_files exclude_from_bom", ref_y=-16.5)
+# Click Wheel port: pads for a castellated adapter board (its edge lies on the pads' centre line, towards +y) or for wires
+b = [f'\t(pad "{i + 1}" smd roundrect (at {(i - 3.5) * 1.27:.3f} 0) (size 0.9 2) (layers "F.Cu" "F.Mask") (roundrect_rratio 0.15))' for i in range(8)]
+b += ['\t(fp_rect (start -5.1 0) (end 5.1 5) (stroke (width 0.1) (type solid)) (fill no) (layer "F.Fab"))', '\t(fp_rect (start -5.15 -1.15) (end 5.15 5.05) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))']
+fp("WheelPort_1x08_P1.27mm", "Solder pads for the Click Wheel adapter, 8 at 1.27 mm", b, attr="exclude_from_pos_files exclude_from_bom", ref_y=-2)
 print("library written")

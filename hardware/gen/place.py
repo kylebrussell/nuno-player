@@ -7,6 +7,8 @@ FRONT = SH.RAIL[2]                       # its front face rests against the back
 WC = (MID + SH.WHEEL[0], round(SH.WHEEL[1] - TOP, 3))     # wheel centre
 MX, MY = 28.0, 31.0                      # MCU centre
 AX, AY = 20.6, 8.3                       # DAC centre
+STEP = (10.9, SH.LENGTH - SH.CAP_BOTTOM - SH.CABLE_ROOM - TOP - .2)     # the board ends higher left of this x, for the wheel's cable
+MODULE = (MID - SH.MODULE[0], SH.MODULE[1] - TOP, MID + SH.MODULE[0], SH.MODULE[3] - TOP)     # x0, y0, x1, y1 of the Click Wheel in front of the board
 B = {}                                   # ref -> (x, y, rot, side)
 def b(ref, x, y, r=0): B[ref] = (x, y, D.get(r, r), "B")
 def t(ref, x, y, r=0): B[ref] = (x, y, D.get(r, r), "F")
@@ -19,11 +21,9 @@ DY = PANEL[1]                            # the cable, its slot and J4 move with 
 SLOT = (9.7, DY + 14.385, 11.2, DY + 22.135)     # x0, y0, x1, y1: the cable folds behind the panel, drops through and loops back into J4
 
 # ---- fixed by the enclosure
-t("TW1", *WC); t("SW5", *WC)
-t("SW1", 22, WC[1] - 17); t("SW2", 22 + 17, WC[1], 90); t("SW3", 22, WC[1] + 17); t("SW4", 22 - 17, WC[1], 90)
-b("SW6", 8.5, 2.2); b("J3", 35.2, 6.55, 270); b("J1", 22, H - 3.675, 180); b("J2", 35.65, H - 8.9, 180); b("J4", 4.6, DY + 18.345, 270); b("J5", 10.4, H - 3.85)
-for r, x, y in (("H1", 2.1, 49.35), ("H2", 41.9, 2.1), ("H3", 2.1, H - 2.1), ("H4", 41.9, 48.6)): t(r, x, y)
-b("FID1", 41.9, 14.6); b("FID2", 1.6, 14.3); b("FID3", 15.3, H - 2.1)
+b("SW6", 8.5, 2.2); b("J3", 35.2, 6.55, 270); b("J1", 22, H - 3.675, 180); b("J2", 35.65, H - 8.9, 180); b("J4", 4.6, DY + 18.345, 270); b("J5", 14.05, H - 4.1, 270); b("J7", 6.1, H - 6.2, 180)
+t("H2", 41.9, 2.1)
+b("FID1", 41.9, 14.6); b("FID2", 1.6, 14.3); b("FID3", 16.5, 70.5)
 
 # ---- MCU and decoupling
 b("U1", MX, MY)
@@ -39,7 +39,7 @@ b("L5", 33.0, 16.9, "R"); b("C38", 35.5, 18.85, "L"); b("C37", 36.0, 17.45, "L")
 b("Y1", 13.6, 28.55, 90); b("C41", 13.6, 30.6, "R"); b("C42", 14.0, 26.5, "R")
 b("Y2", 14.0, 35.6, "U"); b("C43", 12.2, 36.9, "D"); b("C44", 12.2, 34.4, "U")
 b("J6", 5.0, 10.2); b("C45", 15.6, 27.0, "U"); b("R12", 20.6, 44.4, "L"); b("TP1", 17.6, 45.0)
-b("TP2", 1.6, 52.1); b("TP3", 1.6, 54.4); b("TP4", 12.6, 46.2); b("TP5", 1.6, 29.9); b("TP6", 1.6, 56.8)
+b("TP2", 1.6, 52.1); b("TP3", 1.6, 54.4); b("TP4", 12.6, 46.2); b("TP5", 1.6, 29.9); b("TP6", 1.6, 56.8); b("TP7", 1.6, 59.2)
 
 # ---- DAC
 def a(ref, x, y, r=0): b(ref, AX + x, AY + y, r)
@@ -64,8 +64,8 @@ b("R10", 2.1, 31.5, "R"); b("R11", 2.1, 34.2, "R"); b("R8", 2.1, 37.9, "R"); b("
 CX, CY = 7.4, H - 11.9                      # charger, turned so VBUS/SW face up and BAT/SYS face the battery connector
 def c(ref, x, y, r=0): b(ref, CX + x, CY + y, r)
 c("U3", 0, 0, 180); c("C3", -.175, -2.45, "R"); c("C2", 1.0, -4.9, "D"); c("L1", -4.35, -1.3, "U"); c("C4", 3.0, -1.2, "L"); c("C1", 3.6, -2.75, "L"); c("C5", 3.5, .45, "L")
-c("R3", 3.5, 1.7, "L"); c("R4", 2.9, 2.7, "L"); c("R5", 2.9, 3.7, "L"); c("C6", -3.9, 1.75, "R"); c("C7", -3.9, 3.3, "R"); c("C8", .1, 3.0, "R")
-b("R6", 3.0, H - 7.0, "L"); b("R7", 3.0, H - 5.9, "L"); b("D5", 3.3, H - 4.5, "L")
+c("R3", 3.5, 1.7, "L"); c("R4", 2.9, 2.7, "L"); c("R5", 5.5, 2.7, "L"); c("C6", -3.9, 1.75, "R"); c("C7", -3.9, 3.3, "R"); c("C8", .1, 3.0, "R")
+b("R6", 15.0, 47.7, "L"); b("R7", 15.0, 48.8, "L")
 b("U8", 3.6, H - 19.4, 0); b("C9", 3.6, H - 21.4, "L")
 b("D1", 17.2, H - 10.1, "R"); b("U11", 22.25, H - 10.4, 270); b("R1", 24.8, H - 9.8, "D"); b("R2", 20.1, H - 9.8, "D")
 
@@ -74,8 +74,9 @@ b("U10", 37.3, 45.4, 0); b("C70", 37.4, 43.15, "L"); b("C73", 34.2, 46.4, "R"); 
 for i, r in enumerate(("R21", "R22", "R23", "R24", "R25")): b(r, 34.3 + i * 1.05, H - 19.6, "U")
 b("C72", 40.6, H - 19.6, "U"); b("C71", 42.0, H - 19.8, "U")
 
-# ---- wheel controller, inside the 14 mm hub
-def w(ref, x, y, r=0): b(ref, WC[0] + x, WC[1] + y, r)
-w("U9", 0, 0); w("C84", -3.3, 1.35, "R"); w("C86", -3.3, .2, "R"); w("C88", -3.3, -.95, "R"); w("C83", -5.3, 1.35, "R"); w("C85", -5.3, .2, "R"); w("C87", -5.3, -.95, "R")
-w("R30", -2.4, -3.3, "D"); w("R31", -1.2, -3.3, "D"); w("R32", 0, -3.3, "D"); w("R33", 1.2, -3.3, "D"); w("C89", -1.55, 3.4, "U"); w("R34", -2.65, 3.4, "U")
+# ---- Click Wheel power switch and line resistors, under the battery
+def w(ref, x, y, r=0): b(ref, 15.0 + x, 56.5 + y, r)
+w("U12", 0, 0); w("C83", .1, -2.25, "L"); w("C84", -3.1, 1.0, "R"); w("R32", -3.1, -.1, "R"); w("R31", -.1, 2.4, "L"); w("R30", 3.9, -.95, "L"); w("C85", 3.9, .6, "L")
+for i, r in enumerate(("R41", "R42", "R43", "R44", "R45")): w(r, -2.6 + 1.3 * i, 5.4, "U")
+w("R33", -2.6, 7.6, "D"); w("R34", -1.3, 7.6, "D"); w("C86", -3.9, 7.6, "D")
 b("R35", 31.0, 44.5, "L"); b("R36", 31.0, 45.6, "L")

@@ -1,5 +1,5 @@
 (kicad_sch (version 20250114) (generator "nuno_gen") (generator_version "9.0") (uuid "932d6444-e3cd-5c62-937b-863ae18b3bdf") (paper "A3")
-(title_block (title "nuno-mini: microSD storage") (date "2026-12-23") (rev "C") (company "nuno-player"))
+(title_block (title "nuno-mini: microSD storage") (date "2026-12-23") (rev "D") (company "nuno-player"))
 (lib_symbols
 (symbol "Connector:Micro_SD_Card_Det_Hirose_DM3AT"
 			(exclude_from_sim no)
