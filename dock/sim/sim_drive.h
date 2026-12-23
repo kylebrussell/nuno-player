@@ -29,6 +29,7 @@ typedef struct {
     char model[17];
     int32_t offset;        /* reads this many samples too early */
     bool has_c2;
+    bool refuse_audio;     /* can read the table of contents but not READ CD */
     double c2_misses;      /* chance that a wrong reading is not flagged */
     uint32_t memory;       /* sectors it remembers; 0 = none */
     Scratch scratch[8];

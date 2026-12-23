@@ -44,7 +44,8 @@ typedef struct {
     uint32_t *seen;        /* READER_WINDOW checksums from the first reading */
     uint32_t track_start;  /* what the report counts from */
     ReaderReport report;
-    MmcResult trouble;     /* MMC_GONE when the drive has disappeared */
+    bool have_audio;       /* got at least one sector of this track from the drive */
+    MmcResult trouble;     /* MMC_GONE or a refusal that is not localized damage */
 
     uint8_t raw[READER_RAW_CHUNK * SECTOR_WITH_C2];
     uint8_t fresh[READER_CHUNK * SECTOR_BYTES];

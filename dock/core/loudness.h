@@ -29,4 +29,7 @@ void Loudness_Merge(LoudnessHistogram *into, const LoudnessHistogram *from);
 /* Adds a track of which only the result is known. */
 void Loudness_MergeFlat(LoudnessHistogram *into, float lufs, uint32_t blocks);
 
+/* Fixed-width ReplayGain values for patching the FLAC tags in place. */
+void Loudness_Format(float lufs, uint16_t peak, char gain_text[10], char peak_text[9]);
+
 #endif /* DOCK_LOUDNESS_H */

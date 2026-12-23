@@ -122,6 +122,19 @@ static void test_checksums(void) {
     free(pcm);
 }
 
+static void test_replaygain_tag_values(void) {
+    char gain[10], peak[9];
+    Loudness_Format(-23.25f, 28672, gain, peak);
+    TEST_ASSERT_EQUAL_STRING("+05.25 dB", gain);
+    TEST_ASSERT_EQUAL_STRING("0.875000", peak);
+    Loudness_Format(-16.001f, 32768, gain, peak);
+    TEST_ASSERT_EQUAL_STRING("-02.00 dB", gain);
+    TEST_ASSERT_EQUAL_STRING("1.000000", peak);
+    Loudness_Format(-70.0f, 1, gain, peak);
+    TEST_ASSERT_EQUAL_STRING("+00.00 dB", gain);
+    TEST_ASSERT_EQUAL_STRING("0.000031", peak);
+}
+
 /* EBU Tech 3341, case 1: a 1 kHz sine at -23 dBFS in both channels is -23 LUFS. */
 static void test_loudness(void) {
     static LoudnessHistogram heard, both;
@@ -311,6 +324,7 @@ int main(void) {
     RUN_TEST(test_damaged_contents_lists);
     RUN_TEST(test_checksums);
     RUN_TEST(test_loudness);
+    RUN_TEST(test_replaygain_tag_values);
     RUN_TEST(test_cd_text);
     RUN_TEST(test_file_names);
     RUN_TEST(test_offsets);

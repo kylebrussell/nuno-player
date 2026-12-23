@@ -96,7 +96,7 @@ UpdateResult Update_Install(const DockFiles *files, const UpdateFlash *flash) {
     UpdateResult result = install(file, files, flash);
     (void)files->close(file);
     if (result == UPDATE_BAD_FILE) {
-        (void)files->rename(files->context, UPDATE_PATH, UPDATE_PATH ".bad");
+        (void)files->rename(files->context, UPDATE_PATH, UPDATE_PATH ".bad", true);
     } else if (result != UPDATE_FAILED) {
         files->remove(files->context, UPDATE_PATH);
     }

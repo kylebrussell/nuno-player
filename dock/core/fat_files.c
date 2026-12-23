@@ -108,10 +108,10 @@ static bool make_folder(void *context, const char *path) {
     return result == FR_OK || result == FR_EXIST;
 }
 
-static bool rename_file(void *context, const char *from, const char *to) {
+static bool rename_file(void *context, const char *from, const char *to, bool replace) {
     (void)context;
     FRESULT result = f_rename(from, to);
-    if (result == FR_EXIST && f_unlink(to) == FR_OK) {
+    if (replace && result == FR_EXIST && f_unlink(to) == FR_OK) {
         result = f_rename(from, to);
     }
     return result == FR_OK;

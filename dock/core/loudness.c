@@ -1,10 +1,12 @@
 #include "loudness.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #define STEP_SAMPLES 4410u     /* 100 ms; a block is four steps long */
 #define FLOOR_LUFS   (-70.0f)
+#define TARGET_LUFS  (-18.0f)  /* ReplayGain 2 */
 
 /* ITU-R BS.1770 weighting at 44.1 kHz: a shelf for the head, then a high-pass. */
 static const float SHELF[5] = { 1.5308412300503478f, -2.6509799951547297f, 1.1690790799215869f, -1.6636551132560204f, 0.7125954280732254f };
@@ -92,4 +94,16 @@ void Loudness_MergeFlat(LoudnessHistogram *into, float lufs, uint32_t blocks) {
     if (lufs > FLOOR_LUFS) {
         into->blocks[bin_of(lufs)] += blocks;
     }
+}
+
+void Loudness_Format(float lufs, uint16_t peak, char gain_text[10], char peak_text[9]) {
+    /* The dock's newlib-nano has integer printf only. Round before splitting
+     * off the fraction, so values near a whole dB carry correctly. */
+    float gain = lufs > -69.0f ? TARGET_LUFS - lufs : 0.0f;
+    unsigned hundredths = (unsigned)lroundf(fabsf(gain) * 100.0f);
+    if (hundredths > 9999u) hundredths = 9999u;
+    snprintf(gain_text, 10, "%c%02u.%02u dB", gain < 0 ? '-' : '+', hundredths / 100u, hundredths % 100u);
+    /* 1000000 / 32768 = 15625 / 512, keeping the product within 32 bits. */
+    unsigned millionths = (peak * 15625u + 256u) / 512u;
+    snprintf(peak_text, 9, "%u.%06u", millionths / 1000000u, millionths % 1000000u);
 }

@@ -26,7 +26,7 @@ typedef enum {
     RIP_DONE,
     RIP_ALREADY_THERE,     /* and nothing was changed */
     RIP_NO_AUDIO,
-    RIP_UNREADABLE,        /* the contents list itself */
+    RIP_UNREADABLE,        /* the contents list or a whole audio track */
     RIP_CARD_FULL,
     RIP_CARD_FAILED,
     RIP_DRIVE_GONE,

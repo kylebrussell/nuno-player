@@ -30,6 +30,9 @@ bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples);
 /* False if anything went wrong since it was opened. Always closes the file. */
 bool FlacWriter_Close(FlacWriter *writer);
 
+/* Check the file itself before trusting a path recorded in an older log. */
+bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number);
+
 /* Replaces the value of a tag in a finished file by one of the same length. */
 bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value);
 

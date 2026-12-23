@@ -2,6 +2,7 @@
 
 #include "FLAC/metadata.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define PADDING_BYTES 8192u /* room to correct names later without rewriting the file */
@@ -133,11 +134,9 @@ static uint32_t le32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value) {
-    DockFile *file = files->edit(files->context, path);
-    if (!file) {
-        return false;
-    }
+/* Returns the value's offset, or zero if it isn't there. With match set,
+ * require the existing value too. */
+static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *name, const char *value, bool match) {
     uint8_t head[4];
     char text[64];
     size_t got, name_size = strlen(name), value_size = strlen(value);
@@ -157,18 +156,44 @@ bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *n
         uint64_t entry = block + 4u + le32(head) + 4u;
         while (entry + 4u <= at && files->seek(file, entry) && files->read(file, head, 4u, &got) && got == 4u) {
             uint32_t length = le32(head);
+            if (length > at - entry - 4u) {
+                return 0u; /* a broken comment must not reach into the audio */
+            }
             size_t want = length < sizeof(text) ? length : sizeof(text);
             if (!files->read(file, text, want, &got) || got != want) {
                 break;
             }
             if (length == name_size + 1u + value_size && length <= sizeof(text) &&
-                memcmp(text, name, name_size) == 0 && text[name_size] == '=') {
+                memcmp(text, name, name_size) == 0 && text[name_size] == '=' &&
+                (!match || memcmp(text + name_size + 1u, value, value_size) == 0)) {
                 found = entry + 4u + name_size + 1u;
                 break;
             }
             entry += 4u + length;
         }
     }
-    bool ok = found && files->seek(file, found) && files->write(file, value, value_size);
+    return found;
+}
+
+bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number) {
+    DockFile *file = files->open(files->context, path, false);
+    if (!file) {
+        return false;
+    }
+    char magic[4], track[12];
+    size_t got;
+    snprintf(track, sizeof(track), "%u", number);
+    bool ok = files->read(file, magic, 4u, &got) && got == 4u && memcmp(magic, "fLaC", 4u) == 0 &&
+              find_tag(files, file, "MUSICBRAINZ_DISCID", disc, true) && find_tag(files, file, "TRACKNUMBER", track, true);
+    return files->close(file) && ok;
+}
+
+bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value) {
+    DockFile *file = files->edit(files->context, path);
+    if (!file) {
+        return false;
+    }
+    uint64_t found = find_tag(files, file, name, value, false);
+    bool ok = found && files->seek(file, found) && files->write(file, value, strlen(value));
     return files->close(file) && ok;
 }

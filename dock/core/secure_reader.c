@@ -55,8 +55,13 @@ static bool read_raw(SecureReader *reader, int64_t first, uint32_t count, uint32
             raw = reader->raw;
             MmcResult single = result == MMC_GONE ? MMC_GONE
                 : Mmc_ReadAudio(reader->drive, (uint32_t)(first + i), 1u, reader->c2, raw);
-            if (single == MMC_GONE) {
-                reader->trouble = MMC_GONE;
+            /* A command the drive cannot perform is not a scratch. Probe has
+             * already tried C2 and dropped it if the drive refused it. Don't
+             * mistake "illegal mode for this track" on a data track for this. */
+            const MmcDrive *drive = reader->drive;
+            bool unsupported = drive->sense_key == 0x05u && (drive->sense_code == 0x20u || drive->sense_code == 0x24u);
+            if (single == MMC_GONE || (single == MMC_REFUSED && (unsupported || drive->sense_code == 0x3Au))) {
+                reader->trouble = single;
                 return false;
             }
             if (single != MMC_OK) {
@@ -183,6 +188,8 @@ static bool look_away(SecureReader *reader, uint32_t sector) {
 
 void Reader_Track(SecureReader *reader, uint32_t start) {
     reader->track_start = start;
+    reader->trouble = MMC_OK;
+    reader->have_audio = false;
     memset(&reader->report, 0, sizeof(reader->report));
 }
 
@@ -202,6 +209,12 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
         uint32_t checksum = checksum_of(out + i * SECTOR_BYTES);
         uint32_t before = reader->twice ? reader->seen[at + i] : 0u;
         open[i] = state[i] != SECTOR_GOOD || (reader->twice && checksum != before);
+        /* A large drive offset can put whole sectors beyond the disc. Those
+         * zeros are expected, but they aren't evidence of a successful read. */
+        int64_t sample = (int64_t)(start + at + i) * SECTOR_SAMPLES + reader->offset;
+        if (state[i] != SECTOR_MISSING && sample + SECTOR_SAMPLES > 0 && sample < (int64_t)reader->disc_end * SECTOR_SAMPLES) {
+            reader->have_audio = true;
+        }
         if (!open[i]) {
             continue;
         }
@@ -239,6 +252,7 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
             if (!open[i] || state[k] == SECTOR_MISSING) {
                 continue;
             }
+            reader->have_audio = true;
             nothing = 0u;
             const uint8_t *pcm = reader->fresh + k * SECTOR_BYTES;
             count_vote(reader, i, checksum_of(pcm), pcm, state[k] == SECTOR_GOOD);

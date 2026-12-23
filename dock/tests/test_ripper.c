@@ -176,6 +176,11 @@ static void test_a_disc_from_start_to_finish(void) {
     TEST_ASSERT_FLOAT_WITHIN(3.0f, -3.0f, track + 2.0f); /* these tones are near -16 LUFS */
     TEST_ASSERT_FLOAT_WITHIN(1.0f, track, album);
     TEST_ASSERT_TRUE(album != 0.0f);
+    float track_peak, album_peak;
+    TEST_ASSERT_EQUAL(1, sscanf(strstr(heard.tags, "REPLAYGAIN_TRACK_PEAK="), "REPLAYGAIN_TRACK_PEAK=%f", &track_peak));
+    TEST_ASSERT_EQUAL(1, sscanf(strstr(heard.tags, "REPLAYGAIN_ALBUM_PEAK="), "REPLAYGAIN_ALBUM_PEAK=%f", &album_peak));
+    TEST_ASSERT_FLOAT_WITHIN(0.000001f, s_ripper.track[1].peak / 32768.0f, track_peak);
+    TEST_ASSERT_TRUE(album_peak >= track_peak && album_peak <= 1.0f);
     free(heard.pcm);
 
     char log[8192], id[64];
@@ -270,6 +275,96 @@ static void test_damage(void) {
     snprintf(id, sizeof(id), LOG_FOLDER "/%s.txt", s_ripper.ids.musicbrainz);
     slurp(id, log, sizeof(log));
     TEST_ASSERT_NOT_NULL(strstr(log, "\nspot 3 199 3\n"));
+
+    /* Resume with track 3 already saved. Reusing it must keep its warning. */
+    s_drive.scratches = 0;
+    s_host.files.remove(s_host.files.context, "/Music/Someone/Test Disc/04 Four.flac");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(3, s_last.doubtful);
+    slurp(id, log, sizeof(log));
+    TEST_ASSERT_NOT_NULL(strstr(log, "\nspot 3 199 3\n"));
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(true));
+    TEST_ASSERT_EQUAL(0, s_last.doubtful);
+    slurp(id, log, sizeof(log));
+    TEST_ASSERT_NULL(strstr(log, "\nspot "));
+}
+
+static void test_a_drive_that_refuses_read_cd(void) {
+    s_drive.refuse_audio = true;
+    TEST_ASSERT_EQUAL(RIP_UNREADABLE, rip(false));
+    TEST_ASSERT_LESS_THAN(10, s_reports); /* stop on the command error, not at the end of the track */
+    TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_last.stage);
+    TEST_ASSERT_EQUAL(0, files_in("/Music/Someone/Test Disc"));
+    TEST_ASSERT_FALSE(s_drive.locked);
+    s_drive.refuse_audio = false;
+    s_drive.has_c2 = false; /* refusing C2 alone is fine */
+    s_settings.twice = false;
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_TRUE(s_ripper.reader.twice);
+    check_disc("/Music/Someone/Test Disc");
+}
+
+static void test_a_wholly_lost_track_does_not_replace_good_audio(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    /* The drive answers, but reports a medium error for every sector of track 1. */
+    s_drive.scratches = 1;
+    s_drive.scratch[0] = (Scratch){ .first = 0, .count = START[1], .unreadable = true };
+    TEST_ASSERT_EQUAL(RIP_UNREADABLE, rip(true));
+    TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Test Disc"));
+    check_disc("/Music/Someone/Test Disc");
+    s_drive.scratches = 0;
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(0, s_last.doubtful);
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+}
+
+static void test_long_table_of_contents(void) {
+    uint32_t starts[TOC_MAX_TRACKS + 1];
+    for (unsigned i = 0; i <= TOC_MAX_TRACKS; i++) starts[i] = i * 90u;
+    load_disc(&s_drive, s_pcm, starts, TOC_MAX_TRACKS);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    unsigned before = s_drive.sectors_read;
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    TEST_ASSERT_EQUAL(before, s_drive.sectors_read);
+    TEST_ASSERT_EQUAL(TOC_MAX_TRACKS, files_in(s_ripper.folder));
+}
+
+static void test_collision_on_a_later_track(void) {
+    run_shell("mkdir -p 'card_all/Music/Someone/Test Disc' && printf original > 'card_all/Music/Someone/Test Disc/02 Two.flac'");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone/Test Disc"));
+    char contents[32];
+    slurp("/Music/Someone/Test Disc/02 Two.flac", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
+    check_disc("/Music/Someone/Test Disc (2)");
+}
+
+static void test_no_free_album_folder(void) {
+    Album album = { .artist = "Someone", .title = "Test Disc" };
+    char folder[PATH_ROOM], path[PATH_ROOM + 32], contents[32];
+    const DockFiles *files = &s_host.files;
+    for (unsigned copy = 1; copy <= 20; copy++) {
+        Album_Folder(&album, copy, folder);
+        snprintf(path, sizeof(path), "%s/04 Four.flac", folder);
+        TEST_ASSERT_TRUE(Files_MakeWayFor(files, path));
+        DockFile *file = files->open(files->context, path, true);
+        TEST_ASSERT_NOT_NULL(file);
+        TEST_ASSERT_TRUE(files->write(file, "original", 8u));
+        TEST_ASSERT_TRUE(files->close(file));
+    }
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_EQUAL(0, s_drive.sectors_read);
+    slurp(path, contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
+}
+
+static void test_a_stale_log_cannot_claim_replaced_music(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    run_shell("printf original > 'card_all/Music/Someone/Test Disc/02 Two.flac'");
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    char contents[32];
+    slurp("/Music/Someone/Test Disc/02 Two.flac", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
 }
 
 static void test_a_full_or_failing_card(void) {
@@ -362,6 +457,12 @@ int main(int count, char **arguments) {
         RUN_TEST(test_names_given_by_a_person);
         RUN_TEST(test_carrying_on_after_an_interruption);
         RUN_TEST(test_damage);
+        RUN_TEST(test_a_drive_that_refuses_read_cd);
+        RUN_TEST(test_a_wholly_lost_track_does_not_replace_good_audio);
+        RUN_TEST(test_long_table_of_contents);
+        RUN_TEST(test_collision_on_a_later_track);
+        RUN_TEST(test_no_free_album_folder);
+        RUN_TEST(test_a_stale_log_cannot_claim_replaced_music);
         RUN_TEST(test_other_discs);
         RUN_TEST(test_two_discs_with_the_same_name);
         RUN_TEST(test_settings);

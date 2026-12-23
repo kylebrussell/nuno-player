@@ -22,7 +22,7 @@ typedef struct {
     DockFile *(*edit)(void *context, const char *path); /* an existing file, to change in place */
     bool (*exists)(void *context, const char *path);
     bool (*make_folder)(void *context, const char *path); /* true if it is there afterwards */
-    bool (*rename)(void *context, const char *from, const char *to); /* replaces `to` */
+    bool (*rename)(void *context, const char *from, const char *to, bool replace);
     void (*remove)(void *context, const char *path);    /* a file, or an empty folder */
     uint64_t (*free_bytes)(void *context);              /* the largest number if it cannot tell */
 } DockFiles;

@@ -49,6 +49,7 @@ static MmcResult read_cd(SimDrive *drive, const uint8_t *cdb, uint8_t *data, uin
     uint32_t sector = be32(cdb + 2), count = (uint32_t)cdb[6] << 16 | (uint32_t)cdb[7] << 8 | cdb[8];
     bool c2 = (cdb[9] & 0x06u) != 0;
     uint32_t each = c2 ? 2646u : 2352u;
+    if (drive->refuse_audio) return refuse(drive, 5, 0x20, 0);
     if (c2 && !drive->has_c2) return refuse(drive, 5, 0x24, 0);
     if (sector + count > drive->start[drive->tracks]) return refuse(drive, 5, 0x21, 0);
     if (count * each != size) return refuse(drive, 5, 0x24, 0);

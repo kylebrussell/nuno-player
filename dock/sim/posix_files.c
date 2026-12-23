@@ -75,12 +75,13 @@ static bool make_folder(void *context, const char *path) {
     return !card->broken && (mkdir(full, 0777) == 0 || errno == EEXIST);
 }
 
-static bool rename_file(void *context, const char *from, const char *to) {
+static bool rename_file(void *context, const char *from, const char *to, bool replace) {
     char a[2048], b[2048];
     PosixCard *card = context;
     place(card, from, a);
     place(card, to, b);
-    return !card->broken && rename(a, b) == 0;
+    struct stat info;
+    return !card->broken && (replace || (lstat(b, &info) != 0 && errno == ENOENT)) && rename(a, b) == 0;
 }
 
 static void remove_file(void *context, const char *path) {
