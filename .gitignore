@@ -2,6 +2,8 @@
 build/
 build-sim/
 build-fw/
+build-dock/
+build-dock-fw/
 build-audio/
 
 # IDE specific

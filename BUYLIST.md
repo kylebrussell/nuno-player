@@ -16,6 +16,17 @@ The board's own parts are in [`hardware/fab/nuno-mini-bom.csv`](hardware/fab/nun
 | 0.05 mm Kapton sheet | 1 | Goes between the Click Wheel and the board. |
 | 0.5 mm foam sheet | 1 | Goes between the display and the board. |
 
+## Disc Ripper dock
+
+The boards' own parts are in [`nuno-dock-bom.csv`](dock/hardware/fab/nuno-dock/nuno-dock-bom.csv) and [`nuno-dock-plug-bom.csv`](dock/hardware/fab/nuno-dock-plug/nuno-dock-plug-bom.csv). Read [Before you order](dock/hardware/README.md#before-you-order) first. The case's screws, feet, felt and steel plate are in the [housing's list](dock/housing/README.md#buy). You also need:
+
+| Item | Qty | Notes |
+|---|---:|---|
+| Slim SATA tray-load CD or DVD drive, 9.5 mm, with its front panel | 1 | Such as LG GS40N or GU90N, new or from an old laptop. 12.7 mm drives fit with the other base. |
+| Slimline SATA (7+6 pin) to USB-A cable, 20 to 30 cm | 1 | Thin and soft: at most 4.5 mm thick, with a USB plug whose grip is at most 33 mm long. [How the cable runs](dock/housing/README.md#drive-cable). [One example](https://www.centralcomputer.com/usb-3-0-to-7-6-13pin-slimline-sata-adapter-cable-0-65ft-black.html). Try it on a computer first: copy a CD with a program that reports the drive's errors (C2). |
+| 12-way flat cable, 0.5 mm pitch, about 50 mm | 1 | Joins the two boards. |
+| USB-C charger with 9 V output, 18 W or more | 1 | |
+
 ---
 
 ## Earlier prototype (no longer supported by the firmware)
