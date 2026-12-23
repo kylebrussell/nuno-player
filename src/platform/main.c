@@ -82,6 +82,13 @@ static atomic_uint s_last_activity_ms;
 static atomic_bool s_power_off_requested;
 static atomic_bool s_screen_on;
 
+/* The input task or an interrupt can set these after the caller has read the
+ * clock. That is just now, not 49 days ago. */
+static uint32_t ms_since(uint32_t now, atomic_uint *then) {
+    uint32_t elapsed = now - atomic_load(then);
+    return elapsed > INT32_MAX ? 0u : elapsed;
+}
+
 /* Runs in an interrupt, which is also what ends Stop 2. */
 static void input_edge(uint8_t pin) {
     BaseType_t woken = pdFALSE;
@@ -209,7 +216,7 @@ static void input_task(void *parameters) {
 
         bool quiet = input.hold || (input.buttons == 0u && !wheel.touched);
         resting = quiet && !output.activity && !atomic_load(&s_screen_on) &&
-                  now - atomic_load(&s_edge_ms) >= SETTLE_MS;
+                  ms_since(now, &s_edge_ms) >= SETTLE_MS;
     }
 }
 
@@ -335,7 +342,7 @@ static void update_playback(void) {
 
 static void update_screen_power(uint32_t now) {
     static int brightness = 0;
-    bool wanted = now - atomic_load(&s_last_activity_ms) < Settings_BacklightMs();
+    bool wanted = ms_since(now, &s_last_activity_ms) < Settings_BacklightMs();
     if (wanted != atomic_load(&s_screen_on)) {
         Screen_SetPower(wanted);
         if (wanted) {
@@ -362,7 +369,7 @@ static void light_screen(uint32_t now) {
 /* Also keeps the USB port switched on exactly while there is a cable. */
 static bool computer_wants_card(uint32_t now) {
     bool cable = !platform_gpio_read(PLATFORM_PIN_USB_POWER_N);
-    if (cable != s_cable && now - atomic_load(&s_plug_edge_ms) >= CABLE_STEADY_MS) {
+    if (cable != s_cable && ms_since(now, &s_plug_edge_ms) >= CABLE_STEADY_MS) {
         s_cable = cable;
     }
     UsbDrive_SetCable(s_cable);
@@ -481,7 +488,7 @@ static void housekeeping(uint32_t now) {
         s_ui.charging = power.usb;
         s_dirty = true;
     }
-    if (now - atomic_load(&s_last_activity_ms) >= SAVE_SETTINGS_MS) {
+    if (ms_since(now, &s_last_activity_ms) >= SAVE_SETTINGS_MS) {
         Settings_Save();
     }
     if (s_shared) {
@@ -495,7 +502,7 @@ static void housekeeping(uint32_t now) {
     }
 
     /* Reading a card may have taken minutes, so look at the clock again. */
-    bool idle = platform_get_time_ms() - atomic_load(&s_last_activity_ms) >= AUTO_OFF_MS;
+    bool idle = ms_since(platform_get_time_ms(), &s_last_activity_ms) >= AUTO_OFF_MS;
     if (idle && !power.usb && AudioPipeline_GetState() != PIPELINE_STATE_PLAYING) {
         switch_off(NULL);
     }
@@ -545,7 +552,7 @@ static void start_up(void) {
 static bool can_rest(uint32_t now) {
     return !atomic_load(&s_screen_on) && !s_cable &&
            AudioPipeline_GetState() != PIPELINE_STATE_PLAYING && !Artwork_IsBusy() &&
-           now - atomic_load(&s_plug_edge_ms) >= SETTLE_MS;
+           ms_since(now, &s_plug_edge_ms) >= SETTLE_MS;
 }
 
 static void app_task(void *parameters) {
