@@ -1,6 +1,23 @@
-## NUNO Player — Embedded Build Buy List (2026 refresh)
+# NUNO Player buy list
 
-This buy list is for running the **embedded** target (not the SDL simulator). It reflects the current prototype assumptions in `README.md` and `include/nuno/board_config.h` (STM32H7 Nucleo + WM8960 over I2S + IQS550 trackpad over I2C).
+## nuno-mini board
+
+The board's own parts are in [`hardware/fab/nuno-mini-bom.csv`](hardware/fab/nuno-mini-bom.csv). Read [Before you order](hardware/README.md#before-you-order) first. You also need:
+
+| Item | Qty | Notes |
+|---|---:|---|
+| [ER-TFT1.69-3 display](https://www.buydisplay.com/1-69-inch-240x280-round-rectangle-ips-tft-lcd-screen-connector-fpc) | 2 or more | Exactly this version: similar panels are wired differently. |
+| Single-cell LiPo, no bigger than 34 x 62 x 5.3 mm (about 1200 mAh), with 10k 103AT thermistor and JST-SH plug | 1 | Check the polarity against J5: 1 = +, 2 = thermistor, 3 = -. |
+| microSD card | 1 | FAT32 or exFAT, up to 2 TB. |
+| SWD probe, such as ST-LINK/V3, with a Tag-Connect TC2030-NL cable | 1 | For flashing and debugging through J6. |
+| Second-generation iPod mini shell | 1 | See [the fit](hardware/README.md#fit-in-an-ipod-mini-shell). Needs custom plastic end pieces. |
+| 0.5 mm foam sheet | 1 | Goes between the display and the board. |
+
+---
+
+## Earlier prototype (no longer supported by the firmware)
+
+Kept for reference. This buy list was for running the **embedded** target (not the SDL simulator). It reflects the current prototype assumptions in `README.md` and `include/nuno/board_config.h` (STM32H7 Nucleo + WM8960 over I2S + IQS550 trackpad over I2C).
 
 ### Required (minimum viable embedded prototype)
 
