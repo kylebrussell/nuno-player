@@ -9,9 +9,7 @@
 
 /*
  * LPTIM1 measures the sleep and ends it. It counts milliseconds from the internal
- * 32 kHz oscillator, which is good to a few percent. The board's 32.768 kHz
- * crystal would be more accurate, but pressing the centre button disturbs it: ST
- * errata ES0553, 2.2.1 (the button is on PC13).
+ * 32 kHz oscillator, which is good to a few percent.
  */
 #define TIMER_PRESCALE_32 (LPTIM_CFGR_PRESC_2 | LPTIM_CFGR_PRESC_0)
 #define TIMER_MAX_MS      65535u
@@ -32,7 +30,6 @@ bool Sleep_Init(void) {
     __HAL_RCC_LPTIM1_CONFIG(RCC_LPTIM1CLKSOURCE_LSI);
     __HAL_RCC_LPTIM1_CLK_ENABLE();
     __HAL_RCC_LPTIM1_CLKAM_ENABLE(); /* keeps running in Stop 2 */
-    __HAL_RCC_WAKEUPSTOP_CLK_CONFIG(RCC_STOP_WAKEUPCLOCK_HSI);
     HAL_NVIC_SetPriority(LPTIM1_IRQn, BOARD_IRQ_PRIORITY_INPUT, 0u);
     HAL_NVIC_EnableIRQ(LPTIM1_IRQn);
     s_ready = true;
@@ -96,7 +93,8 @@ void LPTIM1_IRQHandler(void) {
     timer_reset(); /* normally done before interrupts are back on */
 }
 
-static void enter_stop_2(void) {
+void Sleep_Stop2(void) {
+    __HAL_RCC_WAKEUPSTOP_CLK_CONFIG(RCC_STOP_WAKEUPCLOCK_HSI);
     /* Errata 2.2.13: with flash prefetch on, an interrupt in the last few cycles
      * before sleeping hangs the chip. ST's sheet for the smaller U575 adds HSI48
      * and the cache to the list, so they go off as well. */
@@ -131,7 +129,7 @@ void Sleep_SuppressTicks(uint32_t ticks) {
     HAL_SuspendTick();
     HAL_NVIC_ClearPendingIRQ(TIM7_IRQn);
 
-    enter_stop_2();
+    Sleep_Stop2();
 
     uint32_t elapsed = timer_elapsed(ms);
     timer_reset();

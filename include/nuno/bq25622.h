@@ -35,7 +35,7 @@ bool BQ25622_SetInputLimit(uint16_t milliamps);
 bool BQ25622_GetStatus(BQ25622_Status *status);
 
 /* Disconnect the battery about 25 ms after this returns. Only works on battery
- * power. Holding Play for a second or plugging in USB turns the player on. */
+ * power. Plugging in USB connects it again. */
 bool BQ25622_EnterShipMode(void);
 
 #endif /* NUNO_BQ25622_H */

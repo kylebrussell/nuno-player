@@ -102,77 +102,50 @@ static void dac_write(uint32_t reg, uint8_t value) {
     *dac_slot(reg) = value;
 }
 
-/* --- IQS7222A -------------------------------------------------------- */
+/* --- Click Wheel ----------------------------------------------------- */
 
-typedef struct { uint16_t reg; uint16_t value; } WheelReg;
-static WheelReg s_wheel[128];
-static size_t s_wheel_count;
-static uint32_t s_wheel_next_window_ms;
+static uint32_t s_link_word;
+static int s_link_bits;
+static bool s_link_open;
+static uint32_t s_link_queue[8];
+static size_t s_link_count;
 
-static uint16_t *wheel_slot(uint16_t reg) {
-    for (size_t i = 0; i < s_wheel_count; ++i) {
-        if (s_wheel[i].reg == reg) {
-            return &s_wheel[i].value;
+void Fake_WheelSendBits(uint32_t word, int bits) {
+    if (!s_pins[PLATFORM_PIN_WHEEL_POWER]) {
+        violation("the wheel spoke without power");
+    }
+    for (int i = 0; i < bits && s_link_open; ++i) {
+        s_link_word = (s_link_word >> 1) | (((word >> i) & 1u) << 31);
+        if (++s_link_bits == 32) {
+            s_link_bits = 0;
+            if (s_link_count < 8u) {
+                s_link_queue[s_link_count++] = s_link_word;
+            }
         }
     }
-    s_wheel[s_wheel_count] = (WheelReg){ reg, 0u };
-    return &s_wheel[s_wheel_count++].value;
 }
 
-uint16_t Fake_WheelReg(uint16_t reg) { return *wheel_slot(reg); }
-void Fake_WheelSetReg(uint16_t reg, uint16_t value) { *wheel_slot(reg) = value; }
-void Fake_WheelOpenWindow(void) { s_pins[PLATFORM_PIN_WHEEL_READY_N] = false; }
+void Fake_WheelSend(uint32_t word) { Fake_WheelSendBits(word, 32); }
 
-static void wheel_close(void) {
-    s_pins[PLATFORM_PIN_WHEEL_READY_N] = true;
-    /* Streams until told to run in stream-in-touch mode. */
-    s_wheel_next_window_ms = ((*wheel_slot(0xD0u) >> 6) == 0u) ? s_now_ms + 16u : 0u;
-}
-
-static void wheel_power_on_reset(void) {
-    s_wheel_count = 0u;
-    *wheel_slot(0x10u) = 0x0008u;
-    *wheel_slot(0xD0u) = 0x0030u;
-    *wheel_slot(0xDCu) = 0x000Cu;
-    s_pins[PLATFORM_PIN_WHEEL_READY_N] = true;
-    s_wheel_next_window_ms = s_now_ms + 20u;
-}
-
-static bool wheel_open(void) {
-    if (s_pins[PLATFORM_PIN_WHEEL_READY_N]) {
-        violation("wheel addressed outside a communication window");
-        return false;
+bool platform_wheel_start(void) {
+    if (!s_pins[PLATFORM_PIN_WHEEL_POWER]) {
+        violation("listening to a wheel without power");
     }
+    s_link_open = true;
+    s_link_bits = 0;
+    s_link_count = 0u;
     return true;
 }
 
-static bool wheel_write(const uint8_t *data, size_t length) {
-    if (!wheel_open()) {
+void platform_wheel_stop(void) { s_link_open = false; }
+void platform_wheel_realign(void) { s_link_bits = 0; }
+
+bool platform_wheel_read(uint32_t *word) {
+    if (s_link_count == 0u) {
         return false;
     }
-    if (length == 1u && data[0] == 0xFFu) {
-        wheel_close();
-        return true;
-    }
-    size_t address_bytes = (data[0] & 0x80u) && length == 4u ? 2u : 1u;
-    uint16_t reg = (address_bytes == 2u) ? (uint16_t)((data[0] << 8) | data[1]) : data[0];
-    if (length != address_bytes + 2u) {
-        violation("wheel write of the wrong length");
-        return false;
-    }
-    /* A STOP is judged by the setting in force before the write. */
-    bool stop_closes = (*wheel_slot(0xDCu) & 1u) == 0u;
-    uint16_t value = (uint16_t)(data[address_bytes] | (data[address_bytes + 1u] << 8));
-    if (reg == 0xD0u) {
-        if (value & 1u) {
-            *wheel_slot(0x10u) &= (uint16_t)~0x0008u;
-        }
-        value &= (uint16_t)~0x0007u; /* self-clearing commands */
-    }
-    *wheel_slot(reg) = value;
-    if (stop_closes) {
-        wheel_close();
-    }
+    *word = s_link_queue[0];
+    memmove(s_link_queue, s_link_queue + 1, --s_link_count * sizeof(s_link_queue[0]));
     return true;
 }
 
@@ -193,9 +166,13 @@ void Fake_Reset(void) {
     g_fake_charger[0x38] = 0x0Au;
     g_fake_gauge[0x09] = 0x12u;
     dac_power_on_reset();
-    wheel_power_on_reset();
+    s_link_open = false;
+    s_link_count = 0u;
+    s_pins[PLATFORM_PIN_WHEEL_POWER] = false;
+    s_pins[PLATFORM_PIN_WHEEL_CONFIG] = false;
 }
 
+void Fake_Wait(uint32_t ms) { s_now_ms += ms; }
 void Fake_SetPin(PlatformPin pin, bool level) { s_pins[pin] = level; }
 bool Fake_GetPin(PlatformPin pin) { return s_pins[pin]; }
 
@@ -208,9 +185,6 @@ void platform_gpio_write(uint8_t pin, bool state) {
         dac_power_on_reset();
         s_dac_reset_released_ms = s_now_ms;
     }
-    if (pin == PLATFORM_PIN_WHEEL_RESET_N && state && !s_pins[pin]) {
-        wheel_power_on_reset();
-    }
     s_pins[pin] = state;
 }
 
@@ -218,10 +192,6 @@ uint32_t platform_get_time_ms(void) { return s_now_ms; }
 
 void platform_delay_ms(uint32_t ms) {
     s_now_ms += ms;
-    if (s_wheel_next_window_ms != 0u && s_now_ms >= s_wheel_next_window_ms) {
-        s_wheel_next_window_ms = 0u;
-        s_pins[PLATFORM_PIN_WHEEL_READY_N] = false;
-    }
 }
 
 static uint8_t *register_file(uint8_t addr) {
@@ -242,9 +212,6 @@ bool platform_i2c_write(uint8_t addr, const uint8_t *data, size_t len) {
             violation("DAC frame of the wrong length");
         }
         return true;
-    }
-    if (addr == 0x44u) {
-        return wheel_write(data, len);
     }
     uint8_t *file = register_file(addr);
     if (!file || (file == g_fake_charger && g_fake_charger_write_error)) {
@@ -270,19 +237,6 @@ bool platform_i2c_read(uint8_t addr, uint8_t *data, size_t len) {
 
 bool platform_i2c_write_read(uint8_t addr, const uint8_t *reg, size_t reg_len,
                              uint8_t *data, size_t len) {
-    if (addr == 0x44u) {
-        if (reg_len != 1u || !wheel_open()) {
-            return false;
-        }
-        for (size_t i = 0; i < len; ++i) {
-            uint16_t word = *wheel_slot((uint16_t)(reg[0] + i / 2u));
-            data[i] = (uint8_t)((i & 1u) ? word >> 8 : word);
-        }
-        if ((*wheel_slot(0xDCu) & 1u) == 0u) {
-            wheel_close();
-        }
-        return true;
-    }
     uint8_t *file = register_file(addr);
     if (!file || reg_len != 1u) {
         return false;

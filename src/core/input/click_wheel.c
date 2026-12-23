@@ -1,73 +1,57 @@
 #include "nuno/click_wheel.h"
 
-#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
-#define PI_F 3.14159265f
-
-/* 24 steps per turn, close to the simulator's feel. */
-#define STEP_RADIANS (2.0f * PI_F / 24.0f)
+#define POSITIONS 96
+#define STEP      4 /* positions, so 24 steps per turn */
 
 /* Extra travel before the first step, so that resting a finger on the wheel or
  * pressing one of the buttons under it does not nudge the selection. */
-#define START_RADIANS (STEP_RADIANS * 1.5f)
+#define START     6
 
-/* Share of each new sample in the running position: at 100 samples a second
- * this removes jitter and lags by about one sample. */
-#define SMOOTHING 0.5f
-
-/* Below this the finger is lifting off, or centred, and the angle is noise. */
-#define MIN_SIGNAL 8.0f
+/* A moving finger can lose contact for an instant. Close enough in time and
+ * place, it is still the same stroke. */
+#define SKIP_MS   150u
+#define SKIP_MAX  12
 
 void ClickWheel_Reset(ClickWheel *wheel) {
     memset(wheel, 0, sizeof(*wheel));
 }
 
-int ClickWheel_Update(ClickWheel *wheel, bool touched,
-                      int16_t north, int16_t east, int16_t south, int16_t west) {
+int ClickWheel_Update(ClickWheel *wheel, bool touched, uint8_t position, uint32_t now_ms) {
     if (!touched) {
-        ClickWheel_Reset(wheel);
-        return 0;
-    }
-
-    float x = (float)east - (float)west;
-    float y = (float)north - (float)south;
-    if (!wheel->tracking) {
-        if (sqrtf(x * x + y * y) < MIN_SIGNAL) {
-            return 0;
+        if (wheel->touched) {
+            wheel->touched = false;
+            wheel->lifted_ms = now_ms;
+        } else if (wheel->tracking && now_ms - wheel->lifted_ms >= SKIP_MS) {
+            ClickWheel_Reset(wheel);
         }
-        wheel->x = x;
-        wheel->y = y;
-        wheel->last_angle = atan2f(x, y);
+        return 0;
+    }
+
+    /* The shorter way round. */
+    int moved = ((int)position - wheel->last + POSITIONS + POSITIONS / 2) % POSITIONS - POSITIONS / 2;
+    bool landed = !wheel->touched;
+    if (!wheel->tracking ||
+        (landed && (now_ms - wheel->lifted_ms >= SKIP_MS || abs(moved) > SKIP_MAX))) {
+        ClickWheel_Reset(wheel);
         wheel->tracking = true;
-        return 0;
+        moved = 0;
     }
-
-    wheel->x += (x - wheel->x) * SMOOTHING;
-    wheel->y += (y - wheel->y) * SMOOTHING;
-    if (sqrtf(wheel->x * wheel->x + wheel->y * wheel->y) < MIN_SIGNAL) {
-        return 0;
-    }
-
-    float angle = atan2f(wheel->x, wheel->y); /* 0 at the top, clockwise */
-    float delta = angle - wheel->last_angle;
-    if (delta > PI_F) {
-        delta -= 2.0f * PI_F;
-    } else if (delta < -PI_F) {
-        delta += 2.0f * PI_F;
-    }
-    wheel->last_angle = angle;
-    wheel->travel += delta;
+    wheel->touched = true;
+    wheel->last = position;
+    wheel->travel = (int16_t)(wheel->travel + moved);
 
     if (!wheel->scrolling) {
-        if (fabsf(wheel->travel) < START_RADIANS) {
+        if (abs(wheel->travel) < START) {
             return 0;
         }
         wheel->scrolling = true;
-        wheel->travel = copysignf(STEP_RADIANS, wheel->travel);
+        wheel->travel = (int16_t)(wheel->travel + ((wheel->travel > 0) ? STEP - START : START - STEP));
     }
 
-    int steps = (int)(wheel->travel / STEP_RADIANS);
-    wheel->travel -= (float)steps * STEP_RADIANS;
+    int steps = wheel->travel / STEP;
+    wheel->travel = (int16_t)(wheel->travel - steps * STEP);
     return steps;
 }

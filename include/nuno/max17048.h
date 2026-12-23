@@ -12,4 +12,8 @@ bool MAX17048_Init(void);
 bool MAX17048_ReadPercent(uint8_t *percent);
 bool MAX17048_ReadMillivolts(uint16_t *millivolts);
 
+/* Release the alert pin, and pull it low once the charge drops below `percent`
+ * (1 to 32) or the cell below `millivolts`. */
+bool MAX17048_SetLowAlert(uint8_t percent, uint16_t millivolts);
+
 #endif /* NUNO_MAX17048_H */

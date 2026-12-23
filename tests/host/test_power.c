@@ -2,7 +2,10 @@
 #include "nuno/board_config.h"
 #include "nuno/power.h"
 #include "nuno/screen.h"
+#include "nuno/standby.h"
 #include "unity.h"
+
+#include <setjmp.h>
 
 static bool s_adc_available, s_adc_on;
 static uint32_t s_channel, s_cc1, s_cc2;
@@ -31,6 +34,9 @@ uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *adc) {
     (void)adc;
     return s_channel == ADC_CHANNEL_3 ? s_cc1 : s_cc2;
 }
+
+static jmp_buf s_standby;
+void Standby_Enter(void) { longjmp(s_standby, 1); }
 
 static unsigned input_limit_ma(void) {
     unsigned reg = g_fake_charger[0x06] | (g_fake_charger[0x07] << 8);
@@ -111,10 +117,68 @@ static void test_retry_restores_cell_limits_before_raising_input(void) {
     TEST_ASSERT_EQUAL_UINT(500, input_limit_ma());
 }
 
+static void power_off(bool battery_empty) {
+    if (setjmp(s_standby) == 0) {
+        Power_Off(battery_empty);
+    }
+    TEST_ASSERT_FALSE(Fake_GetPin(PLATFORM_PIN_EN_1V8));
+    TEST_ASSERT_FALSE(Fake_GetPin(PLATFORM_PIN_DAC_RESET_N));
+}
+
+static void test_switching_off(void) {
+    /* Normally the battery stays connected, or the wheel could not switch the
+     * player on again, and the gauge watches it: 3 %, 3.2 V. */
+    Fake_SetPin(PLATFORM_PIN_USB_POWER_N, true);
+    power_off(false);
+    TEST_ASSERT_EQUAL_HEX8(0, g_fake_charger[0x18] & 0x07u);
+    TEST_ASSERT_EQUAL_HEX8(160, g_fake_gauge[0x14]);
+    TEST_ASSERT_EQUAL_HEX8(0xFF, g_fake_gauge[0x15]);
+    TEST_ASSERT_EQUAL_HEX8(0x97, g_fake_gauge[0x0C]);
+    TEST_ASSERT_EQUAL_HEX8(29, g_fake_gauge[0x0D]); /* and the alert is cleared */
+
+    /* An empty one is cut off, unless there is a cable to charge it. */
+    Fake_SetPin(PLATFORM_PIN_USB_POWER_N, false);
+    power_off(true);
+    TEST_ASSERT_EQUAL_HEX8(0, g_fake_charger[0x18] & 0x07u);
+    Fake_SetPin(PLATFORM_PIN_USB_POWER_N, true);
+    power_off(true);
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_fake_charger[0x18] & 0x07u);
+}
+
+static bool starts(Standby *standby, StandbyInput input) {
+    return Standby_ShouldStart(standby, &input);
+}
+
+static void test_what_ends_standby(void) {
+    Standby standby;
+    StandbyInput idle = { 0 }, held = { .hold = true }, charging = { .usb = true };
+
+    Standby_Init(&standby, &idle);
+    TEST_ASSERT_FALSE(starts(&standby, idle));
+    TEST_ASSERT_TRUE(starts(&standby, (StandbyInput){ .buttons = 1u }));
+
+    /* The hold switch: sliding it on does nothing, off switches the player on. */
+    TEST_ASSERT_FALSE(starts(&standby, held));
+    TEST_ASSERT_FALSE(starts(&standby, (StandbyInput){ .hold = true, .buttons = 1u }));
+    TEST_ASSERT_TRUE(starts(&standby, idle));
+
+    /* Plugging in, but not pulling out, nor a cable that was there before. */
+    Standby_Init(&standby, &charging);
+    TEST_ASSERT_FALSE(starts(&standby, charging));
+    TEST_ASSERT_FALSE(starts(&standby, idle));
+    TEST_ASSERT_TRUE(starts(&standby, charging));
+
+    /* A flat battery has to be disconnected, but not while it charges. */
+    TEST_ASSERT_FALSE(starts(&standby, (StandbyInput){ .usb = true, .battery_low = true }));
+    TEST_ASSERT_TRUE(starts(&standby, (StandbyInput){ .hold = true, .battery_low = true }));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reconnect_between_battery_polls_restores_default_limit);
     RUN_TEST(test_high_current_requires_a_stable_advertisement);
     RUN_TEST(test_retry_restores_cell_limits_before_raising_input);
+    RUN_TEST(test_switching_off);
+    RUN_TEST(test_what_ends_standby);
     return UNITY_END();
 }

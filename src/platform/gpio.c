@@ -8,26 +8,22 @@ typedef struct {
     bool output;
 } PinMap;
 
-/* Outputs start low: every rail off and both chips held in reset. */
+/* Outputs start low: every rail off and the DAC held in reset. */
 static const PinMap kPins[PLATFORM_PIN_COUNT] = {
     [PLATFORM_PIN_EN_1V8]        = { BOARD_PIN_EN_1V8,      true },
     [PLATFORM_PIN_EN_4V]         = { BOARD_PIN_EN_4V,       true },
     [PLATFORM_PIN_DAC_RESET_N]   = { BOARD_PIN_DAC_RESET_N, true },
-    [PLATFORM_PIN_WHEEL_RESET_N] = { BOARD_PIN_TOUCH_RST_N, true },
+    [PLATFORM_PIN_WHEEL_POWER]   = { BOARD_PIN_WHEEL_PWR_EN, true },
+    [PLATFORM_PIN_WHEEL_CONFIG]  = { BOARD_PIN_WHEEL_CFG,   true },
     [PLATFORM_PIN_SD_POWER]      = { BOARD_PIN_SD_PWR_EN,   true },
-    [PLATFORM_PIN_WHEEL_READY_N] = { BOARD_PIN_TOUCH_RDY,   false },
     [PLATFORM_PIN_SD_DETECT_N]   = { BOARD_PIN_SD_DET_N,    false },
     [PLATFORM_PIN_USB_POWER_N]   = { BOARD_PIN_CHG_PG_N,    false },
-    [PLATFORM_PIN_BTN_MENU_N]    = { BOARD_PIN_BTN_MENU,    false },
-    [PLATFORM_PIN_BTN_NEXT_N]    = { BOARD_PIN_BTN_NEXT,    false },
-    [PLATFORM_PIN_BTN_PLAY_N]    = { BOARD_PIN_BTN_PLAY,    false },
-    [PLATFORM_PIN_BTN_PREV_N]    = { BOARD_PIN_BTN_PREV,    false },
-    [PLATFORM_PIN_BTN_CENTER_N]  = { BOARD_PIN_BTN_CENTER,  false },
+    [PLATFORM_PIN_BATTERY_LOW_N] = { BOARD_PIN_GAUGE_ALRT_N, false },
     [PLATFORM_PIN_HOLD_N]        = { BOARD_PIN_HOLD_N,      false },
 };
 
-static void init_input(GPIO_TypeDef *port, uint32_t pin) {
-    GPIO_InitTypeDef init = { .Pin = pin, .Mode = GPIO_MODE_INPUT, .Pull = GPIO_PULLUP };
+static void init_input(GPIO_TypeDef *port, uint32_t pin, uint32_t pull) {
+    GPIO_InitTypeDef init = { .Pin = pin, .Mode = GPIO_MODE_INPUT, .Pull = pull };
     HAL_GPIO_Init(port, &init);
 }
 
@@ -50,41 +46,41 @@ bool platform_gpio_init(void) {
             };
             HAL_GPIO_Init(kPins[i].port, &init);
         } else {
-            init_input(kPins[i].port, kPins[i].pin);
+            init_input(kPins[i].port, kPins[i].pin, GPIO_PULLUP);
         }
     }
 
-    /* Open-drain alerts the firmware does not use yet; stop them floating. */
-    init_input(BOARD_PIN_CHG_INT_N);
-    init_input(BOARD_PIN_GAUGE_ALRT_N);
+    /* Not used yet; stop them floating. The wheel lines must not feed a wheel
+     * that is switched off, so those are pulled down. */
+    init_input(BOARD_PIN_CHG_INT_N, GPIO_PULLUP);
+    init_input(BOARD_PIN_WHEEL_CMD, GPIO_PULLDOWN);
+    init_input(BOARD_PIN_WHEEL_BTN, GPIO_PULLDOWN);
     return true;
 }
 
 /* --- Change interrupts ------------------------------------------------ */
 
-static void (*s_edge)(uint8_t platform_pin) = NULL;
+static void (*s_edge)(uint8_t input) = NULL;
+
+void Board_InputChanged(uint8_t input) {
+    if (s_edge) {
+        s_edge(input);
+    }
+}
 
 /* The board gives every input an interrupt line of its own. */
 static void input_changed(uint8_t platform_pin) {
     __HAL_GPIO_EXTI_CLEAR_IT(kPins[platform_pin].pin);
-    s_edge(platform_pin);
+    Board_InputChanged(platform_pin);
 }
 
-void EXTI0_IRQHandler(void)  { input_changed(PLATFORM_PIN_WHEEL_READY_N); }
 void EXTI1_IRQHandler(void)  { input_changed(PLATFORM_PIN_SD_DETECT_N); }
-void EXTI3_IRQHandler(void)  { input_changed(PLATFORM_PIN_BTN_PREV_N); }
-void EXTI4_IRQHandler(void)  { input_changed(PLATFORM_PIN_BTN_NEXT_N); }
-void EXTI5_IRQHandler(void)  { input_changed(PLATFORM_PIN_BTN_PLAY_N); }
 void EXTI6_IRQHandler(void)  { input_changed(PLATFORM_PIN_USB_POWER_N); }
-void EXTI7_IRQHandler(void)  { input_changed(PLATFORM_PIN_BTN_MENU_N); }
+void EXTI8_IRQHandler(void)  { input_changed(PLATFORM_PIN_BATTERY_LOW_N); }
 void EXTI11_IRQHandler(void) { input_changed(PLATFORM_PIN_HOLD_N); }
-void EXTI13_IRQHandler(void) { input_changed(PLATFORM_PIN_BTN_CENTER_N); }
 
-void Board_WatchInputs(void (*edge)(uint8_t platform_pin)) {
-    static const IRQn_Type lines[] = {
-        EXTI0_IRQn, EXTI1_IRQn, EXTI3_IRQn, EXTI4_IRQn, EXTI5_IRQn,
-        EXTI6_IRQn, EXTI7_IRQn, EXTI11_IRQn, EXTI13_IRQn,
-    };
+void Board_WatchInputs(void (*edge)(uint8_t input)) {
+    static const IRQn_Type lines[] = { EXTI1_IRQn, EXTI6_IRQn, EXTI8_IRQn, EXTI11_IRQn };
     s_edge = edge;
     for (size_t i = 0; i < PLATFORM_PIN_COUNT; ++i) {
         if (!kPins[i].output) {

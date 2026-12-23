@@ -32,7 +32,6 @@ enum {
 #define HAL_PWREx_DisableVddIO2()      ((void)0)
 #define __HAL_RCC_ADC12_CLK_ENABLE()   ((void)0)
 #define Board_PinAlternate(...)        ((void)0)
-#define NVIC_SystemReset()             ((void)0)
 #define HAL_ADCEx_Calibration_Start(...) HAL_OK
 #define HAL_ADC_Start(adc)             HAL_OK
 #define HAL_ADC_Stop(adc)              HAL_OK

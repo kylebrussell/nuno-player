@@ -55,12 +55,13 @@ void Board_ClockInit(void) {
     /* SAI2 is clocked by the DAC; its kernel clock only has to exist. */
     RCC_PeriphCLKInitTypeDef periph = {0};
     periph.PeriphClockSelection = RCC_PERIPHCLK_I2C1 | RCC_PERIPHCLK_I2C3 |
-                                  RCC_PERIPHCLK_SPI1 | RCC_PERIPHCLK_ADCDAC |
+                                  RCC_PERIPHCLK_SPI1 | RCC_PERIPHCLK_SPI3 | RCC_PERIPHCLK_ADCDAC |
                                   RCC_PERIPHCLK_SAI2 | RCC_PERIPHCLK_ICLK |
                                   RCC_PERIPHCLK_SDMMC;
     periph.I2c1ClockSelection = RCC_I2C1CLKSOURCE_HSI;
     periph.I2c3ClockSelection = RCC_I2C3CLKSOURCE_HSI;
     periph.Spi1ClockSelection = RCC_SPI1CLKSOURCE_PCLK2;
+    periph.Spi3ClockSelection = RCC_SPI3CLKSOURCE_HSI; /* can start itself in Stop 2 */
     periph.AdcDacClockSelection = RCC_ADCDACCLKSOURCE_HSI;
     periph.Sai2ClockSelection = RCC_SAI2CLKSOURCE_HSI;
     periph.IclkClockSelection = RCC_CLK48CLKSOURCE_HSI48;
@@ -111,6 +112,21 @@ void TIM7_IRQHandler(void) {
         TIM7->SR = ~TIM_SR_UIF;
         HAL_IncTick();
     }
+}
+
+/* --- Watchdog --------------------------------------------------------- */
+
+void Board_StartWatchdog(void) {
+    __HAL_DBGMCU_FREEZE_IWDG(); /* while a debugger has stopped the processor */
+    IWDG->KR = 0xCCCCu;         /* start */
+    IWDG->KR = 0x5555u;         /* unlock */
+    IWDG->PR = 8u;              /* 32 kHz / 1024 */
+    IWDG->RLR = 4095u;          /* 131 s */
+    Board_FeedWatchdog();
+}
+
+void Board_FeedWatchdog(void) {
+    IWDG->KR = 0xAAAAu;
 }
 
 /* --- Faults ----------------------------------------------------------- */

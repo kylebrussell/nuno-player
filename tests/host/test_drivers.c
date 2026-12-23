@@ -1,10 +1,11 @@
 #include "fake_board.h"
+#include "nuno/apple_wheel.h"
+#include "nuno/controls.h"
 #include "unity.h"
 
 #include "nuno/audio_codec.h"
 #include "nuno/bq25622.h"
 #include "nuno/cs43131.h"
-#include "nuno/iqs7222a.h"
 #include "nuno/max17048.h"
 #include "nuno/st7789.h"
 
@@ -116,49 +117,136 @@ static void test_codec_keeps_playing_and_keeps_volume_across_rates(void) {
     TEST_ASSERT_FALSE(AudioCodec_Init(11025u, 16));
 }
 
-/* --- IQS7222A -------------------------------------------------------- */
+/* --- Click Wheel ----------------------------------------------------- */
 
-static void test_wheel_setup_survives_the_window_protocol(void) {
-    TEST_ASSERT_TRUE(IQS7222A_Init());
-    TEST_ASSERT_FALSE(IQS7222A_Ready()); /* window handed back */
-    TEST_ASSERT_EQUAL_HEX16(0x000D, Fake_WheelReg(0xDC));
-    TEST_ASSERT_EQUAL_HEX16(0x00B0, Fake_WheelReg(0xD0)); /* stream in touch, auto power */
-    TEST_ASSERT_EQUAL_HEX16(0, Fake_WheelReg(0x10) & 0x0008);
-    TEST_ASSERT_EQUAL_HEX16(0x191B, Fake_WheelReg(0xA100));
-    TEST_ASSERT_EQUAL_HEX16(0, Fake_WheelReg(0xA500) & 0x0100); /* unused channel off */
-}
+#define WHEEL(fields)  (0x8000001Au | (fields))
+#define FINGER(where)  (0x40000000u | ((uint32_t)(where) << 16))
 
-static void test_wheel_reads_pads_in_board_order(void) {
-    IQS7222A_Sample sample;
-    TEST_ASSERT_TRUE(IQS7222A_Init());
-    TEST_ASSERT_FALSE(IQS7222A_Read(&sample)); /* no window, no bus traffic */
+static uint32_t now(void) { return platform_get_time_ms(); }
 
-    for (uint16_t i = 0; i < 4u; ++i) {
-        Fake_WheelSetReg((uint16_t)(0x31u + i), 500u);
+/* Poll as the input task does, every 10 ms. */
+static AppleWheelState poll_wheel(uint32_t ms) {
+    for (uint32_t t = 0u; t < ms; t += 10u) {
+        Fake_Wait(10u);
+        while (AppleWheel_Update(now())) {}
     }
-    Fake_WheelSetReg(0x21, 490); /* W */
-    Fake_WheelSetReg(0x22, 480); /* N */
-    Fake_WheelSetReg(0x23, 510); /* S, noise above the reference */
-    Fake_WheelSetReg(0x24, 440); /* E */
-    Fake_WheelSetReg(0x13, 0x0010);
-    Fake_WheelOpenWindow();
-    TEST_ASSERT_TRUE(IQS7222A_Read(&sample));
-    TEST_ASSERT_EQUAL_INT16(10, sample.pads.west);
-    TEST_ASSERT_EQUAL_INT16(20, sample.pads.north);
-    TEST_ASSERT_EQUAL_INT16(0, sample.pads.south);
-    TEST_ASSERT_EQUAL_INT16(60, sample.pads.east);
-    TEST_ASSERT_TRUE(sample.touched);
-    TEST_ASSERT_FALSE(sample.needs_init);
-    TEST_ASSERT_FALSE(IQS7222A_Ready());
+    return AppleWheel_GetState();
 }
 
-static void test_wheel_reports_an_unexpected_reset(void) {
-    IQS7222A_Sample sample;
-    TEST_ASSERT_TRUE(IQS7222A_Init());
-    Fake_WheelSetReg(0x10, 0x0008);
-    Fake_WheelOpenWindow();
-    TEST_ASSERT_TRUE(IQS7222A_Read(&sample));
-    TEST_ASSERT_TRUE(sample.needs_init);
+static void start_wheel(void) {
+    AppleWheel_SetPower(false, now());
+    AppleWheel_SetPower(true, now());
+    TEST_ASSERT_TRUE(Fake_GetPin(PLATFORM_PIN_WHEEL_POWER));
+    TEST_ASSERT_TRUE(Fake_GetPin(PLATFORM_PIN_WHEEL_CONFIG)); /* report changes only */
+    TEST_ASSERT_FALSE(AppleWheel_IsQuiet());
+    poll_wheel(100u);
+    TEST_ASSERT_TRUE(AppleWheel_IsQuiet());
+}
+
+static void test_wheel_words(void) {
+    static const struct { uint32_t bit; uint8_t control; } buttons[] = {
+        { 0x0100u, CONTROL_CENTER }, { 0x0200u, CONTROL_NEXT }, { 0x0400u, CONTROL_PREV },
+        { 0x0800u, CONTROL_PLAY }, { 0x1000u, CONTROL_MENU },
+    };
+    start_wheel();
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        Fake_WheelSend(WHEEL(buttons[i].bit));
+        TEST_ASSERT_EQUAL_HEX8(buttons[i].control, poll_wheel(10u).buttons);
+        TEST_ASSERT_FALSE(AppleWheel_IsQuiet());
+        Fake_WheelSend(WHEEL(0u));
+        TEST_ASSERT_EQUAL_HEX8(0, poll_wheel(10u).buttons);
+    }
+    Fake_WheelSend(WHEEL(FINGER(95u) | 0x1100u));
+    AppleWheelState state = poll_wheel(10u);
+    TEST_ASSERT_TRUE(state.touched);
+    TEST_ASSERT_EQUAL(95, state.position);
+    TEST_ASSERT_EQUAL_HEX8(CONTROL_MENU | CONTROL_CENTER, state.buttons);
+    Fake_WheelSend(WHEEL(0u));
+    state = poll_wheel(10u);
+    TEST_ASSERT_FALSE(state.touched);
+    TEST_ASSERT_EQUAL(95, state.position); /* kept */
+    TEST_ASSERT_TRUE(AppleWheel_IsQuiet());
+}
+
+/* A press and its release between two polls are still two events. */
+static void test_wheel_words_are_taken_one_at_a_time(void) {
+    start_wheel();
+    Fake_WheelSend(WHEEL(0x0800u));
+    Fake_WheelSend(WHEEL(0u));
+    TEST_ASSERT_TRUE(AppleWheel_Update(now()));
+    TEST_ASSERT_EQUAL_HEX8(CONTROL_PLAY, AppleWheel_GetState().buttons);
+    TEST_ASSERT_TRUE(AppleWheel_Update(now()));
+    TEST_ASSERT_EQUAL_HEX8(0, AppleWheel_GetState().buttons);
+    TEST_ASSERT_FALSE(AppleWheel_Update(now()));
+}
+
+static void test_wheel_recovers_from_stray_clock_edges(void) {
+    for (int stray = 1; stray < 32; ++stray) {
+        start_wheel();
+        Fake_WheelSendBits(0u, stray);
+        /* The first word is lost and may leave a finger or button behind; after
+         * that the wheel is understood again. */
+        Fake_WheelSend(WHEEL(FINGER(10u)));
+        poll_wheel(20u);
+        Fake_WheelSend(WHEEL(FINGER(20u)));
+        AppleWheelState state = poll_wheel(20u);
+        TEST_ASSERT_TRUE_MESSAGE(state.touched && state.position == 20u, "still misread");
+        TEST_ASSERT_EQUAL_HEX8(0, state.buttons);
+    }
+}
+
+/* Otherwise Play would seem to be held down, which switches the player off. */
+static void test_wheel_lets_go_when_a_release_may_be_lost(void) {
+    start_wheel();
+    Fake_WheelSend(WHEEL(0x0800u));
+    TEST_ASSERT_EQUAL_HEX8(CONTROL_PLAY, poll_wheel(1000u).buttons); /* just held */
+    Fake_WheelSend(0x12345678u);
+    TEST_ASSERT_EQUAL_HEX8(CONTROL_PLAY, poll_wheel(100u).buttons);
+    TEST_ASSERT_FALSE(AppleWheel_IsQuiet());
+    TEST_ASSERT_EQUAL_HEX8(0, poll_wheel(300u).buttons);
+    TEST_ASSERT_TRUE(AppleWheel_IsQuiet());
+
+    Fake_WheelSend(WHEEL(0x0800u));
+    Fake_WheelSend(0x12345678u);
+    poll_wheel(100u);
+    Fake_WheelSend(WHEEL(FINGER(48u) | 0x0800u)); /* no, still down */
+    TEST_ASSERT_EQUAL_HEX8(CONTROL_PLAY, poll_wheel(1000u).buttons);
+}
+
+static void test_wheel_ignores_what_is_not_a_state(void) {
+    static const uint32_t words[] = {
+        0xFFFFFFFFu, 0x8000003Au | 0x1F00u, 0xAAAAAAAAu, 0x55555555u, 0u,
+        WHEEL(FINGER(96u)), WHEEL(FINGER(127u) | 0x0100u), 0x0000011Au,
+    };
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        start_wheel();
+        Fake_WheelSend(words[i]);
+        AppleWheelState state = poll_wheel(20u);
+        TEST_ASSERT_EQUAL_HEX8(0, state.buttons);
+        TEST_ASSERT_FALSE(state.touched);
+    }
+}
+
+static void test_wheel_a_still_finger_does_not_keep_the_player_awake(void) {
+    start_wheel();
+    Fake_WheelSend(WHEEL(FINGER(30u)));
+    TEST_ASSERT_TRUE(poll_wheel(1000u).touched);
+    TEST_ASSERT_FALSE(AppleWheel_IsQuiet());
+    TEST_ASSERT_FALSE(poll_wheel(1500u).touched);
+    TEST_ASSERT_TRUE(AppleWheel_IsQuiet());
+}
+
+static void test_wheel_without_power_is_silent(void) {
+    start_wheel();
+    Fake_WheelSend(WHEEL(FINGER(30u) | 0x0800u));
+    poll_wheel(10u);
+    AppleWheel_SetPower(false, now());
+    TEST_ASSERT_EQUAL_HEX8(0, AppleWheel_GetState().buttons);
+    TEST_ASSERT_FALSE(AppleWheel_GetState().touched);
+    TEST_ASSERT_TRUE(AppleWheel_IsQuiet());
+    TEST_ASSERT_FALSE(Fake_GetPin(PLATFORM_PIN_WHEEL_POWER));
+    TEST_ASSERT_FALSE(Fake_GetPin(PLATFORM_PIN_WHEEL_CONFIG)); /* feeds nothing into it */
+    poll_wheel(1000u); /* and nobody listens to it, or the fake complains */
 }
 
 /* --- BQ25622 --------------------------------------------------------- */
@@ -274,9 +362,13 @@ int main(void) {
     RUN_TEST(test_dac_jack_state);
     RUN_TEST(test_volume_curve);
     RUN_TEST(test_codec_keeps_playing_and_keeps_volume_across_rates);
-    RUN_TEST(test_wheel_setup_survives_the_window_protocol);
-    RUN_TEST(test_wheel_reads_pads_in_board_order);
-    RUN_TEST(test_wheel_reports_an_unexpected_reset);
+    RUN_TEST(test_wheel_words);
+    RUN_TEST(test_wheel_words_are_taken_one_at_a_time);
+    RUN_TEST(test_wheel_recovers_from_stray_clock_edges);
+    RUN_TEST(test_wheel_lets_go_when_a_release_may_be_lost);
+    RUN_TEST(test_wheel_ignores_what_is_not_a_state);
+    RUN_TEST(test_wheel_a_still_finger_does_not_keep_the_player_awake);
+    RUN_TEST(test_wheel_without_power_is_silent);
     RUN_TEST(test_charger_limits);
     RUN_TEST(test_charger_status);
     RUN_TEST(test_charger_ship_mode_and_wrong_chip);

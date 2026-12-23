@@ -108,11 +108,14 @@ add_executable(nuno-firmware
     src/platform/power.c
     src/platform/screen.c
     src/platform/sd_card.c
+    src/core/standby.c
     src/platform/sleep.c
+    src/platform/standby.c
     src/platform/storage_flash.c
     src/platform/syscalls.c
     src/platform/system.c
     src/platform/usb_drive.c
+    src/platform/wheel_link.c
 )
 set_target_properties(nuno-firmware PROPERTIES SUFFIX ".elf")
 target_compile_options(nuno-firmware PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra>)

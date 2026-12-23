@@ -5,6 +5,7 @@
 #include "nuno/max17048.h"
 #include "nuno/platform.h"
 #include "nuno/screen.h"
+#include "nuno/standby.h"
 
 /* Stop well before the cell's protection circuit would cut in. */
 #define EMPTY_PERCENT    3u
@@ -134,11 +135,7 @@ PowerStatus Power_Poll(void) {
     return status;
 }
 
-static bool play_pressed(void) {
-    return !platform_gpio_read(PLATFORM_PIN_BTN_PLAY_N);
-}
-
-void Power_Off(void) {
+void Power_Off(bool battery_empty) {
     Screen_SetPower(false);
 
     /* The DAC must be in reset before its supplies go away. */
@@ -146,23 +143,10 @@ void Power_Off(void) {
     HAL_PWREx_DisableVddIO2();
     platform_gpio_write(PLATFORM_PIN_EN_1V8, false);
 
-    /* Play is wired to the charger's wake input: cutting the battery with it
-     * still held would switch the player straight back on. */
-    while (play_pressed()) {
-        platform_delay_ms(10u);
+    if (battery_empty && !usb_present() && BQ25622_EnterShipMode()) {
+        platform_delay_ms(1000u); /* the supply disappears during this wait */
     }
-    platform_delay_ms(50u);
-
-    for (;;) {
-        if (!usb_present()) {
-            (void)BQ25622_EnterShipMode();
-        }
-        /* On battery the supply disappears during this wait. */
-        for (int i = 0; i < 50; ++i) {
-            if (play_pressed()) {
-                NVIC_SystemReset();
-            }
-            platform_delay_ms(20u);
-        }
-    }
+    /* Standby still uses a little. Come back before that does damage. */
+    (void)MAX17048_SetLowAlert(EMPTY_PERCENT, EMPTY_MILLIVOLTS);
+    Standby_Enter();
 }

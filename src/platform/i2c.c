@@ -17,7 +17,7 @@ typedef struct {
     StaticSemaphore_t lock_storage;
 } Bus;
 
-static Bus s_shared; /* I2C1, 3.3 V: wheel, charger, fuel gauge */
+static Bus s_shared; /* I2C1, 3.3 V: charger, fuel gauge */
 static Bus s_dac;    /* I2C3, 1.8 V: DAC */
 
 static Bus *bus_for(uint8_t address) {

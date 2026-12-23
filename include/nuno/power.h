@@ -24,9 +24,9 @@ uint32_t Power_ServiceCharger(bool power_changed);
 /* Sample the battery about once a second during normal use. */
 PowerStatus Power_Poll(void);
 
-/* Disconnect the battery. Playback must be stopped and the card unmounted. On USB
- * power the player idles dark instead until the cable is pulled out or Play is
- * pressed, which restarts it. Does not return. */
-void Power_Off(void) __attribute__((noreturn));
+/* Playback must be stopped and the card unmounted. Goes into standby (see
+ * nuno/standby.h), or with an empty battery disconnects it, which only a cable
+ * undoes. Does not return. */
+void Power_Off(bool battery_empty) __attribute__((noreturn));
 
 #endif /* NUNO_POWER_H */

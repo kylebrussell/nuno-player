@@ -4,7 +4,6 @@
 
 #include <string.h>
 
-#define DEBOUNCE_MS   15u
 #define POWER_HOLD_MS 2500u
 
 /* The buttons whose presses and releases are passed on. */
@@ -13,8 +12,7 @@
 
 void Controls_Init(Controls *controls, uint8_t buttons_down) {
     memset(controls, 0, sizeof(*controls));
-    controls->candidate = buttons_down;
-    controls->stable = buttons_down;
+    controls->buttons = buttons_down;
     controls->ignored = buttons_down;
 }
 
@@ -59,22 +57,13 @@ ControlsOutput Controls_Update(Controls *controls, const ControlsInput *input,
                                bool screen_on, uint32_t now_ms) {
     ControlsOutput out = { false, false };
 
-    if (input->buttons != controls->candidate) {
-        controls->candidate = input->buttons;
-        controls->candidate_ms = now_ms;
-    }
-    uint8_t pressed = 0u;
-    uint8_t released = 0u;
-    if (controls->candidate != controls->stable &&
-        now_ms - controls->candidate_ms >= DEBOUNCE_MS) {
-        pressed = (uint8_t)(controls->candidate & ~controls->stable);
-        released = (uint8_t)(controls->stable & ~controls->candidate);
-        controls->stable = controls->candidate;
-    }
+    uint8_t pressed = (uint8_t)(input->buttons & ~controls->buttons);
+    uint8_t released = (uint8_t)(controls->buttons & ~input->buttons);
+    controls->buttons = input->buttons;
 
     if (input->hold) {
         /* A button still down when hold is released must not fire then. */
-        controls->ignored = controls->stable;
+        controls->ignored = controls->buttons;
         controls->play_armed = false;
         push_buttons(controls->reported, false, now_ms);
         controls->reported = 0u;
@@ -83,7 +72,7 @@ ControlsOutput Controls_Update(Controls *controls, const ControlsInput *input,
     }
 
     pressed &= (uint8_t)~controls->ignored;
-    controls->ignored &= controls->stable;
+    controls->ignored &= controls->buttons;
 
     if (pressed) {
         out.activity = true;
@@ -112,23 +101,21 @@ ControlsOutput Controls_Update(Controls *controls, const ControlsInput *input,
         }
     }
 
-    if (input->wheel_fresh) {
-        if (!input->wheel_touched) {
-            controls->wheel_blocked = false;
-            ClickWheel_Reset(&controls->wheel);
-        } else if (controls->stable != 0u || !screen_on) {
-            /* Pressing a button rocks the finger, and the touch that wakes the
-             * screen should not also scroll. Wait for the finger to lift. */
-            out.activity = out.activity || !screen_on;
-            controls->wheel_blocked = true;
-            ClickWheel_Reset(&controls->wheel);
-        } else if (!controls->wheel_blocked) {
-            int steps = ClickWheel_Update(&controls->wheel, true, input->north,
-                                          input->east, input->south, input->west);
-            if (steps != 0) {
-                out.activity = true;
-                push_scroll(steps, now_ms);
-            }
+    if (input->wheel_touched && (controls->buttons != 0u || !screen_on)) {
+        /* Pressing a button rocks the finger, and the touch that wakes the screen
+         * should not also scroll. Wait for the finger to lift. */
+        out.activity = out.activity || !screen_on;
+        controls->wheel_blocked = true;
+        ClickWheel_Reset(&controls->wheel);
+    } else if (!input->wheel_touched) {
+        controls->wheel_blocked = false;
+    }
+    if (!controls->wheel_blocked) {
+        int steps = ClickWheel_Update(&controls->wheel, input->wheel_touched,
+                                      input->wheel_position, now_ms);
+        if (steps != 0) {
+            out.activity = true;
+            push_scroll(steps, now_ms);
         }
     }
     return out;
