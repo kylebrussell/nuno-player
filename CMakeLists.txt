@@ -68,6 +68,16 @@ target_link_libraries(core_audio PUBLIC
     LibFLAC::FLAC
 )
 
+add_library(image STATIC
+    src/core/image/image.c
+    src/core/image/jpeg.c
+    src/core/image/jpeg_coefficients.c
+    src/core/image/jpeg_idct.c
+    src/core/image/png.c
+    src/core/image/scale.c
+)
+target_include_directories(image PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
 add_library(usb_share src/core/usb/usb_share.c)
 target_include_directories(usb_share PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
@@ -183,6 +193,9 @@ if(BUILD_TESTS)
   target_include_directories(test_catalog PRIVATE include)
   target_compile_definitions(test_catalog PRIVATE NUNO_CATALOG_BYTES=8192u
       NUNO_SAMPLE_MUSIC="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
+
+  nuno_test(test_image tests/host/test_image.c)
+  target_link_libraries(test_image PRIVATE image)
 
   nuno_test(test_usb_share tests/host/test_usb_share.c)
   target_link_libraries(test_usb_share PRIVATE usb_share)
