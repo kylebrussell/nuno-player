@@ -14,12 +14,14 @@
 /* USB-C sources advertise their current as a voltage across our 5.1k pull-down
  * (USB Type-C table 4-36). Without an advertisement assume a plain USB port. */
 #define CC_1A5_MILLIVOLTS 660u
-#define CC_DEFAULT_LIMIT  500u
 #define CC_HIGH_LIMIT     1500u
+#define CC_SETTLE_MS      200u
+#define CHARGER_RETRY_MS  100u
+#define CHARGER_POLL_MS   1000u
 
 static ADC_HandleTypeDef s_adc;
 static bool s_adc_ready = false;
-static uint16_t s_input_limit = 0u; /* 0 = not set since USB was connected */
+static bool s_charger_ready = false;
 static uint8_t s_empty_readings = 0u;
 
 static bool init_adc(void) {
@@ -73,44 +75,49 @@ static uint32_t read_millivolts(uint32_t channel) {
 /* Only the CC line the plug connects carries a voltage; the other reads 0. */
 static uint16_t source_limit(void) {
     if (!s_adc_ready) {
-        return CC_DEFAULT_LIMIT;
+        return BQ25622_DEFAULT_INPUT_MA;
     }
     uint32_t cc1 = read_millivolts(ADC_CHANNEL_3);
     uint32_t cc2 = read_millivolts(ADC_CHANNEL_4);
     uint32_t cc = (cc1 > cc2) ? cc1 : cc2;
-    return (cc >= CC_1A5_MILLIVOLTS) ? CC_HIGH_LIMIT : CC_DEFAULT_LIMIT;
+    return (cc >= CC_1A5_MILLIVOLTS) ? CC_HIGH_LIMIT : BQ25622_DEFAULT_INPUT_MA;
 }
 
 static bool usb_present(void) {
     return !platform_gpio_read(PLATFORM_PIN_USB_POWER_N);
 }
 
-/* The converter is only needed on USB power, and would add to the battery drain
- * while the processor is stopped. */
-static void follow_usb_source(bool usb) {
-    if (usb != s_adc_ready) {
-        s_adc_ready = usb ? init_adc() : (HAL_ADC_DeInit(&s_adc) != HAL_OK);
+uint32_t Power_ServiceCharger(bool power_changed) {
+    /* Removing VBUS resets IINDPM, even if we never sampled the unplugged
+     * state. Restore 500 mA on either edge and after any failed write.
+     * Init also sets the cell limits before we allow a higher input. */
+    bool usb = usb_present();
+    if (power_changed || !usb || !s_charger_ready) {
+        s_charger_ready = s_charger_ready ? BQ25622_SetInputLimit(BQ25622_DEFAULT_INPUT_MA)
+                                          : BQ25622_Init();
+        if (s_adc_ready && HAL_ADC_DeInit(&s_adc) == HAL_OK) {
+            s_adc_ready = false;
+        }
+        if (!usb) {
+            return 0u;
+        }
+        return s_charger_ready ? CC_SETTLE_MS : CHARGER_RETRY_MS;
     }
-    if (!usb) {
-        s_input_limit = 0u;
-        return;
+    if (!s_adc_ready) {
+        s_adc_ready = init_adc();
     }
-    uint16_t limit = source_limit();
-    if (limit != s_input_limit && BQ25622_SetInputLimit(limit)) {
-        s_input_limit = limit;
-    }
+    s_charger_ready = BQ25622_SetInputLimit(source_limit());
+    return s_charger_ready ? CHARGER_POLL_MS : CHARGER_RETRY_MS;
 }
 
 bool Power_Init(void) {
-    bool charger_ok = BQ25622_Init();
+    s_charger_ready = BQ25622_Init();
     bool gauge_ok = MAX17048_Init();
-    follow_usb_source(usb_present());
-    return charger_ok && gauge_ok;
+    return s_charger_ready && gauge_ok;
 }
 
 PowerStatus Power_Poll(void) {
     PowerStatus status = { .usb = usb_present() };
-    follow_usb_source(status.usb);
 
     uint16_t millivolts = 0u;
     status.battery_known = MAX17048_ReadPercent(&status.battery_percent) &&
@@ -147,9 +154,7 @@ void Power_Off(void) {
     platform_delay_ms(50u);
 
     for (;;) {
-        bool usb = usb_present();
-        follow_usb_source(usb);
-        if (!usb) {
+        if (!usb_present()) {
             (void)BQ25622_EnterShipMode();
         }
         /* On battery the supply disappears during this wait. */

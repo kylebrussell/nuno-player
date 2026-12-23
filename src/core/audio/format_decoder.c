@@ -566,6 +566,12 @@ static bool init_flac_decoder(FormatDecoder* decoder) {
         flac_metadata_callback,
         flac_error_callback,
         decoder);
+    /* Once libFLAC takes ownership, finish() closes the stream even if
+     * initialization runs out of memory or metadata processing fails. */
+    if (FLAC__stream_decoder_get_state(decoder->flac_decoder) !=
+        FLAC__STREAM_DECODER_UNINITIALIZED) {
+        decoder->file = NULL;
+    }
     if (status != FLAC__STREAM_DECODER_INIT_STATUS_OK) {
         decoder->last_error = FD_ERROR_INVALID_FORMAT;
         return false;
@@ -831,12 +837,7 @@ static void mp3_backend_close(FormatDecoder* decoder) {
 
 static void flac_backend_close(FormatDecoder* decoder) {
     if (decoder->flac_decoder) {
-        if (FLAC__stream_decoder_get_state(decoder->flac_decoder) !=
-            FLAC__STREAM_DECODER_UNINITIALIZED) {
-            // FLAC__stream_decoder_finish() releases the FILE* we handed to
-            // init_FILE(); format_decoder_close() must not fclose() it again.
-            (void)FLAC__stream_decoder_finish(decoder->flac_decoder);
-        }
+        /* delete() calls finish() for us. */
         FLAC__stream_decoder_delete(decoder->flac_decoder);
         decoder->flac_decoder = NULL;
     }
@@ -857,11 +858,7 @@ static void flac_backend_close(FormatDecoder* decoder) {
 void format_decoder_close(FormatDecoder* decoder) {
     if (!decoder) return;
 
-    // Tear down per-format state first. The teardown order (FLAC decoder before
-    // fclose, see flac_backend_close) is preserved from the original code. The
-    // individual buffer frees are NULL-guarded, so this is safe even when open()
-    // failed partway through. We unconditionally run both teardowns to stay
-    // robust against a half-initialised decoder, just like the original close.
+    /* Both cleanups tolerate partially initialized decoders. */
     mp3_backend_close(decoder);
     flac_backend_close(decoder);
 

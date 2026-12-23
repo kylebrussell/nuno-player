@@ -1,8 +1,10 @@
-/* The USB drive as a computer sees it: the real TinyUSB stack and usb_drive.c on a
- * simulated port, with a memory card made of RAM. */
+/* The USB drive as a computer sees it: TinyUSB and the USB and SD drivers on
+ * a simulated port, with a memory card made of RAM. */
 
 #include "../../src/platform/usb_drive.c"
 
+#include "nuno/platform.h"
+#include "nuno/sleep.h"
 #include "device/dcd.h"
 #include "unity.h"
 
@@ -10,23 +12,71 @@
 
 #define SECTORS 4096u
 
-static uint8_t s_card[SECTORS * SECTOR_SIZE];
-static bool s_card_present, s_card_fails;
+static uint32_t s_now;
+static bool s_sleep_held;
 
-void fake_lock(StaticSemaphore_t *lock, int change) {
-    *lock += change;
-    TEST_ASSERT_TRUE(*lock == 0 || *lock == 1);
+uint32_t HAL_GetTick(void) { return s_now; }
+void vTaskDelay(TickType_t ticks) { s_now += ticks; }
+void platform_delay_ms(uint32_t ms) { s_now += ms; }
+void Sleep_Hold(void) { TEST_ASSERT_FALSE(s_sleep_held); s_sleep_held = true; }
+void Sleep_Release(void) { TEST_ASSERT_TRUE(s_sleep_held); s_sleep_held = false; }
+
+BaseType_t xSemaphoreTake(SemaphoreHandle_t lock, TickType_t ticks) {
+    if (!*lock) {
+        TEST_ASSERT_NOT_EQUAL(portMAX_DELAY, ticks); /* recursive lock */
+        s_now += ticks;
+        return pdFALSE;
+    }
+    *lock = 0;
+    return pdTRUE;
 }
-uint32_t SdCard_SectorCount(void) { return s_card_present ? SECTORS : 0u; }
-bool SdCard_ReadRaw(void *buffer, uint32_t sector, uint32_t count) {
-    if (!s_card_present || s_card_fails || sector + count > SECTORS) return false;
-    memcpy(buffer, s_card + sector * SECTOR_SIZE, count * SECTOR_SIZE);
-    return true;
+void xSemaphoreGive(SemaphoreHandle_t lock) {
+    TEST_ASSERT_EQUAL(0, *lock);
+    *lock = 1;
 }
-bool SdCard_WriteRaw(const void *buffer, uint32_t sector, uint32_t count) {
-    if (!s_card_present || s_card_fails || sector + count > SECTORS) return false;
-    memcpy(s_card + sector * SECTOR_SIZE, buffer, count * SECTOR_SIZE);
-    return true;
+
+/* --- Card: DMA completes immediately, programming can take longer ------ */
+
+static uint8_t s_card[SECTORS * SECTOR_SIZE];
+static bool s_card_present, s_card_fails, s_status_error;
+static uint32_t s_write_ms, s_busy_ms;
+
+bool platform_gpio_read(uint8_t pin) {
+    TEST_ASSERT_EQUAL(PLATFORM_PIN_SD_DETECT_N, pin);
+    return !s_card_present;
+}
+void platform_gpio_write(uint8_t pin, bool state) { (void)pin; (void)state; }
+HAL_StatusTypeDef HAL_SD_GetCardInfo(SD_HandleTypeDef *sd, HAL_SD_CardInfoTypeDef *info) {
+    (void)sd;
+    info->LogBlockNbr = SECTORS;
+    return HAL_OK;
+}
+uint32_t HAL_SD_GetCardState(SD_HandleTypeDef *sd) {
+    /* The HAL keeps status errors until the next DMA transfer starts. */
+    if (s_status_error) sd->ErrorCode = 1u;
+    if (s_busy_ms) {
+        --s_busy_ms;
+        return HAL_SD_CARD_PROGRAMMING;
+    }
+    return HAL_SD_CARD_TRANSFER;
+}
+uint32_t HAL_SD_GetError(const SD_HandleTypeDef *sd) {
+    return sd->ErrorCode;
+}
+HAL_StatusTypeDef HAL_SD_ReadBlocks_DMA(SD_HandleTypeDef *sd, uint8_t *data, uint32_t sector, uint32_t count) {
+    sd->ErrorCode = HAL_SD_ERROR_NONE;
+    if (!s_card_present || s_card_fails || sector >= SECTORS || count > SECTORS - sector) return HAL_ERROR;
+    memcpy(data, s_card + sector * SECTOR_SIZE, count * SECTOR_SIZE);
+    HAL_SD_RxCpltCallback(sd);
+    return HAL_OK;
+}
+HAL_StatusTypeDef HAL_SD_WriteBlocks_DMA(SD_HandleTypeDef *sd, const uint8_t *data, uint32_t sector, uint32_t count) {
+    sd->ErrorCode = HAL_SD_ERROR_NONE;
+    if (!s_card_present || s_card_fails || sector >= SECTORS || count > SECTORS - sector) return HAL_ERROR;
+    memcpy(s_card + sector * SECTOR_SIZE, data, count * SECTOR_SIZE);
+    s_busy_ms = s_write_ms;
+    HAL_SD_TxCpltCallback(sd);
+    return HAL_OK;
 }
 
 /* --- Simulated port: one pending transfer per endpoint and direction ---- */
@@ -151,6 +201,8 @@ static int scsi(const uint8_t *command, int command_length, void *in, const void
     return csw.status;
 }
 static int ready(void) { return scsi((uint8_t[6]){ 0x00 }, 6, NULL, NULL, 0); }
+static int flush(void) { return scsi((uint8_t[10]){ 0x35 }, 10, NULL, NULL, 0); }
+static int eject(void) { return scsi((uint8_t[6]){ 0x1B, 0, 0, 0, 2 }, 6, NULL, NULL, 0); }
 static int read10(uint32_t sector, uint16_t count, void *data) {
     uint8_t c[10] = { 0x28, 0, (uint8_t)(sector >> 24), (uint8_t)(sector >> 16), (uint8_t)(sector >> 8), (uint8_t)sector, 0, (uint8_t)(count >> 8), (uint8_t)count };
     return scsi(c, 10, data, NULL, count * SECTOR_SIZE);
@@ -188,6 +240,9 @@ void setUp(void) {
     for (size_t i = 0; i < sizeof(s_card); ++i) s_card[i] = (uint8_t)(i * 7u + (i >> 9));
     s_card_present = true;
     s_card_fails = false;
+    s_status_error = false;
+    s_now = s_write_ms = s_busy_ms = 0;
+    TEST_ASSERT_TRUE(SdCard_OpenRaw());
     TEST_ASSERT_TRUE(UsbDrive_Init());
     UsbDrive_SetCable(true);
     TEST_ASSERT_TRUE(start_port());
@@ -195,6 +250,8 @@ void setUp(void) {
 }
 void tearDown(void) {
     UsbDrive_ShareCard(false);
+    SdCard_Unmount();
+    TEST_ASSERT_FALSE(s_sleep_held);
     UsbDrive_SetCable(false);
     TEST_ASSERT_TRUE(tusb_deinit(0));
     TEST_ASSERT_FALSE(UsbDrive_IsConfigured());
@@ -246,7 +303,58 @@ static void test_reads_and_writes(void) {
         TEST_ASSERT_EQUAL(0, write10(1000u, counts[i], data));
         TEST_ASSERT_EQUAL_MEMORY(data, s_card + 1000u * SECTOR_SIZE, counts[i] * SECTOR_SIZE);
     }
-    TEST_ASSERT_EQUAL(0, scsi((uint8_t[10]){ 0x35 }, 10, NULL, NULL, 0)); /* flush */
+    TEST_ASSERT_EQUAL(0, flush());
+}
+
+static void test_waits_for_programming_after_dma(void) {
+    uint8_t data[SECTOR_SIZE] = {0};
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    s_write_ms = 12;
+    uint32_t start = s_now;
+    TEST_ASSERT_EQUAL(0, write10(1, 1, data));
+    TEST_ASSERT_EQUAL(s_write_ms, s_now - start);
+    TEST_ASSERT_EQUAL(0, s_busy_ms);
+}
+
+static void test_programming_timeout_fails_write_flush_and_eject(void) {
+    uint8_t data[SECTOR_SIZE] = {0};
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    s_write_ms = 5000;
+    uint32_t start = s_now;
+    TEST_ASSERT_EQUAL(1, write10(1, 1, data));
+    TEST_ASSERT_EQUAL(1000, s_now - start);
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_EQUAL(1, flush());
+    TEST_ASSERT_EQUAL(SCSI_SENSE_MEDIUM_ERROR, sense(NULL));
+    TEST_ASSERT_EQUAL(1, eject());
+    TEST_ASSERT_EQUAL(SCSI_SENSE_MEDIUM_ERROR, sense(NULL));
+    TEST_ASSERT_FALSE(UsbDrive_IsEjected());
+
+    s_busy_ms = 0;
+    TEST_ASSERT_EQUAL(0, flush());
+    TEST_ASSERT_EQUAL(0, eject());
+    TEST_ASSERT_TRUE(UsbDrive_IsEjected());
+}
+
+static void test_reports_status_error_after_dma(void) {
+    uint8_t data[SECTOR_SIZE] = {0};
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    s_status_error = true;
+    TEST_ASSERT_EQUAL(1, write10(1, 1, data));
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_EQUAL(1, flush());
+    TEST_ASSERT_EQUAL(SCSI_SENSE_MEDIUM_ERROR, sense(NULL));
+    TEST_ASSERT_EQUAL(1, eject());
+    TEST_ASSERT_EQUAL(SCSI_SENSE_MEDIUM_ERROR, sense(NULL));
+    TEST_ASSERT_FALSE(UsbDrive_IsEjected());
+    s_status_error = false;
+    TEST_ASSERT_EQUAL(0, write10(1, 1, data));
+    TEST_ASSERT_EQUAL(0, flush());
+    TEST_ASSERT_EQUAL(0, eject());
+    TEST_ASSERT_TRUE(UsbDrive_IsEjected());
 }
 
 static void test_reports_a_failing_card(void) {
@@ -263,6 +371,11 @@ static void test_reports_a_failing_card(void) {
     s_card_present = false;
     TEST_ASSERT_EQUAL(1, ready());
     TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_EQUAL(1, flush());
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_EQUAL(1, eject());
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_FALSE(UsbDrive_IsEjected());
 }
 
 static void test_eject(void) {
@@ -270,7 +383,7 @@ static void test_eject(void) {
     UsbDrive_ShareCard(true);
     TEST_ASSERT_EQUAL(0, scsi((uint8_t[6]){ 0x1B, 0, 0, 0, 1 }, 6, NULL, NULL, 0)); /* spin up */
     TEST_ASSERT_FALSE(UsbDrive_IsEjected());
-    TEST_ASSERT_EQUAL(0, scsi((uint8_t[6]){ 0x1B, 0, 0, 0, 2 }, 6, NULL, NULL, 0));
+    TEST_ASSERT_EQUAL(0, eject());
     TEST_ASSERT_TRUE(UsbDrive_IsEjected());
     TEST_ASSERT_EQUAL(1, ready()); /* at once, before the player takes the card back */
     TEST_ASSERT_EQUAL(2, sense(NULL));
@@ -278,6 +391,37 @@ static void test_eject(void) {
     UsbDrive_SetCable(false);
     UsbDrive_SetCable(true);
     TEST_ASSERT_FALSE(UsbDrive_IsEjected());
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_EQUAL(0, ready());
+}
+
+static void test_eject_blocks_writes_before_the_app_polls(void) {
+    uint8_t data[SECTOR_SIZE] = {0};
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_EQUAL(0, eject());
+    TEST_ASSERT_EQUAL(1, ready());
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    uint8_t before = s_card[SECTOR_SIZE];
+    TEST_ASSERT_EQUAL(1, write10(1, 1, data));
+    TEST_ASSERT_EQUAL_UINT8(before, s_card[SECTOR_SIZE]);
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_EQUAL(1, read10(1, 1, data));
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_EQUAL(1, scsi((uint8_t[10]){ 0x25 }, 10, data, NULL, 8)); /* capacity */
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    TEST_ASSERT_EQUAL(1, flush());
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+}
+
+static void test_eject_prevents_a_pending_share(void) {
+    connect_at(TUSB_SPEED_HIGH);
+    TEST_ASSERT_EQUAL(0, eject());
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_EQUAL(1, ready());
+    TEST_ASSERT_EQUAL(2, sense(NULL));
+    uint8_t data[SECTOR_SIZE] = {0};
+    TEST_ASSERT_EQUAL(1, write10(1, 1, data));
 }
 
 int main(void) {
@@ -285,7 +429,12 @@ int main(void) {
     RUN_TEST(test_describes_itself);
     RUN_TEST(test_has_no_card_until_shared);
     RUN_TEST(test_reads_and_writes);
+    RUN_TEST(test_waits_for_programming_after_dma);
+    RUN_TEST(test_programming_timeout_fails_write_flush_and_eject);
+    RUN_TEST(test_reports_status_error_after_dma);
     RUN_TEST(test_reports_a_failing_card);
     RUN_TEST(test_eject);
+    RUN_TEST(test_eject_blocks_writes_before_the_app_polls);
+    RUN_TEST(test_eject_prevents_a_pending_share);
     return UNITY_END();
 }

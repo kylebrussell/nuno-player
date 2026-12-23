@@ -45,7 +45,8 @@ bool BQ25622_Init(void) {
     if (!read8(REG_PART_INFO, &part) || ((part >> 3) & 0x07u) != 1u) {
         return false;
     }
-    return write8(REG_CONTROL_1, CONTROL_1_RUN) &&
+    return BQ25622_SetInputLimit(BQ25622_DEFAULT_INPUT_MA) &&
+           write8(REG_CONTROL_1, CONTROL_1_RUN) &&
            write8(REG_CONTROL_2, CONTROL_2_RUN) &&
            write8(REG_CONTROL_4, CONTROL_4_RUN) &&
            write16(REG_CHARGE_CURRENT, (uint16_t)((CHARGE_CURRENT_MA / 80u) << 6)) &&

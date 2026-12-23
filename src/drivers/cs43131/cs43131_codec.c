@@ -22,15 +22,20 @@ bool AudioCodec_Init(uint32_t sample_rate, uint8_t bit_depth) {
         s_initialised = false;
         return false;
     }
-    return was_powered ? CS43131_PowerUp() : true;
+    return !was_powered || AudioCodec_PowerUp();
 }
 
 bool AudioCodec_PowerUp(void) {
-    return CS43131_PowerUp();
+    s_initialised = s_initialised && CS43131_PowerUp();
+    return s_initialised;
 }
 
 bool AudioCodec_PowerDown(void) {
-    return CS43131_PowerDown();
+    if (!s_initialised) {
+        return true;
+    }
+    s_initialised = CS43131_PowerDown();
+    return s_initialised;
 }
 
 bool AudioCodec_SetVolume(uint8_t volume_percent) {

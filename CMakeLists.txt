@@ -168,6 +168,10 @@ if(BUILD_TESTS)
       src/drivers/cs43131/cs43131_codec.c)
   target_link_libraries(test_drivers PRIVATE drivers)
 
+  nuno_test(test_power tests/host/test_power.c tests/host/fake_board.c src/platform/power.c)
+  target_include_directories(test_power BEFORE PRIVATE tests/host/fake_power)
+  target_link_libraries(test_power PRIVATE drivers)
+
   nuno_test(test_controls tests/host/test_controls.c
       src/core/input/click_wheel.c src/core/input/controls.c
       src/core/ui/input_mapper.c)
@@ -185,7 +189,7 @@ if(BUILD_TESTS)
 
   set(TINYUSB_SRC "${CMAKE_CURRENT_SOURCE_DIR}/external/tinyusb/src")
   if(EXISTS "${TINYUSB_SRC}/tusb.c")
-    nuno_test(test_usb_drive tests/host/test_usb_drive.c
+    nuno_test(test_usb_drive tests/host/test_usb_drive.c src/platform/sd_card.c
         "${TINYUSB_SRC}/tusb.c" "${TINYUSB_SRC}/common/tusb_fifo.c"
         "${TINYUSB_SRC}/device/usbd.c" "${TINYUSB_SRC}/class/msc/msc_device.c")
     target_include_directories(test_usb_drive BEFORE PRIVATE tests/host/fake_usb include)
@@ -202,6 +206,11 @@ if(BUILD_TESTS)
       ${HOST_CATALOG_SOURCES})
   target_link_libraries(test_playback PRIVATE core_audio)
   target_compile_definitions(test_playback PRIVATE NUNO_TEST_MP3="${CMAKE_CURRENT_SOURCE_DIR}/assets/music/bach/open-goldberg-variations/Kimiko_Ishizaka_-_Open_Goldberg_Variations_-_01_Aria.mp3")
+
+  nuno_test(test_stream tests/host/test_stream.c tests/host/fake_board.c
+      src/platform/dma.c src/drivers/cs43131/cs43131_codec.c
+      src/platform/filesystem.c ${HOST_CATALOG_SOURCES})
+  target_link_libraries(test_stream PRIVATE core_audio drivers)
 
   nuno_test(test_transport tests/host/test_transport.c src/platform/dma.c)
   target_include_directories(test_transport PRIVATE include)

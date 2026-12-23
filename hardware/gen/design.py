@@ -158,9 +158,10 @@ block("storage", "microSD (SDMMC1, 4-bit)", [
       {1: "SD_D2", 2: "SD_D3", 3: "SD_CMD", 4: "+3V3_SD", 5: "SD_CLK", 6: "GND", 7: "SD_D0", 8: "SD_D1", 9: "GND", 10: "SD_DET_N", "SH": "GND"}, mpn="Hirose DM3AT-SF-PEJM5"),
     C(71, "4.7uF", "+3V3_SD"), C(72, "100nF", "+3V3_SD"), R(26, "33", "SD_CLK_MCU", "SD_CLK")] +
     [R(21 + i, "47k", "+3V3_SD", n) for i, n in enumerate(["SD_CMD", "SD_D0", "SD_D1", "SD_D2", "SD_D3"])])
+# The TPS22917 timing capacitor connects CT to VIN (U10 pins 4 and 1).
 block("storage", "Card power switch", [
     P("U10", "Power_Management:TPS22917DBV", "TPS22917", "Package_TO_SOT_SMD:SOT-23-6", {1: "+3V3", 2: "GND", 3: "SD_PWR_EN", 4: "SD_CT", 5: "SD_QOD", 6: "+3V3_SD"}, mpn="TI TPS22917DBVR"),
-    C(70, "1uF", "+3V3"), C(73, "1nF", "SD_CT"), R(27, "100", "+3V3_SD", "SD_QOD"), R(20, "100k", "SD_PWR_EN")], "Cuts card idle current to zero between track buffers.")
+    C(70, "1uF", "+3V3"), C(73, "1nF", "SD_CT", "+3V3"), R(27, "100", "+3V3_SD", "SD_QOD"), R(20, "100k", "SD_PWR_EN")], "Cuts card idle current to zero between track buffers.")
 
 # ------------------------------------------------------------------ UI
 # Display cable, in the panel's own pin order. The cable folds twice on its way to J4, so J4 pin n meets panel pin 13 - n.

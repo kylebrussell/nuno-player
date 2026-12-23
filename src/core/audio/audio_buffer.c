@@ -268,6 +268,11 @@ bool AudioBuffer_Done(void) {
         printf("Audio buffer not initialized\n");
         return false;
     }
+    /* DMA and SDL can request more blocks before the control task handles EOF.
+     * Keep the silent side active until playback is explicitly restarted. */
+    if (get_state() == BUFFER_STATE_END_OF_STREAM) {
+        return false;
+    }
 
     size_t consumed_index = atomic_load_explicit(&g_buffer.active,
                                                  memory_order_relaxed);

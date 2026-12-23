@@ -17,8 +17,11 @@ typedef struct {
  * still runs, but its battery reading or charging limits may be wrong. */
 bool Power_Init(void);
 
-/* Call about once a second. Also tells the charger how much current the USB
- * source offers, which it forgets each time the cable is pulled out. */
+/* Charger task only. Pass true at startup and on any power-good edge, false
+ * on timeout. Returns milliseconds until the next check, or 0 to wait for USB. */
+uint32_t Power_ServiceCharger(bool power_changed);
+
+/* Sample the battery about once a second during normal use. */
 PowerStatus Power_Poll(void);
 
 /* Disconnect the battery. Playback must be stopped and the card unmounted. On USB

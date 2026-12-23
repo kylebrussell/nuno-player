@@ -6,6 +6,7 @@
 #include "nuno/audio_pipeline.h"
 #include "nuno/dma.h"
 #include "nuno/format_decoder.h"
+#include "nuno/filesystem.h"
 #include "nuno/music_catalog.h"
 #include "nuno/music_library.h"
 
@@ -22,6 +23,7 @@
 /* --- Transport and codec that enforce the hardware's rules ------------ */
 
 static bool s_streaming, s_powered, s_hardware_volume;
+static bool s_fail_start, s_reject_rate;
 static uint32_t s_dma_rate, s_codec_rate;
 static uint8_t s_codec_volume;
 static int s_unsafe_switches;
@@ -33,10 +35,22 @@ bool DMA_Reconfigure(uint32_t rate, uint8_t bits) {
     s_dma_rate = rate;
     return true;
 }
-bool DMA_StartTransfer(void *data, size_t len) { (void)data; (void)len; s_streaming = true; return true; }
+bool DMA_StartTransfer(void *data, size_t len) {
+    (void)data;
+    (void)len;
+    s_streaming = !s_fail_start;
+    return s_streaming;
+}
 void DMA_StopTransfer(void) { s_streaming = false; }
 void DMA_PauseTransfer(void) { s_streaming = false; }
-bool AudioCodec_Init(uint32_t rate, uint8_t bits) { (void)bits; s_codec_rate = rate; return true; }
+bool AudioCodec_Init(uint32_t rate, uint8_t bits) {
+    (void)bits;
+    if (s_reject_rate) {
+        return false;
+    }
+    s_codec_rate = rate;
+    return true;
+}
 bool AudioCodec_PowerUp(void) { s_powered = true; return true; }
 bool AudioCodec_PowerDown(void) { s_powered = false; return true; }
 bool AudioCodec_SetVolume(uint8_t percent) { s_codec_volume = percent; return true; }
@@ -70,6 +84,7 @@ static int16_t play_block(void) {
 
 void setUp(void) {
     s_streaming = s_powered = s_hardware_volume = false;
+    s_fail_start = s_reject_rate = false;
     s_unsafe_switches = 0;
     s_codec_volume = 0;
     TEST_ASSERT_TRUE(AudioPipeline_Init());
@@ -128,6 +143,30 @@ static void test_skip_while_paused_stays_paused(void) {
     TEST_ASSERT_FALSE(s_streaming);
     TEST_ASSERT_TRUE(AudioPipeline_Play());
     TEST_ASSERT_INT_WITHIN(2, 2000, play_block());
+}
+
+static void test_recover_after_partial_reconfigure_or_failed_start(void) {
+    TEST_ASSERT_TRUE(AudioPipeline_PlayTrack(1));
+    AudioPipelineConfig config = { .sample_rate = 48000u, .bit_depth = 16u };
+    TEST_ASSERT_FALSE(AudioPipeline_Configure(&config));
+    TEST_ASSERT_TRUE(s_streaming);
+    TEST_ASSERT_EQUAL_UINT32(44100, s_codec_rate);
+    s_reject_rate = true;
+    TEST_ASSERT_FALSE(AudioPipeline_Skip());
+    TEST_ASSERT_FALSE(s_streaming);
+    TEST_ASSERT_EQUAL_UINT32(48000, s_dma_rate);
+    TEST_ASSERT_EQUAL_UINT32(44100, s_codec_rate);
+
+    s_reject_rate = false;
+    s_fail_start = true;
+    TEST_ASSERT_FALSE(AudioPipeline_PlayTrack(0));
+    TEST_ASSERT_EQUAL_UINT32(44100, s_dma_rate);
+    TEST_ASSERT_FALSE(s_powered);
+    TEST_ASSERT_NULL(AudioBuffer_GetDecoder());
+
+    s_fail_start = false;
+    TEST_ASSERT_TRUE(AudioPipeline_Play());
+    TEST_ASSERT_INT_WITHIN(2, 1000, play_block());
 }
 
 static void test_library_plays_through_gaplessly_then_across_a_rate_change(void) {
@@ -273,6 +312,54 @@ static void test_mp3_decodes_to_its_full_length(void) {
     TEST_ASSERT_INT_WITHIN(1, 300, (int)(seconds + 0.5));
 }
 
+static void test_play_after_decoder_failure_stays_silent(void) {
+    const char *bad = MUSIC "/nuno_test_0.mp3";
+    damage(bad);
+    TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
+    MusicList list = MusicCatalog_List(MUSIC_LIST_TRACKS);
+    TEST_ASSERT_FALSE(AudioPipeline_PlayList(&list, 0));
+    TEST_ASSERT_FALSE(AudioPipeline_Seek(0));
+    bool started = AudioPipeline_Play();
+    remove(bad);
+    TEST_ASSERT_FALSE(started);
+    TEST_ASSERT_FALSE(s_streaming);
+    TEST_ASSERT_FALSE(s_powered);
+    TEST_ASSERT_NULL(AudioBuffer_GetDecoder());
+}
+
+static void test_flac_cleanup_after_open_and_truncated_metadata(void) {
+    const char *bad = "nuno_test_truncated.flac";
+    FILE *file = fopen(bad, "wb");
+    TEST_ASSERT_NOT_NULL(file);
+    /* FLAC signature and STREAMINFO header, missing its 34-byte payload. */
+    const uint8_t header[] = {'f', 'L', 'a', 'C', 0x80, 0, 0, 34};
+    TEST_ASSERT_EQUAL_UINT(1, fwrite(header, sizeof(header), 1, file));
+    fclose(file);
+    FormatDecoder *decoder = format_decoder_create();
+    TEST_ASSERT_NOT_NULL(decoder);
+    TEST_ASSERT_FALSE(format_decoder_open(decoder, bad));
+    remove(bad);
+    TEST_ASSERT_TRUE(format_decoder_open(decoder, MUSIC "/nuno_test_a.flac"));
+    format_decoder_close(decoder);
+    format_decoder_destroy(decoder);
+}
+
+static void test_remount_discards_a_preloaded_song(void) {
+    TEST_ASSERT_TRUE(AudioPipeline_Skip());
+    TEST_ASSERT_TRUE(AudioPipeline_Skip());
+    TEST_ASSERT_EQUAL(PIPELINE_STATE_STOPPED, AudioPipeline_GetState());
+    TEST_ASSERT_EQUAL_UINT(1, MusicLibrary_GetCurrentIndex());
+    TEST_ASSERT_TRUE(AudioPipeline_Stop());
+    TEST_ASSERT_NULL(AudioBuffer_GetDecoder());
+    TEST_ASSERT_EQUAL(BUFFER_STATE_EMPTY, AudioBuffer_GetState());
+    FileSystem_CloseFile();
+    MusicLibrary_Clear();
+    TEST_ASSERT_TRUE(MusicLibrary_Rescan(NULL, NULL));
+    TEST_ASSERT_TRUE(AudioPipeline_Play());
+    TEST_ASSERT_EQUAL_UINT(0, MusicLibrary_GetCurrentIndex());
+    TEST_ASSERT_INT_WITHIN(2, 1000, play_block());
+}
+
 int main(void) {
     UNITY_BEGIN();
     (void)mkdir(MUSIC, 0755);
@@ -283,11 +370,15 @@ int main(void) {
     RUN_TEST(test_skip_restarts_the_stream_on_the_new_track);
     RUN_TEST(test_skip_to_another_rate_reconfigures_everything);
     RUN_TEST(test_skip_while_paused_stays_paused);
+    RUN_TEST(test_recover_after_partial_reconfigure_or_failed_start);
     RUN_TEST(test_library_plays_through_gaplessly_then_across_a_rate_change);
     RUN_TEST(test_elapsed_time_belongs_to_the_track);
     RUN_TEST(test_queue_is_the_list_played_from);
     RUN_TEST(test_damaged_files_are_passed_over);
     RUN_TEST(test_mp3_behind_a_large_tag);
     RUN_TEST(test_mp3_decodes_to_its_full_length);
+    RUN_TEST(test_play_after_decoder_failure_stays_silent);
+    RUN_TEST(test_flac_cleanup_after_open_and_truncated_metadata);
+    RUN_TEST(test_remount_discards_a_preloaded_song);
     return UNITY_END();
 }

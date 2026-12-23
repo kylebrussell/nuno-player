@@ -22,6 +22,8 @@ void SdCard_Unmount(void);
 bool SdCard_OpenRaw(void);
 uint32_t SdCard_SectorCount(void); /* 0 if there is no card */
 bool SdCard_ReadRaw(void *buffer, uint32_t sector, uint32_t count);
+/* Writes wait for the card to finish programming. Sync rechecks before eject. */
 bool SdCard_WriteRaw(const void *buffer, uint32_t sector, uint32_t count);
+bool SdCard_SyncRaw(void);
 
 #endif /* NUNO_SD_CARD_H */

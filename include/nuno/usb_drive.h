@@ -18,7 +18,8 @@ bool UsbDrive_IsConfigured(void);
 bool UsbDrive_IsEjected(void);
 
 /* Let the computer at the card, which must be open with SdCard_OpenRaw(). When
- * taking it away this waits for a transfer in progress. */
+ * taking it away this waits for a transfer in progress. After a successful
+ * eject, sharing stays off until the next connection. */
 void UsbDrive_ShareCard(bool shared);
 
 #endif /* NUNO_USB_DRIVE_H */

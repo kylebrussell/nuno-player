@@ -41,17 +41,7 @@ bool SimAudio_PlayTrack(void *context, const MusicList *list, size_t row) {
         }
     }
 
-    if (!AudioPipeline_PlayList(list, row)) {
-        return false;
-    }
-
-    // Start streaming to the audio device
-    if (!DMA_StartTransfer(AudioBuffer_GetBuffer(), AUDIO_BUFFER_SIZE)) {
-        printf("DMA_StartTransfer failed\n");
-        return false;
-    }
-
-    return true;
+    return AudioPipeline_PlayList(list, row);
 }
 
 void SimAudio_Shutdown(void) {

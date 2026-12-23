@@ -31,21 +31,24 @@
 #include <string.h>
 
 /*
- * nuno-mini firmware. Four tasks:
+ * nuno-mini firmware. Five tasks:
  *
  *   AudioProd  decodes ahead of the DMA (audio_task.c)
+ *   Charger    sets the input current on each USB power change
  *   Input      reads the wheel and buttons every 10 ms while they are in use
  *   USB        serves the card to a computer (usb_drive.c)
  *   App        everything else: start-up, menus, screen, card, battery
  *
- * With the screen dark and nothing playing they all wait, and the processor
- * switches its clocks off until an input changes (sleep.c).
+ * On battery with the screen dark and nothing playing they all wait, and
+ * the processor switches its clocks off until an input changes (sleep.c).
  */
 
-#define APP_STACK_WORDS   (40u * 1024u / sizeof(StackType_t)) /* opens and decodes files */
-#define APP_PRIORITY      (tskIDLE_PRIORITY + 1)
-#define INPUT_STACK_WORDS (3u * 1024u / sizeof(StackType_t))
-#define INPUT_PRIORITY    (tskIDLE_PRIORITY + 2)
+#define APP_STACK_WORDS     (40u * 1024u / sizeof(StackType_t)) /* opens and decodes files */
+#define APP_PRIORITY        (tskIDLE_PRIORITY + 1)
+#define INPUT_STACK_WORDS   (3u * 1024u / sizeof(StackType_t))
+#define INPUT_PRIORITY      (tskIDLE_PRIORITY + 2)
+#define CHARGER_STACK_WORDS (2u * 1024u / sizeof(StackType_t))
+#define CHARGER_PRIORITY    (tskIDLE_PRIORITY + 2)
 
 #define INPUT_PERIOD_MS       10u
 #define WHEEL_SILENCE_MS      150u
@@ -66,6 +69,7 @@
 
 static TaskHandle_t s_app_task = NULL;
 static TaskHandle_t s_input_task = NULL;
+static TaskHandle_t s_charger_task = NULL;
 static atomic_uint s_edge_ms;      /* last change of any input */
 static atomic_uint s_plug_edge_ms; /* last change of the card slot or 5 V input */
 static atomic_uint s_last_activity_ms;
@@ -78,11 +82,27 @@ static void input_edge(uint8_t pin) {
     uint32_t now = HAL_GetTick();
     atomic_store(&s_edge_ms, now);
     vTaskNotifyGiveFromISR(s_input_task, &woken);
+    if (pin == PLATFORM_PIN_USB_POWER_N) {
+        vTaskNotifyGiveFromISR(s_charger_task, &woken);
+    }
     if (pin == PLATFORM_PIN_SD_DETECT_N || pin == PLATFORM_PIN_USB_POWER_N) {
         atomic_store(&s_plug_edge_ms, now);
         vTaskNotifyGiveFromISR(s_app_task, &woken);
     }
     portYIELD_FROM_ISR(woken);
+}
+
+/* Keep charging independent of prolonged card scans in the App task. The
+ * first notification follows Board_WatchInputs, then each power-good edge
+ * interrupts the timed wait, including edges during a previous update. */
+static void charger_task(void *parameters) {
+    (void)parameters;
+    TickType_t wait = portMAX_DELAY;
+    for (;;) {
+        bool changed = ulTaskNotifyTake(pdTRUE, wait) != 0u;
+        uint32_t wait_ms = Power_ServiceCharger(changed);
+        wait = wait_ms ? pdMS_TO_TICKS(wait_ms) : portMAX_DELAY;
+    }
 }
 
 /* --- Input task ------------------------------------------------------- */
@@ -446,6 +466,14 @@ static void start_up(void) {
     (void)platform_i2c_init();
     (void)Power_Init();
 
+    if (xTaskCreate(charger_task, "Charger", CHARGER_STACK_WORDS, NULL,
+                    CHARGER_PRIORITY, &s_charger_task) != pdPASS ||
+        xTaskCreate(input_task, "Input", INPUT_STACK_WORDS, NULL, INPUT_PRIORITY, &s_input_task) != pdPASS) {
+        Board_Fault();
+    }
+    Board_WatchInputs(input_edge);
+    xTaskNotifyGive(s_charger_task); /* cover any change before interrupts were enabled */
+
     initUIState(&s_ui);
     if (!Display_Init("nuno", NunoMini_GetProfile()) || !Screen_Init() ||
         !MenuRenderer_Init()) {
@@ -458,11 +486,9 @@ static void start_up(void) {
         show_message("AUDIO FAULT");
     }
 
-    if (!UsbDrive_Init() || !Sleep_Init() ||
-        xTaskCreate(input_task, "Input", INPUT_STACK_WORDS, NULL, INPUT_PRIORITY, &s_input_task) != pdPASS) {
+    if (!UsbDrive_Init() || !Sleep_Init()) {
         Board_Fault();
     }
-    Board_WatchInputs(input_edge);
 }
 
 /* Nothing is running that needs the clocks. */

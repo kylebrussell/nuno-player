@@ -66,6 +66,22 @@ static void test_dac_missing_or_wrong_chip(void) {
     TEST_ASSERT_FALSE(CS43131_Init(44100u));
 }
 
+static void test_dac_power_down_requires_confirmation_before_stopping_asp(void) {
+    for (int i = 0; i < 2; ++i) {
+        TEST_ASSERT_TRUE(CS43131_Init(44100u));
+        TEST_ASSERT_TRUE(CS43131_PowerUp());
+        g_fake_dac_pdn_timeout = (i == 0);
+        g_fake_dac_pdn_read_error = (i == 1);
+        TEST_ASSERT_FALSE(CS43131_PowerDown());
+        /* The last power write disabled HP only. Reset is held until Init. */
+        TEST_ASSERT_EQUAL_HEX8(0xB6, Fake_DacReg(CS43131_REG_PWDN_CTRL));
+        TEST_ASSERT_FALSE(Fake_GetPin(PLATFORM_PIN_DAC_RESET_N));
+        TEST_ASSERT_FALSE(CS43131_IsPoweredUp());
+        TEST_ASSERT_FALSE(CS43131_PowerUp());
+        TEST_ASSERT_FALSE(CS43131_SetSampleRate(48000u));
+    }
+}
+
 static void test_dac_jack_state(void) {
     bool present = false;
     TEST_ASSERT_TRUE(CS43131_Init(44100u));
@@ -250,6 +266,7 @@ static void test_display_window_is_centred_in_controller_memory(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dac_power_sequence); /* first: covers the uninitialised state */
+    RUN_TEST(test_dac_power_down_requires_confirmation_before_stopping_asp);
     RUN_TEST(test_dac_44k_runs_from_the_crystal);
     RUN_TEST(test_dac_output_is_limited_for_headphones);
     RUN_TEST(test_dac_moves_between_rate_families);

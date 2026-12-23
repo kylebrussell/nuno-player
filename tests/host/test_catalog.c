@@ -466,6 +466,33 @@ static void test_sample_music(void) {
     }
 }
 
+static void test_cache_distinguishes_folder_and_file(void) {
+    song(ROOT "/example.mp3", "One", "Author", "Title", NULL, "1");
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    TEST_ASSERT_EQUAL(0, mkdir(ROOT "/ex", 0755));
+    TEST_ASSERT_EQUAL(0, rename(ROOT "/example.mp3", ROOT "/ex/ample.mp3"));
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    TEST_ASSERT_EQUAL(0, s_hits);
+    MusicLibraryTrack track;
+    TEST_ASSERT_TRUE(MusicCatalog_GetTrack(0, &track));
+    TEST_ASSERT_EQUAL_STRING("ex", track.folder);
+    TEST_ASSERT_EQUAL_STRING("ample.mp3", track.filename);
+}
+
+static void test_artist_sorting_keeps_distinct_names(void) {
+    song(ROOT "/one.mp3", "One", "The Band", "Live", NULL, "1");
+    song(ROOT "/two.mp3", "Two", "Band", "Live", NULL, "2");
+    song(ROOT "/three.mp3", "Three", "Band", "The Live", NULL, "1");
+    TEST_ASSERT_TRUE(MusicCatalog_Scan(ROOT, NULL, NULL));
+    MusicList artists = MusicCatalog_List(MUSIC_LIST_ARTISTS);
+    ASSERT_ROWS(artists, "Band", "The Band");
+    MusicList band = MusicList_Open(&artists, 0);
+    ASSERT_ROWS(band, "All Songs", "Live", "The Live");
+    ASSERT_ROWS(MusicList_Open(&band, 0), "Two", "Three");
+    ASSERT_ROWS(MusicList_Open(&artists, 1), "Live");
+    ASSERT_ROWS(MusicCatalog_List(MUSIC_LIST_ALBUMS), "Live", "Live", "The Live");
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_id3_versions);
@@ -483,5 +510,7 @@ int main(void) {
     RUN_TEST(test_more_music_than_fits);
     RUN_TEST(test_empty_and_missing_folders);
     RUN_TEST(test_sample_music);
+    RUN_TEST(test_cache_distinguishes_folder_and_file);
+    RUN_TEST(test_artist_sorting_keeps_distinct_names);
     return UNITY_END();
 }

@@ -26,7 +26,7 @@ static void refill(int half) {
     while (written < HALF_WORDS) {
         if (s_offset >= AUDIO_BUFFER_SIZE) {
             if (!AudioBuffer_Done()) {
-                break; /* end of stream; keep the offset so this repeats */
+                break; /* stay silent until the next stream starts */
             }
             s_offset = 0u;
         }

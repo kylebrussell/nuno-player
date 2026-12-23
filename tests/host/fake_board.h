@@ -23,6 +23,8 @@ bool Fake_GetPin(PlatformPin pin);
 uint8_t Fake_DacReg(uint32_t reg);
 void Fake_DacSetReg(uint32_t reg, uint8_t value);
 extern bool g_fake_dac_missing;
+extern bool g_fake_dac_pdn_timeout;
+extern bool g_fake_dac_pdn_read_error;
 
 /* IQS7222A */
 uint16_t Fake_WheelReg(uint16_t reg);
@@ -31,6 +33,7 @@ void Fake_WheelOpenWindow(void);
 
 /* BQ25622 and MAX17048: plain register files */
 extern uint8_t g_fake_charger[64];
+extern bool g_fake_charger_write_error;
 extern uint8_t g_fake_gauge[64];
 
 #endif

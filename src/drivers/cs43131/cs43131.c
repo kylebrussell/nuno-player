@@ -164,7 +164,7 @@ bool CS43131_SupportsRate(uint32_t sample_rate) {
     return find_rate(sample_rate) != NULL;
 }
 
-bool CS43131_SetSampleRate(uint32_t sample_rate) {
+static bool set_sample_rate(uint32_t sample_rate) {
     const RateConfig *cfg = find_rate(sample_rate);
     if (!cfg || s_powered) {
         return false;
@@ -215,12 +215,19 @@ bool CS43131_SetSampleRate(uint32_t sample_rate) {
     return write_table(asp, sizeof(asp) / sizeof(asp[0]));
 }
 
-bool CS43131_Init(uint32_t sample_rate) {
+bool CS43131_SetSampleRate(uint32_t sample_rate) {
+    return s_ready && set_sample_rate(sample_rate);
+}
+
+static void hold_in_reset(void) {
+    platform_gpio_write(PLATFORM_PIN_DAC_RESET_N, false);
     s_ready = false;
     s_powered = false;
     s_pwdn = PDN_ALL;
+}
 
-    platform_gpio_write(PLATFORM_PIN_DAC_RESET_N, false);
+bool CS43131_Init(uint32_t sample_rate) {
+    hold_in_reset();
     platform_delay_ms(1u);
     platform_gpio_write(PLATFORM_PIN_DAC_RESET_N, true);
     platform_delay_ms(2u); /* 1.5 ms minimum before the first I2C access */
@@ -257,7 +264,7 @@ bool CS43131_Init(uint32_t sample_rate) {
     };
     if (!write_table(output, sizeof(output) / sizeof(output[0])) ||
         !apply_volume() ||
-        !CS43131_SetSampleRate(sample_rate)) {
+        !set_sample_rate(sample_rate)) {
         return false;
     }
 
@@ -276,11 +283,13 @@ bool CS43131_PowerUp(void) {
         !write_reg(CS43131_REG_POPFREE_2, 0x20u) ||
         !set_power((uint8_t)(s_pwdn & ~PDN_ASP)) ||
         !set_power((uint8_t)(s_pwdn & ~PDN_HP))) {
+        hold_in_reset();
         return false;
     }
     platform_delay_ms(12u);
     if (!write_reg(CS43131_REG_POPFREE_2, 0x00u) ||
         !write_reg(CS43131_REG_POPFREE_1, 0x00u)) {
+        hold_in_reset();
         return false;
     }
     s_powered = true;
@@ -294,15 +303,17 @@ bool CS43131_PowerDown(void) {
     if (!s_powered) {
         return true;
     }
+    /* DS1155F2 §4.1.9: disabling ASP before PDN_DONE can hang the DAC.
+     * If the sequence fails, only a fresh initialization can release reset. */
     if (!clear_and_unmask(INT_PDN_DONE) ||
-        !set_power((uint8_t)(s_pwdn | PDN_HP))) {
+        !set_power((uint8_t)(s_pwdn | PDN_HP)) ||
+        !wait_status(INT_PDN_DONE, 0u, 200u) ||
+        !set_power((uint8_t)(s_pwdn | PDN_ASP))) {
+        hold_in_reset();
         return false;
     }
-    /* The amplifier ramps down first. Carry on after the timeout: stopping the
-     * clocks early can only click, leaving the amplifier on drains the cell. */
-    (void)wait_status(INT_PDN_DONE, 0u, 200u);
     s_powered = false;
-    return set_power((uint8_t)(s_pwdn | PDN_ASP));
+    return true;
 }
 
 bool CS43131_IsPoweredUp(void) {

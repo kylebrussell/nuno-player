@@ -7,6 +7,7 @@
 /* TI BQ25622 single-cell charger with power path. */
 
 #define BQ25622_I2C_ADDR 0x6Bu
+#define BQ25622_DEFAULT_INPUT_MA 500u
 
 typedef enum {
     BQ25622_IDLE = 0,     /* not charging, or finished */
@@ -23,7 +24,7 @@ typedef struct {
     bool battery_too_hot;
 } BQ25622_Status;
 
-/* Identify the charger and set limits for the nuno-mini cell. */
+/* Identify the charger, limit the input to 500 mA and set the cell limits. */
 bool BQ25622_Init(void);
 
 /* The charger forgets this when the cable is unplugged, so set it on every

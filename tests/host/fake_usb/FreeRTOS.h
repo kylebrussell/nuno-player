@@ -1,7 +1,7 @@
 #ifndef FAKE_FREERTOS_H
 #define FAKE_FREERTOS_H
 
-/* Just enough of FreeRTOS to compile usb_drive.c for one thread. */
+/* The USB and SD drivers run in one thread here. */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,6 +14,9 @@ typedef StaticSemaphore_t *SemaphoreHandle_t;
 
 #define pdPASS           1
 #define pdTRUE           1
+#define pdFALSE          0
+#define pdMS_TO_TICKS(ms) (ms)
+#define portYIELD_FROM_ISR(woken) ((void)(woken))
 #define portMAX_DELAY    0xFFFFFFFFu
 #define tskIDLE_PRIORITY 0
 
@@ -24,11 +27,12 @@ static inline BaseType_t xTaskCreate(void (*code)(void *), const char *name, siz
     *task = task;
     return pdPASS;
 }
-static inline SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *storage) { *storage = 0; return storage; }
+static inline SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *storage) { *storage = 1; return storage; }
+static inline SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t *storage) { *storage = 0; return storage; }
 
-/* A second take would be a deadlock. */
-void fake_lock(StaticSemaphore_t *lock, int change);
-#define xSemaphoreTake(lock, ticks) fake_lock(lock, 1)
-#define xSemaphoreGive(lock)        fake_lock(lock, -1)
+void vTaskDelay(TickType_t ticks);
+BaseType_t xSemaphoreTake(SemaphoreHandle_t lock, TickType_t ticks);
+void xSemaphoreGive(SemaphoreHandle_t lock);
+#define xSemaphoreGiveFromISR(lock, woken) xSemaphoreGive(lock)
 
 #endif

@@ -114,6 +114,8 @@ The panel's front ends up about 2.1 mm above the board, 0.85 mm more than rev A.
 
 The firmware in this repository targets this board; the [main README](../README.md#firmware) covers building it. It compiles and links for the STM32U5A5, and its chip drivers are tested on a computer against models written from the datasheets. **It has never run on hardware.** Expect to check these first:
 
+- **USB input current.** With a low battery and a current-limited source advertising default USB current, measure VBUS current at startup and during a quick reconnect while scanning music. Check that firmware restores the 500 mA limit after each change on `CHG_PG_N`. [U3 resets this setting on disconnect](https://www.ti.com/lit/ds/symlink/bq25622.pdf#page=44), and R3 alone permits about 1.5 A before firmware takes control.
+- **microSD power.** On a cold start with a card inserted, trigger on `SD_PWR_EN` and scope `+3V3_SD` at C71. Check that the rail settles near 3.3 V before the first SD clock. C73 connects CT to VIN to set the rise time of [U10](https://www.ti.com/lit/ds/symlink/tps22917.pdf#page=15).
 - **Display orientation.** If the picture is upside down, change `MADCTL_LANDSCAPE` in `st7789.c` from 0xA0 to 0x60. Contrast is at the controller's defaults.
 - **Wheel threshold.** `TOUCH_THRESHOLD` in `iqs7222a.c` depends on the real wheel cap.
 - **Deep sleep** (`src/platform/sleep.c`). If the player freezes about a second after the screen goes dark, look here. ST's workarounds for this chip's known sleep faults (errata ES0553, 2.2.13 and 2.12.1) are in. To rule it out, make `Sleep_SuppressTicks()` return at once.

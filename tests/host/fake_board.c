@@ -6,7 +6,10 @@
 int g_fake_violations;
 const char *g_fake_violation;
 bool g_fake_dac_missing;
+bool g_fake_dac_pdn_timeout;
+bool g_fake_dac_pdn_read_error;
 uint8_t g_fake_charger[64];
+bool g_fake_charger_write_error;
 uint8_t g_fake_gauge[64];
 
 static uint32_t s_now_ms;
@@ -78,7 +81,7 @@ static void dac_write(uint32_t reg, uint8_t value) {
             if (value & 0x40u) violation("amplifier on before the serial port");
             if (*dac_slot(0x80032u) != 0x20u) violation("amplifier on without pop-free setup");
         }
-        if (hp_on && (value & 0x10u)) {
+        if (hp_on && (value & 0x10u) && !g_fake_dac_pdn_timeout) {
             *status |= 0x01u; /* power-down done */
         }
         if (hp_on && !(value & 0x10u) && (value & 0x40u)) {
@@ -179,9 +182,12 @@ void Fake_Reset(void) {
     g_fake_violations = 0;
     g_fake_violation = "";
     g_fake_dac_missing = false;
+    g_fake_dac_pdn_timeout = false;
+    g_fake_dac_pdn_read_error = false;
     s_now_ms = 1000u;
     memset(s_pins, 1, sizeof(s_pins));
     memset(g_fake_charger, 0, sizeof(g_fake_charger));
+    g_fake_charger_write_error = false;
     memset(g_fake_gauge, 0, sizeof(g_fake_gauge));
     s_pins[PLATFORM_PIN_DAC_RESET_N] = false;
     g_fake_charger[0x38] = 0x0Au;
@@ -241,7 +247,7 @@ bool platform_i2c_write(uint8_t addr, const uint8_t *data, size_t len) {
         return wheel_write(data, len);
     }
     uint8_t *file = register_file(addr);
-    if (!file) {
+    if (!file || (file == g_fake_charger && g_fake_charger_write_error)) {
         return false;
     }
     memcpy(&file[data[0]], &data[1], len - 1u);
@@ -254,6 +260,9 @@ bool platform_i2c_read(uint8_t addr, uint8_t *data, size_t len) {
     }
     *data = *dac_slot(s_dac_read_reg);
     if (s_dac_read_reg == 0xF0000u) {
+        if (g_fake_dac_pdn_read_error && (*data & 0x01u)) {
+            return false;
+        }
         *dac_slot(0xF0000u) = 0u; /* clears on read */
     }
     return true;

@@ -112,10 +112,13 @@ void UsbDrive_SetCable(bool present) {
     if (!s_task || atomic_load(&s_cable) == present) {
         return;
     }
+    xSemaphoreTake(s_card_lock, portMAX_DELAY);
+    s_shared = false;
     if (present) {
         atomic_store(&s_ejected, false);
     }
     atomic_store(&s_cable, present);
+    xSemaphoreGive(s_card_lock);
     if (present) {
         xTaskNotifyGive(s_task);
     }
@@ -131,7 +134,8 @@ bool UsbDrive_IsEjected(void) {
 
 void UsbDrive_ShareCard(bool shared) {
     xSemaphoreTake(s_card_lock, portMAX_DELAY);
-    s_shared = shared;
+    /* An eject can arrive while the App task is opening the card. */
+    s_shared = shared && atomic_load(&s_cable) && !atomic_load(&s_ejected);
     xSemaphoreGive(s_card_lock);
 }
 
@@ -152,7 +156,7 @@ static uint32_t sector_count(void) {
 }
 
 bool tud_msc_test_unit_ready_cb(uint8_t lun) {
-    if (atomic_load(&s_ejected) || sector_count() == 0u) {
+    if (sector_count() == 0u) {
         (void)tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3Au, 0x00u); /* no medium */
         return false;
     }
@@ -165,13 +169,28 @@ void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_siz
     *block_size = SECTOR_SIZE;
 }
 
-bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject) {
-    (void)lun;
-    (void)power_condition;
-    if (load_eject && !start) {
+static bool sync_card(uint8_t lun, bool eject) {
+    xSemaphoreTake(s_card_lock, portMAX_DELAY);
+    /* An empty drive can be ejected even before the App shares a card. */
+    bool ok = s_shared ? SdCard_SyncRaw() : eject;
+    if (ok && eject) {
+        s_shared = false;
         atomic_store(&s_ejected, true);
     }
-    return true;
+    if (!ok) {
+        if (!s_shared || !SdCard_Present()) {
+            (void)tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3Au, 0x00u);
+        } else {
+            (void)tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0Cu, 0x00u); /* write error */
+        }
+    }
+    xSemaphoreGive(s_card_lock);
+    return ok;
+}
+
+bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject) {
+    (void)power_condition;
+    return !load_eject || start || sync_card(lun, true);
 }
 
 /* A failed transfer always reaches the computer as "no card": TinyUSB does not pass
@@ -200,8 +219,8 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
 int32_t tud_msc_scsi_cb(uint8_t lun, const uint8_t command[16], void *buffer, uint16_t bufsize) {
     (void)buffer;
     (void)bufsize;
-    if (command[0] == 0x35u) { /* SYNCHRONIZE CACHE: every write has already reached the card */
-        return 0;
+    if (command[0] == 0x35u) { /* SYNCHRONIZE CACHE */
+        return sync_card(lun, false) ? 0 : -1;
     }
     (void)tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20u, 0x00u);
     return -1;

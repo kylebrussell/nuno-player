@@ -18,7 +18,7 @@
  * piece.
  */
 
-#define CATALOG_VERSION 1u
+#define CATALOG_VERSION 2u
 #define PATH_SIZE       512u
 #define MAX_DEPTH       8u
 #define MAX_TRACKS      65000u
@@ -179,8 +179,11 @@ static bool visit(void *context, const FileSystemEntry *entry) {
     track->folder = s_scan.folder;
     track->file = add_text(entry->name);
 
-    s_scan.key = hash(s_scan.key, text(track->folder), strlen(text(track->folder)));
-    s_scan.key = hash(s_scan.key, entry->name, strlen(entry->name));
+    /* Include both terminators so moving part of a filename into the folder
+     * changes the cache key even when the size and timestamp stay the same. */
+    const char *folder = text(track->folder);
+    s_scan.key = hash(s_scan.key, folder, strlen(folder) + 1u);
+    s_scan.key = hash(s_scan.key, entry->name, strlen(entry->name) + 1u);
     s_scan.key = hash(s_scan.key, &entry->size, sizeof(entry->size));
     s_scan.key = hash(s_scan.key, &entry->modified, sizeof(entry->modified));
 
@@ -238,15 +241,18 @@ static void read_track(Track *track) {
 
 /* --- Order ------------------------------------------------------------ */
 
-/* Like a record shop: ignore case, and file "The Beatles" under B. */
+/* File "The Beatles" under B, but keep "Band" and "The Band" distinct. */
+static const char *sort_key(const char *name) {
+    return strncasecmp(name, "the ", 4u) == 0 ? name + 4 : name;
+}
+
 static int compare_names(TextRef a, TextRef b) {
     if (a == b) {
         return 0;
     }
     const char *x = text(a), *y = text(b);
-    x += (strncasecmp(x, "the ", 4u) == 0) ? 4 : 0;
-    y += (strncasecmp(y, "the ", 4u) == 0) ? 4 : 0;
-    return strcasecmp(x, y);
+    int order = strcasecmp(sort_key(x), sort_key(y));
+    return order ? order : strcasecmp(x, y);
 }
 
 static int compare_tracks(const void *left, const void *right) {

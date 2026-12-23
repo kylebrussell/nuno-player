@@ -85,13 +85,22 @@ static bool card_on(void) {
 
 static bool wait_until_idle(void) {
     uint32_t start = HAL_GetTick();
-    while (HAL_SD_GetCardState(&s_sd) != HAL_SD_CARD_TRANSFER) {
+    while (SdCard_Present()) {
+        if (HAL_SD_GetCardState(&s_sd) == HAL_SD_CARD_TRANSFER) {
+            return true;
+        }
         if (HAL_GetTick() - start >= TIMEOUT_MS) {
             return false;
         }
         vTaskDelay(1u);
     }
-    return true;
+    return false;
+}
+
+static bool write_complete(void) {
+    /* The DMA interrupt can precede the end of card programming. A status
+     * command can also report an error even when the card is idle again. */
+    return wait_until_idle() && HAL_SD_GetError(&s_sd) == HAL_SD_ERROR_NONE;
 }
 
 static bool try_transfer(bool write, void *buffer, uint32_t sector, uint32_t count) {
@@ -102,7 +111,7 @@ static bool try_transfer(bool write, void *buffer, uint32_t sector, uint32_t cou
                    : HAL_SD_ReadBlocks_DMA(&s_sd, buffer, sector, count)) == HAL_OK &&
             xSemaphoreTake(s_done, pdMS_TO_TICKS(TIMEOUT_MS)) == pdTRUE &&
             HAL_SD_GetError(&s_sd) == HAL_SD_ERROR_NONE) {
-            return true;
+            return !write || write_complete();
         }
         (void)HAL_SD_Abort(&s_sd);
         if (!SdCard_Present()) {
@@ -234,7 +243,7 @@ void SdCard_Unmount(void) {
     (void)f_mount(NULL, "", 0u);
     s_mounted = false;
     if (s_raw) {
-        (void)wait_until_idle(); /* let the last write finish */
+        (void)wait_until_idle(); /* best effort if unplugged after a failed write */
         s_raw = false;
     }
     card_off();
@@ -264,4 +273,14 @@ bool SdCard_ReadRaw(void *buffer, uint32_t sector, uint32_t count) {
 
 bool SdCard_WriteRaw(const void *buffer, uint32_t sector, uint32_t count) {
     return s_raw && transfer(true, (void *)buffer, sector, count);
+}
+
+bool SdCard_SyncRaw(void) {
+    if (!s_raw) {
+        return false;
+    }
+    Sleep_Hold();
+    bool ok = write_complete();
+    Sleep_Release();
+    return ok;
 }
