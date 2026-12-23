@@ -26,6 +26,8 @@ static bool run(SimUsb *usb, uint32_t *size) {
         case 0x03:
             memset(usb->buffer, 0, 18);
             usb->buffer[0] = 0x70, usb->buffer[2] = usb->sense[0], usb->buffer[7] = 10, usb->buffer[12] = usb->sense[1];
+            memset(usb->sense, 0, sizeof(usb->sense));
+            usb->sense_requests++;
             *size = 18;
             return true;
         case 0x12:
@@ -37,6 +39,7 @@ static bool run(SimUsb *usb, uint32_t *size) {
         case 0x1B:
             *size = 0;
             if (cdb[4] == 2) {
+                usb->stage_at_eject = usb->status.stage;
                 if (usb->busy_ejects > 0) { usb->busy_ejects--; return fail(usb, 3, 0x0C); }
                 usb->ejected = true;
             }
@@ -51,18 +54,25 @@ static bool run(SimUsb *usb, uint32_t *size) {
             return true;
         case 0x28:
             if (!ready) return fail(usb, 2, 0x3A);
+            if (usb->fail_reads) { usb->fail_reads--; return fail(usb, 3, 0x11); }
             if (sector + count > usb->sectors || count * 512u != usb->size) return fail(usb, 5, 0x21);
             memcpy(usb->buffer, usb->image + sector * 512ull, count * 512u);
             *size = count * 512u;
             return true;
         case 0x2A:
             if (!ready) return fail(usb, 2, 0x3A);
+            if (usb->fail_writes) { usb->fail_writes--; return fail(usb, 3, 0x0C); }
             if (sector + count > usb->sectors || count * 512u != usb->size) return fail(usb, 5, 0x21);
             memcpy(usb->image + sector * 512ull, usb->buffer, count * 512u);
             usb->written += count;
             if (usb->gone_after_writes && usb->written >= usb->gone_after_writes) usb->gone = true;
             return true;
-        case 0x35: *size = 0; return ready || fail(usb, 2, 0x3A);
+        case 0x35:
+            *size = 0;
+            if (usb->sense[0]) return false; /* TinyUSB skips the player's callback */
+            usb->flushes++;
+            if (usb->fail_flushes) { usb->fail_flushes--; return fail(usb, 3, 0x0C); }
+            return ready || fail(usb, 2, 0x3A);
         case RIP_STATUS_COMMAND:
             if (usb->old_player || usb->size != sizeof(RipStatus)) return fail(usb, 5, 0x20);
             memcpy(&usb->status, usb->buffer, sizeof(RipStatus));
@@ -145,6 +155,7 @@ static bool clear_stall(void *context, bool in) {
 static bool reset(void *context) {
     SimUsb *usb = context;
     usb->resets++;
+    memset(usb->sense, 0, sizeof(usb->sense));
     usb->confused = false;
     usb->next = WANT_COMMAND;
     return !usb->gone;
@@ -156,6 +167,7 @@ void SimUsb_Init(SimUsb *usb) {
 }
 
 void SimUsb_PlugIn(SimUsb *usb) {
+    memset(usb->sense, 0, sizeof(usb->sense));
     usb->next = WANT_COMMAND;
     usb->stall_in = usb->stall_out = usb->confused = usb->ejected = usb->gone = false;
     usb->gone_after_writes = 0;

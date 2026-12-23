@@ -17,11 +17,14 @@ typedef struct SimUsb {
     bool old_player;          /* does not know the dock's own command */
     bool ejected, no_card, gone;
     unsigned busy_ejects;     /* refuse this many ejects first */
+    unsigned fail_reads, fail_writes, fail_flushes;
 
     unsigned trouble_every;   /* every so many transfers, one goes wrong */
 
     /* What happened. */
     unsigned transfers, resets, protocol_errors, told;
+    unsigned flushes, sense_requests;
+    uint8_t stage_at_eject;
     RipStatus status;         /* the last one */
     uint32_t written;         /* sectors */
     uint32_t gone_after_writes; /* it is pulled out after this many sectors; 0 = never */

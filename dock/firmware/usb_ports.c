@@ -2,6 +2,7 @@
 
 #include "front.h"
 #include "pins.h"
+#include "usb_job.h"
 
 #include "FreeRTOS.h"
 #include "semphr.h"
@@ -45,7 +46,7 @@ typedef struct {
     JobKind kind;
     void *data;
     uint32_t size;
-    _Atomic uint32_t job;          /* which one; answers to older ones do not count */
+    UsbJob job;
     PipeResult result;
     uint32_t moved;
     SemaphoreHandle_t done;
@@ -69,10 +70,7 @@ static Port *port_of(uint8_t address) {
 
 /* --- In the USB task -------------------------------------------------- */
 
-static void answer(Port *port, uint32_t job, PipeResult result, uint32_t moved) {
-    if (job != port->job) {
-        return;
-    }
+static void answer(Port *port, PipeResult result, uint32_t moved) {
     port->result = result;
     port->moved = moved;
     (void)xSemaphoreGive(port->done);
@@ -80,24 +78,29 @@ static void answer(Port *port, uint32_t job, PipeResult result, uint32_t moved) 
 
 static void transfer_done(tuh_xfer_t *xfer) {
     Port *port = port_of(xfer->daddr);
-    if (!port) {
+    if (!port || !UsbJob_Complete(&port->job, xfer->user_data)) {
         return;
     }
     PipeResult result = xfer->result == XFER_RESULT_SUCCESS ? PIPE_OK
                       : xfer->result == XFER_RESULT_STALLED ? PIPE_STALLED : PIPE_TROUBLE;
-    if (result == PIPE_OK && (port->kind == JOB_CLEAR_IN || port->kind == JOB_CLEAR_OUT) && xfer->user_data == port->job) {
+    if (result == PIPE_OK && (port->kind == JOB_CLEAR_IN || port->kind == JOB_CLEAR_OUT)) {
         /* Both ends start counting packets afresh. */
         (void)hcd_edpt_clear_stall(port->root, xfer->daddr, port->kind == JOB_CLEAR_IN ? port->in : port->out);
     }
-    answer(port, xfer->user_data, result, xfer->actual_len);
+    answer(port, result, xfer->actual_len);
 }
 
 static void start_job(void *parameter) {
     Port *port = parameter;
-    uint32_t job = port->job;
+    uint32_t job = UsbJob_Start(&port->job);
+    if (atomic_load(&port->job.cancelled)) {
+        return; /* timed out in the queue; the task will recover it */
+    }
     uint8_t address = port->address;
     if (address == 0u || port->arrivals != port->adopted) {
-        answer(port, job, PIPE_GONE, 0u);
+        if (UsbJob_Complete(&port->job, job)) {
+            answer(port, PIPE_GONE, 0u);
+        }
         return;
     }
     tuh_xfer_t xfer = { .daddr = address, .complete_cb = transfer_done, .user_data = job };
@@ -122,17 +125,8 @@ static void start_job(void *parameter) {
         xfer.setup = &request; /* copied at once */
         started = tuh_control_xfer(&xfer);
     }
-    if (!started) {
-        answer(port, job, PIPE_TROUBLE, 0u);
-    }
-}
-
-static void stop_job(void *parameter) {
-    Port *port = parameter;
-    uint8_t address = port->address;
-    if (address != 0u) {
-        uint8_t endpoint = port->kind == JOB_IN ? port->in : port->kind == JOB_OUT ? port->out : 0u;
-        (void)tuh_edpt_abort_xfer(address, endpoint);
+    if (!started && UsbJob_Complete(&port->job, job)) {
+        answer(port, PIPE_TROUBLE, 0u);
     }
 }
 
@@ -188,7 +182,10 @@ static void class_close(uint8_t address) {
     Port *port = port_of(address);
     if (port) {
         port->address = 0u;
-        answer(port, port->job, PIPE_GONE, 0u);
+        /* TinyUSB calls close before closing the controller endpoints. */
+        if (port->job.active) {
+            atomic_store(&port->job.cancelled, true);
+        }
     }
 }
 
@@ -201,16 +198,41 @@ const usbh_class_driver_t *usbh_app_driver_get_cb(uint8_t *count) {
     return &driver;
 }
 
-static void usb_task(void *parameters) {
-    (void)parameters;
+static void start_host(void) {
     const tusb_rhport_init_t init = { .role = TUSB_ROLE_HOST, .speed = TUSB_SPEED_HIGH };
     HAL_NVIC_SetPriority(OTG_HS_IRQn, IRQ_PRIORITY_USB, 0u);
     if (!tusb_init(0u, &init)) {
         Board_Fault();
     }
     HAL_GPIO_WritePin(PIN_HUB_RESET_N, GPIO_PIN_SET);
+}
+
+/* TinyUSB 0.21's DWC2 abort requests a halt but doesn't wait for it. On a
+ * timeout or mid-transfer detach reset the host outside tuh_task_ext, so no
+ * queued event can pick up a later transfer's callback. Both drives re-enumerate. */
+static void reset_host(void) {
+    HAL_GPIO_WritePin(PIN_HUB_RESET_N, GPIO_PIN_RESET);
+    if (!tusb_deinit(0u)) { /* waits for AHB idle, resets the core and deletes the event queues */
+        Board_Fault();
+    }
+    __HAL_RCC_USB_OTG_HS_FORCE_RESET();
+    __DSB();
+    __HAL_RCC_USB_OTG_HS_RELEASE_RESET();
+    HAL_NVIC_ClearPendingIRQ(OTG_HS_IRQn);
+    start_host();
+}
+
+static void usb_task(void *parameters) {
+    (void)parameters;
+    start_host();
     for (;;) {
         tuh_task_ext(20u, false);
+        for (unsigned i = 0; i < PORTS; i++) {
+            Port *port = &s_ports[i];
+            if (UsbJob_Recover(&port->job, reset_host)) {
+                answer(port, PIPE_GONE, 0u);
+            }
+        }
     }
 }
 
@@ -222,17 +244,18 @@ void OTG_HS_IRQHandler(void) {
 
 static PipeResult do_job(Port *port, JobKind kind, void *data, uint32_t size, uint32_t *moved, uint32_t timeout_ms) {
     Front_Alive();
-    port->job++;
-    (void)xSemaphoreTake(port->done, 0u);
+    atomic_store(&port->job.cancelled, false);
     port->kind = kind;
     port->data = data;
     port->size = size;
     usbh_defer_func(start_job, port, false);
     if (xSemaphoreTake(port->done, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
-        usbh_defer_func(stop_job, port, false);
-        vTaskDelay(pdMS_TO_TICKS(10u)); /* it needs a moment to let go of the buffer */
-        port->job++;
-        return PIPE_TROUBLE;
+        atomic_store(&port->job.cancelled, true);
+        /* A completion may already be on its way. Otherwise the USB task
+         * releases us only after the controller and event queues are reset. */
+        if (xSemaphoreTake(port->done, pdMS_TO_TICKS(CONTROL_MS)) != pdTRUE) {
+            Board_Fault(); /* never return memory that DMA might still own */
+        }
     }
     if (moved) {
         *moved = port->moved;

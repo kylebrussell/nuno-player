@@ -35,10 +35,12 @@ add_library(freertos STATIC
 target_include_directories(freertos SYSTEM PUBLIC
     "${CONFIG_DIR}" "${FREERTOS_DIR}/include" "${FREERTOS_DIR}/portable/GCC/ARM_CM33_NTZ/non_secure")
 
+include("${CMAKE_CURRENT_LIST_DIR}/usb_dwc2.cmake")
 add_library(tinyusb STATIC
     "${TINYUSB_DIR}/tusb.c" "${TINYUSB_DIR}/common/tusb_fifo.c"
     "${TINYUSB_DIR}/host/usbh.c" "${TINYUSB_DIR}/host/hub.c"
-    "${TINYUSB_DIR}/portable/synopsys/dwc2/hcd_dwc2.c" "${TINYUSB_DIR}/portable/synopsys/dwc2/dwc2_common.c")
+    "${DOCK_DWC2_SOURCE}" "${DOCK_DWC2_DIR}/dwc2_common.c")
+target_include_directories(tinyusb PRIVATE "${DOCK_DWC2_DIR}")
 target_include_directories(tinyusb SYSTEM PUBLIC "${CONFIG_DIR}" "${TINYUSB_DIR}")
 target_link_libraries(tinyusb PUBLIC freertos stm32u5)
 
