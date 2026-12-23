@@ -21,7 +21,7 @@ There is a board design and firmware for it, but no hardware has been built yet.
 | Processor | STM32U5A5ZJ (Cortex-M33, 160 MHz) | `src/platform/` |
 | DAC and headphone amp | CS43131 | `src/drivers/cs43131/` |
 | Display | ER-TFT1.69-3, 280 x 240 colour (ST7789) | `src/drivers/st7789/` |
-| Click wheel | IQS7222A, plus five buttons and a hold switch | `src/drivers/iqs7222a/`, `src/core/input/` |
+| Click Wheel | an original one, from a second-generation iPod mini | `src/drivers/apple_wheel/`, `src/core/input/` |
 | Charger | BQ25622 | `src/drivers/bq25622/` |
 | Fuel gauge | MAX17048 | `src/drivers/max17048/` |
 | Storage | microSD, FAT32 or exFAT | `src/platform/sd_card.c` |
@@ -71,11 +71,13 @@ High-resolution files reach the DAC at their own rate. 32-bit and floating-point
 | Next, Previous | change song | change song; Previous restarts it first |
 | Hold Next, Previous | move through the song | move through the song |
 | Play | play or pause; plays the chosen row if nothing is loaded | play or pause |
-| Hold Play | switch off (2.5 s) or on (1 s) | the same |
+| Hold Play | switch off (2.5 s) | the same |
+
+Any button switches the player on, and so does plugging it in or sliding Hold off. While Hold is on, the wheel and buttons do nothing.
 
 **Settings:** shuffle (songs or albums), repeat, volume limit, backlight timer, brightness, equaliser, Sound Check (plays songs equally loud, if their tags say how), and three colour schemes. They survive a power-off, and so do the song, its position and the On-The-Go list.
 
-**Power:** the screen goes dark after 15 seconds unless you change that; any button or the wheel wakes it. Pulling out the headphones pauses. With the screen dark and nothing playing the processor stops its clocks to save power. After 10 idle minutes on battery the player switches itself off.
+**Power:** the screen goes dark after 15 seconds unless you change that; any button or the wheel wakes it. Pulling out the headphones pauses. With the screen dark and nothing playing the processor stops its clocks to save power. After 10 idle minutes on battery the player switches itself off. If it ever freezes, it restarts by itself within about two minutes.
 
 ## Tests
 
