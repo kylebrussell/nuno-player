@@ -13,3 +13,18 @@
 [submodule "external/FreeRTOS"]
 	path = external/FreeRTOS
 	url = https://github.com/FreeRTOS/FreeRTOS-Kernel.git
+[submodule "external/stm32u5xx_hal_driver"]
+	path = external/stm32u5xx_hal_driver
+	url = https://github.com/STMicroelectronics/stm32u5xx-hal-driver.git
+[submodule "external/cmsis_device_u5"]
+	path = external/cmsis_device_u5
+	url = https://github.com/STMicroelectronics/cmsis-device-u5.git
+[submodule "external/cmsis_core"]
+	path = external/cmsis_core
+	url = https://github.com/STMicroelectronics/cmsis-core.git
+[submodule "external/fatfs"]
+	path = external/fatfs
+	url = https://github.com/STMicroelectronics/stm32-mw-fatfs.git
+[submodule "external/tinyusb"]
+	path = external/tinyusb
+	url = https://github.com/hathach/tinyusb.git

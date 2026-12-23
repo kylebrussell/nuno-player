@@ -1,0 +1,36 @@
+#ifndef FAKE_BOARD_H
+#define FAKE_BOARD_H
+
+#include "nuno/platform.h"
+
+#include <stdint.h>
+
+/*
+ * Stand-in for the nuno-mini board: implements platform.h with small models of
+ * the chips on its I2C buses. The models follow the datasheets, including the
+ * parts that bite (status bits that clear on read, the wheel controller's
+ * communication windows), and count protocol violations.
+ */
+
+void Fake_Reset(void);
+extern int g_fake_violations;
+extern const char *g_fake_violation; /* the first one */
+
+void Fake_SetPin(PlatformPin pin, bool level);
+bool Fake_GetPin(PlatformPin pin);
+
+/* CS43131 */
+uint8_t Fake_DacReg(uint32_t reg);
+void Fake_DacSetReg(uint32_t reg, uint8_t value);
+extern bool g_fake_dac_missing;
+
+/* IQS7222A */
+uint16_t Fake_WheelReg(uint16_t reg);
+void Fake_WheelSetReg(uint16_t reg, uint16_t value);
+void Fake_WheelOpenWindow(void);
+
+/* BQ25622 and MAX17048: plain register files */
+extern uint8_t g_fake_charger[64];
+extern uint8_t g_fake_gauge[64];
+
+#endif

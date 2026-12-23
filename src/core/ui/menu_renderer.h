@@ -34,6 +34,13 @@ void MenuRenderer_StartTransition(MenuType from, MenuType to, uint32_t currentTi
 void MenuRenderer_Render(const UIState* state, uint32_t currentTime);
 
 /**
+ * @brief Fill the screen with a few centred lines instead of a menu
+ * @param lines Lines of text; empty ones leave a gap
+ * @param count Number of lines
+ */
+void MenuRenderer_RenderMessage(const char *const *lines, size_t count);
+
+/**
  * @brief Check if any animations are currently active
  * @return true if animations are in progress, false otherwise
  */

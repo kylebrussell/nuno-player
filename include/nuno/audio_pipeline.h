@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "nuno/music_catalog.h"
+
 #define SAMPLE_RATE 44100  // or whatever your sample rate is
 
 // Pipeline state enumeration
@@ -55,6 +57,14 @@ bool AudioPipeline_Skip(void);
 bool AudioPipeline_Previous(void);
 
 bool AudioPipeline_PlayTrack(size_t track_index);
+
+/**
+ * @brief Make a list of songs the queue and play from one of its rows
+ * @param list A playable list from the music catalog
+ * @param track_index Row to start from
+ * @return true if playback started, false otherwise
+ */
+bool AudioPipeline_PlayList(const MusicList *list, size_t track_index);
 
 /**
  * @brief Set audio volume

@@ -7,6 +7,7 @@
 #include "nuno/audio_buffer.h"
 #include "nuno/dma.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 typedef enum {
@@ -62,10 +63,10 @@ static bool applyButtonEvent(UIState *state, uint8_t button) {
     switch (button) {
         case BUTTON_CENTER: {
             MenuType previousMenu = state->currentMenuType;
-            uint8_t previousIndex = state->currentMenu.selectedIndex;
+            uint8_t previousDepth = state->navigationDepth;
             selectMenuItem(state);
             changed = (state->currentMenuType != previousMenu) ||
-                      (state->currentMenu.selectedIndex != previousIndex);
+                      (state->navigationDepth != previousDepth);
             break;
         }
         case BUTTON_MENU: {
@@ -94,37 +95,50 @@ static bool applyButtonEvent(UIState *state, uint8_t button) {
         case BUTTON_NEXT: {
             bool skipped = AudioPipeline_Skip();
             if (skipped) {
-                const MusicLibraryTrack *track = MusicLibrary_GetCurrentTrack();
-                if (track) {
-                    updateTrackInfo(state, track->title, track->artist, track->album);
-                }
-                state->isPlaying = (AudioPipeline_GetState() == PIPELINE_STATE_PLAYING);
+                (void)updateNowPlaying(state);
             }
-            MenuType previousMenu = state->currentMenuType;
             navigateToMenu(state, MENU_NOW_PLAYING);
             changed = true;
-            (void)previousMenu;
             break;
         }
         case BUTTON_PREV: {
             bool went_prev = AudioPipeline_Previous();
             if (went_prev) {
-                const MusicLibraryTrack *track = MusicLibrary_GetCurrentTrack();
-                if (track) {
-                    updateTrackInfo(state, track->title, track->artist, track->album);
-                }
-                state->isPlaying = (AudioPipeline_GetState() == PIPELINE_STATE_PLAYING);
+                (void)updateNowPlaying(state);
             }
-            MenuType previousMenu = state->currentMenuType;
             navigateToMenu(state, MENU_NOW_PLAYING);
             changed = true;
-            (void)previousMenu;
             break;
         }
         default:
             break;
     }
     return changed;
+}
+
+/* A long list needs more than one row per step. As long as the wheel keeps
+ * turning the same way, the steps grow, up to a fiftieth of the list. */
+#define SCROLL_STREAK_MS    120U  /* a longer pause starts again at one row */
+#define SCROLL_STREAK_STEPS 12    /* steps before each doubling */
+
+static int scrollRows(const UIState *state, int8_t direction, uint32_t timestamp) {
+    static uint32_t lastTimestamp;
+    static int streak;
+    if (timestamp - lastTimestamp > SCROLL_STREAK_MS || (streak > 0) != (direction > 0)) {
+        streak = 0;
+    }
+    lastTimestamp = timestamp;
+    streak += (direction > 0) ? 1 : -1;
+
+    int limit = state->currentMenu.itemCount / 50;
+    int rows = 1;
+    for (int steps = abs(streak); steps > SCROLL_STREAK_STEPS && rows < limit; steps -= SCROLL_STREAK_STEPS) {
+        rows *= 2;
+    }
+    if (rows > limit && limit > 0) {
+        rows = limit;
+    }
+    return (direction > 0) ? rows : -rows;
 }
 
 static bool applyRotationEvent(UIState *state, int8_t direction, uint32_t timestamp) {
@@ -147,14 +161,10 @@ static bool applyRotationEvent(UIState *state, int8_t direction, uint32_t timest
         return true;
     }
 
-    uint8_t previousIndex = state->currentMenu.selectedIndex;
-    uint8_t previousOffset = state->currentMenu.scrollOffset;
+    uint16_t previousIndex = state->currentMenu.selectedIndex;
+    uint16_t previousOffset = state->currentMenu.scrollOffset;
 
-    if (direction > 0) {
-        scrollDown(state);
-    } else {
-        scrollUp(state);
-    }
+    scrollBy(state, scrollRows(state, direction, timestamp));
 
     bool changed = (state->currentMenu.selectedIndex != previousIndex) ||
                    (state->currentMenu.scrollOffset != previousOffset);
@@ -176,11 +186,18 @@ bool processUIEvents(UIState* state, uint32_t currentTime) {
 
     // Gapless playback advances the library on the audio thread; reflect the
     // new track in the UI when the pipeline signals a transition.
-    if (AudioPipeline_ConsumeTrackChanged()) {
-        const MusicLibraryTrack *track = MusicLibrary_GetCurrentTrack();
-        if (track) {
-            updateTrackInfo(state, track->title, track->artist, track->album);
-        }
+    bool trackChanged = AudioPipeline_ConsumeTrackChanged();
+
+    // The stream ran dry: either the library is finished, or the next track
+    // needs a different sample rate and could not be joined on seamlessly.
+    if (AudioPipeline_GetState() == PIPELINE_STATE_PLAYING &&
+        AudioBuffer_GetState() == BUFFER_STATE_END_OF_STREAM) {
+        AudioPipeline_HandleEndOfFile();
+        trackChanged = true;
+    }
+
+    if (trackChanged) {
+        (void)updateNowPlaying(state);
         changed = true;
     }
 
@@ -210,11 +227,12 @@ void updatePlaybackInfo(UIState* state,
         return;
     }
 
-    bool timeChanged = (state->currentTrackTime != currentTime);
+    bool timeChanged = (state->currentTrackTime != currentTime) ||
+                       (state->totalTrackTime != totalTime);
     bool playStateChanged = (state->isPlaying != isPlaying);
 
     state->currentTrackTime = currentTime;
-    state->totalTrackTime = totalTime ? totalTime : state->totalTrackTime;
+    state->totalTrackTime = totalTime;
     state->isPlaying = isPlaying;
 
     // Refresh Now Playing view if displaying and something changed
@@ -250,6 +268,30 @@ void updateTrackInfo(UIState* state,
     if (state->currentMenuType == MENU_NOW_PLAYING) {
         refreshNowPlayingView(state);
     }
+}
+
+bool updateNowPlaying(UIState* state) {
+    const MusicLibraryTrack *track = MusicLibrary_GetCurrentTrack();
+    if (!state || !track) {
+        return false;
+    }
+
+    bool playing = AudioPipeline_GetState() == PIPELINE_STATE_PLAYING;
+    uint32_t elapsed = AudioBuffer_GetTrackSeconds();
+    uint16_t seconds = (uint16_t)(elapsed < UINT16_MAX ? elapsed : UINT16_MAX);
+    uint16_t total = (uint16_t)track->duration_seconds;
+    bool newTrack = strncmp(state->currentTrackTitle, track->title, MAX_TITLE_LENGTH - 1) != 0 ||
+                    strncmp(state->currentArtist, track->artist, MAX_TITLE_LENGTH - 1) != 0 ||
+                    strncmp(state->currentAlbum, track->album, MAX_TITLE_LENGTH - 1) != 0;
+    if (!newTrack && seconds == state->currentTrackTime && total == state->totalTrackTime &&
+        playing == state->isPlaying) {
+        return false;
+    }
+    if (newTrack) {
+        updateTrackInfo(state, track->title, track->artist, track->album);
+    }
+    updatePlaybackInfo(state, seconds, total, playing);
+    return true;
 }
 
 void updateVolume(UIState* state, uint8_t volume) {

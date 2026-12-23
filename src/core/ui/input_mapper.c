@@ -3,44 +3,54 @@
 #include "nuno/input.h"
 #include "ui_tasks.h"
 
+#include <stdatomic.h>
+
 #define INPUT_EVENT_QUEUE_CAPACITY 32U
 
+/*
+ * Single producer (the input task), single consumer (the UI task). Each index is
+ * written by one side only, so no lock is needed. That is also why a full queue
+ * drops the new event rather than the oldest: the oldest is the consumer's.
+ */
 static struct {
     InputEvent events[INPUT_EVENT_QUEUE_CAPACITY];
-    uint8_t head;
-    uint8_t tail;
-} inputQueue = {0};
+    atomic_uint_fast8_t head;
+    atomic_uint_fast8_t tail;
+} inputQueue;
 
 bool Input_PushEvent(const InputEvent *event) {
     if (!event) {
         return false;
     }
 
-    uint8_t next_head = (uint8_t)((inputQueue.head + 1U) % INPUT_EVENT_QUEUE_CAPACITY);
-    if (next_head == inputQueue.tail) {
-        inputQueue.tail = (uint8_t)((inputQueue.tail + 1U) % INPUT_EVENT_QUEUE_CAPACITY);
+    uint_fast8_t head = atomic_load_explicit(&inputQueue.head, memory_order_relaxed);
+    uint_fast8_t next_head = (uint_fast8_t)((head + 1U) % INPUT_EVENT_QUEUE_CAPACITY);
+    if (next_head == atomic_load_explicit(&inputQueue.tail, memory_order_acquire)) {
+        return false;
     }
 
-    inputQueue.events[inputQueue.head] = *event;
-    inputQueue.head = next_head;
+    inputQueue.events[head] = *event;
+    atomic_store_explicit(&inputQueue.head, next_head, memory_order_release);
     return true;
 }
 
 bool Input_PopEvent(InputEvent *event) {
-    if (!event || inputQueue.head == inputQueue.tail) {
+    uint_fast8_t tail = atomic_load_explicit(&inputQueue.tail, memory_order_relaxed);
+    if (!event || tail == atomic_load_explicit(&inputQueue.head, memory_order_acquire)) {
         return false;
     }
 
-    *event = inputQueue.events[inputQueue.tail];
-    inputQueue.tail = (uint8_t)((inputQueue.tail + 1U) % INPUT_EVENT_QUEUE_CAPACITY);
+    *event = inputQueue.events[tail];
+    atomic_store_explicit(&inputQueue.tail,
+                          (uint_fast8_t)((tail + 1U) % INPUT_EVENT_QUEUE_CAPACITY),
+                          memory_order_release);
     return true;
 }
 
 size_t Input_GetPendingCount(void) {
-    if (inputQueue.head >= inputQueue.tail) {
-        return (size_t)(inputQueue.head - inputQueue.tail);
-    }
-    return (size_t)(INPUT_EVENT_QUEUE_CAPACITY - (inputQueue.tail - inputQueue.head));
+    uint_fast8_t head = atomic_load(&inputQueue.head);
+    uint_fast8_t tail = atomic_load(&inputQueue.tail);
+    return (size_t)((head + INPUT_EVENT_QUEUE_CAPACITY - tail) % INPUT_EVENT_QUEUE_CAPACITY);
 }
 
 static uint8_t map_zone_to_button(InputTapZone zone) {

@@ -1,32 +1,29 @@
 #include "ui_state.h"
 #include "menu_items.h"
 
-#include "nuno/music_catalog.h"
-
 #include <string.h>
 #include <stdio.h>
 
-typedef struct {
-    const char *title;
-    const char **items;
-    uint8_t count;
-} MenuDefinition;
-
-static void populateMenu(UIState *state, MenuType type);
+static void populateMenu(UIState *state, const MenuPlace *place);
 static void pushMenu(UIState *state, MenuType type);
+static void pushList(UIState *state, const char *title, MusicList list);
+
+static void copyText(char *out, size_t size, const char *text) {
+    strncpy(out, text, size - 1);
+    out[size - 1] = '\0';
+}
 
 /* Append one entry to a menu being built, respecting MAX_MENU_ITEMS. */
 static void addMenuItem(UIState *state, const char *text,
                         bool selectable, MenuType submenu) {
-    uint8_t i = state->currentMenu.itemCount;
+    uint16_t i = state->currentMenu.itemCount;
     if (i >= MAX_MENU_ITEMS) {
         return;
     }
-    strncpy(state->currentMenu.items[i].text, text, MAX_ITEM_LENGTH - 1);
-    state->currentMenu.items[i].text[MAX_ITEM_LENGTH - 1] = '\0';
+    copyText(state->currentMenu.items[i].text, MAX_ITEM_LENGTH, text);
     state->currentMenu.items[i].selectable = selectable;
     state->currentMenu.items[i].submenu = submenu;
-    state->currentMenu.itemCount = (uint8_t)(i + 1);
+    state->currentMenu.itemCount = (uint16_t)(i + 1);
 }
 
 void UIState_SetPlaybackHandler(UIState *state,
@@ -40,6 +37,15 @@ void UIState_SetPlaybackHandler(UIState *state,
     state->playTrackContext = context;
 }
 
+static void clearTrack(UIState *state) {
+    copyText(state->currentTrackTitle, MAX_TITLE_LENGTH, "Nothing Playing");
+    state->currentArtist[0] = '\0';
+    state->currentAlbum[0] = '\0';
+    state->currentTrackTime = 0;
+    state->totalTrackTime = 0;
+    state->isPlaying = false;
+}
+
 void initUIState(UIState *state) {
     if (!state) {
         return;
@@ -48,118 +54,123 @@ void initUIState(UIState *state) {
     memset(state, 0, sizeof(UIState));
     state->batteryLevel = 85;
     state->volume = 50;
-    state->totalTrackTime = 300;
-    if (g_music_library_track_count > 0U) {
-        const MusicLibraryTrack *initialTrack = &g_music_library_tracks[0];
-        strncpy(state->currentTrackTitle, initialTrack->title, MAX_TITLE_LENGTH - 1);
-        strncpy(state->currentArtist, initialTrack->artist, MAX_TITLE_LENGTH - 1);
-        strncpy(state->currentAlbum, initialTrack->album, MAX_TITLE_LENGTH - 1);
-    } else {
-        strncpy(state->currentTrackTitle, "Now Playing", MAX_TITLE_LENGTH - 1);
-        strncpy(state->currentArtist, "Artist", MAX_TITLE_LENGTH - 1);
-        state->currentAlbum[0] = '\0';
-    }
-
-    state->navigationDepth = 0;
-    state->playTrackHandler = NULL;
-    state->playTrackContext = NULL;
+    clearTrack(state);
     pushMenu(state, MENU_MAIN);
 }
 
+static void playRow(UIState *state, size_t row) {
+    const MusicList list = state->currentMenu.list;
+    if (!state->playTrackHandler ||
+        !state->playTrackHandler(state->playTrackContext, &list, row)) {
+        return;
+    }
+
+    MusicLibraryTrack track;
+    if (MusicCatalog_GetTrack(MusicList_Track(&list, row), &track)) {
+        copyText(state->currentTrackTitle, MAX_TITLE_LENGTH, track.title);
+        copyText(state->currentArtist, MAX_TITLE_LENGTH, track.artist);
+        copyText(state->currentAlbum, MAX_TITLE_LENGTH, track.album);
+        state->totalTrackTime = (uint16_t)track.duration_seconds;
+        state->currentTrackTime = 0;
+    }
+    state->isPlaying = true;
+    pushMenu(state, MENU_NOW_PLAYING);
+}
+
 void selectMenuItem(UIState *state) {
-    printf("selectMenuItem called, menuType=%d, selectedIndex=%d\n",
-           state->currentMenuType, state->currentMenu.selectedIndex);
-
     if (!state || state->currentMenu.itemCount == 0) {
-        printf("Early return: invalid state or empty menu\n");
         return;
     }
 
-    MenuItem *item = &state->currentMenu.items[state->currentMenu.selectedIndex];
-    if (!item->selectable) {
-        printf("Item not selectable\n");
-        return;
-    }
-
-    bool playback_started = false;
-
-    if (state->currentMenuType == MENU_SONGS) {
-        printf("In MENU_SONGS, selectedIndex=%d, track_count=%zu\n",
-               state->currentMenu.selectedIndex, g_music_library_track_count);
-
-        size_t selectedIndex = state->currentMenu.selectedIndex;
-        if (selectedIndex < g_music_library_track_count) {
-            const MusicLibraryTrack *track = &g_music_library_tracks[selectedIndex];
-            printf("Selected track: %s by %s\n", track->title, track->artist);
-
-            strncpy(state->currentTrackTitle, track->title, MAX_TITLE_LENGTH - 1);
-            state->currentTrackTitle[MAX_TITLE_LENGTH - 1] = '\0';
-            strncpy(state->currentArtist, track->artist, MAX_TITLE_LENGTH - 1);
-            state->currentArtist[MAX_TITLE_LENGTH - 1] = '\0';
-            strncpy(state->currentAlbum, track->album, MAX_TITLE_LENGTH - 1);
-            state->currentAlbum[MAX_TITLE_LENGTH - 1] = '\0';
+    uint16_t index = state->currentMenu.selectedIndex;
+    if (state->currentMenuType == MENU_LIST) {
+        const MusicList list = state->currentMenu.list;
+        if (list.count == 0U) {
+            return; /* the row that says there is no music */
         }
-
-        if (state->playTrackHandler) {
-            printf("Calling playTrackHandler with index %zu\n", selectedIndex);
-            playback_started = state->playTrackHandler(state->playTrackContext, selectedIndex);
-            printf("Playback started: %s\n", playback_started ? "YES" : "NO");
+        if (MusicList_IsPlayable(&list)) {
+            playRow(state, index);
         } else {
-            printf("No playTrackHandler set\n");
+            pushList(state, MusicList_Text(&list, index), MusicList_Open(&list, index));
         }
-    } else {
-        printf("Not in MENU_SONGS, menuType=%d\n", state->currentMenuType);
+        return;
     }
 
-    if (item->submenu != state->currentMenuType) {
-        pushMenu(state, item->submenu);
+    const MenuItem item = state->currentMenu.items[index];
+    if (!item.selectable) {
+        return;
+    }
+    if (item.submenu == MENU_LIST) {
+        pushList(state, item.text, MusicCatalog_List(item.list));
+    } else if (item.submenu != state->currentMenuType) {
+        pushMenu(state, item.submenu);
+    }
+}
+
+void scrollBy(UIState *state, int rows) {
+    if (!state || state->currentMenu.itemCount == 0) {
+        return;
     }
 
-    if (playback_started) {
-        state->isPlaying = true;
+    Menu *menu = &state->currentMenu;
+    int selected = (int)menu->selectedIndex + rows;
+    if (selected < 0) {
+        selected = 0;
+    } else if (selected >= (int)menu->itemCount) {
+        selected = (int)menu->itemCount - 1;
+    }
+    menu->selectedIndex = (uint16_t)selected;
+
+    int visibleSlots = (DISPLAY_HEIGHT - EDGE_INSET - TITLE_BAR_HEIGHT) / ITEM_HEIGHT;
+    if (visibleSlots < 1) {
+        visibleSlots = 1;
+    }
+    if (selected < (int)menu->scrollOffset) {
+        menu->scrollOffset = (uint16_t)selected;
+    } else if (selected >= (int)menu->scrollOffset + visibleSlots) {
+        menu->scrollOffset = (uint16_t)(selected - visibleSlots + 1);
     }
 }
 
 void scrollUp(UIState *state) {
-    if (!state || state->currentMenu.itemCount == 0) {
-        return;
-    }
-
-    if (state->currentMenu.selectedIndex > 0) {
-        state->currentMenu.selectedIndex--;
-    }
-
-    if (state->currentMenu.selectedIndex < state->currentMenu.scrollOffset) {
-        state->currentMenu.scrollOffset = state->currentMenu.selectedIndex;
-    }
+    scrollBy(state, -1);
 }
 
 void scrollDown(UIState *state) {
-    if (!state || state->currentMenu.itemCount == 0) {
-        return;
-    }
+    scrollBy(state, 1);
+}
 
-    if (state->currentMenu.selectedIndex + 1 < state->currentMenu.itemCount) {
-        state->currentMenu.selectedIndex++;
+MenuRow getMenuRow(const UIState *state, uint16_t index) {
+    const Menu *menu = &state->currentMenu;
+    if (state->currentMenuType == MENU_LIST) {
+        if (menu->list.count == 0U) {
+            return (MenuRow){ .text = "No Music" };
+        }
+        return (MenuRow){
+            .text = MusicList_Text(&menu->list, index),
+            .selectable = true,
+            .opens = !MusicList_IsPlayable(&menu->list),
+        };
     }
-
-    uint8_t visibleSlots = (DISPLAY_HEIGHT - TITLE_BAR_HEIGHT) / ITEM_HEIGHT;
-    uint8_t bottomVisible = state->currentMenu.scrollOffset + (visibleSlots ? visibleSlots : 1) - 1;
-    if (state->currentMenu.selectedIndex > bottomVisible) {
-        state->currentMenu.scrollOffset = state->currentMenu.selectedIndex - (DISPLAY_HEIGHT / ITEM_HEIGHT) + 1;
-    }
+    const MenuItem *item = &menu->items[index];
+    return (MenuRow){
+        .text = item->text,
+        .selectable = item->selectable,
+        .opens = item->submenu != MENU_NOW_PLAYING,
+    };
 }
 
 void goBack(UIState *state) {
-    if (!state || state->navigationDepth == 0) {
+    if (!state || state->navigationDepth <= 1) {
         return;
     }
 
-    if (state->navigationDepth > 1) {
-        state->navigationDepth--;
-        MenuType previous = state->navigationStack[state->navigationDepth - 1];
-        populateMenu(state, previous);
-    }
+    state->navigationDepth--;
+    const MenuPlace *place = &state->navigationStack[state->navigationDepth - 1];
+    populateMenu(state, place);
+    state->currentMenu.selectedIndex = place->selectedIndex;
+    state->currentMenu.scrollOffset = place->scrollOffset;
+    scrollBy(state, 0); /* in case the menu or the screen has changed since */
 }
 
 void navigateToMenu(UIState *state, MenuType menuType) {
@@ -174,16 +185,55 @@ void navigateToMenu(UIState *state, MenuType menuType) {
     pushMenu(state, menuType);
 }
 
-static void pushMenu(UIState *state, MenuType type) {
-    if (state->navigationDepth < sizeof(state->navigationStack) / sizeof(state->navigationStack[0])) {
-        state->navigationStack[state->navigationDepth++] = type;
-    } else {
-        state->navigationStack[state->navigationDepth - 1] = type;
+void libraryChanged(UIState *state) {
+    if (!state) {
+        return;
     }
-    populateMenu(state, type);
+    clearTrack(state);
+
+    /* Go back to the last menu that does not depend on the music. */
+    uint8_t depth = 1U;
+    while (depth < state->navigationDepth && state->navigationStack[depth].type != MENU_LIST) {
+        depth++;
+    }
+    if (depth < state->navigationDepth) {
+        state->navigationDepth = (uint8_t)(depth + 1U);
+        goBack(state);
+    } else if (state->currentMenuType == MENU_MUSIC || state->currentMenuType == MENU_NOW_PLAYING) {
+        uint16_t selected = state->currentMenu.selectedIndex;
+        uint16_t offset = state->currentMenu.scrollOffset;
+        populateMenu(state, &state->navigationStack[state->navigationDepth - 1]);
+        state->currentMenu.selectedIndex = selected;
+        state->currentMenu.scrollOffset = offset;
+    }
 }
 
-static void populateMenu(UIState *state, MenuType type) {
+static void push(UIState *state, const MenuPlace *place) {
+    if (state->navigationDepth > 0) {
+        MenuPlace *here = &state->navigationStack[state->navigationDepth - 1];
+        here->selectedIndex = state->currentMenu.selectedIndex;
+        here->scrollOffset = state->currentMenu.scrollOffset;
+    }
+    if (state->navigationDepth < MAX_MENU_DEPTH) {
+        state->navigationDepth++;
+    }
+    state->navigationStack[state->navigationDepth - 1] = *place;
+    populateMenu(state, place);
+}
+
+static void pushMenu(UIState *state, MenuType type) {
+    MenuPlace place = { .type = type };
+    push(state, &place);
+}
+
+static void pushList(UIState *state, const char *title, MusicList list) {
+    MenuPlace place = { .type = MENU_LIST, .list = list };
+    copyText(place.title, sizeof(place.title), title);
+    push(state, &place);
+}
+
+static void populateMenu(UIState *state, const MenuPlace *place) {
+    const MenuType type = place->type;
     state->currentMenuType = type;
     state->currentMenu.selectedIndex = 0;
     state->currentMenu.scrollOffset = 0;
@@ -221,17 +271,32 @@ static void populateMenu(UIState *state, MenuType type) {
             addMenuItem(state, "Now Playing", true, MENU_NOW_PLAYING);
             break;
         }
-        case MENU_MUSIC:
+        case MENU_MUSIC: {
+            static const struct {
+                const char *text;
+                MusicListKind kind;
+            } lists[] = {
+                { "Artists", MUSIC_LIST_ARTISTS },
+                { "Albums", MUSIC_LIST_ALBUMS },
+                { "Songs", MUSIC_LIST_SONGS },
+            };
             title = "Music";
             state->currentMenu.itemCount = NUM_MUSIC_MENU_ITEMS;
             for (uint8_t i = 0; i < state->currentMenu.itemCount; ++i) {
                 strncpy(state->currentMenu.items[i].text, MUSIC_MENU_ITEMS[i], MAX_ITEM_LENGTH - 1);
                 state->currentMenu.items[i].text[MAX_ITEM_LENGTH - 1] = '\0';
-                bool isSongs = (i == 3U);
-                state->currentMenu.items[i].selectable = isSongs && (g_music_library_track_count > 0U);
-                state->currentMenu.items[i].submenu = isSongs ? MENU_SONGS : MENU_MUSIC;
+                state->currentMenu.items[i].selectable = false;
+                state->currentMenu.items[i].submenu = MENU_MUSIC;
+                for (size_t j = 0; j < sizeof(lists) / sizeof(lists[0]); ++j) {
+                    if (strcmp(MUSIC_MENU_ITEMS[i], lists[j].text) == 0) {
+                        state->currentMenu.items[i].selectable = true;
+                        state->currentMenu.items[i].submenu = MENU_LIST;
+                        state->currentMenu.items[i].list = lists[j].kind;
+                    }
+                }
             }
             break;
+        }
         case MENU_SETTINGS:
             title = "Settings";
             state->currentMenu.itemCount = NUM_SETTINGS_MENU_ITEMS;
@@ -300,33 +365,10 @@ static void populateMenu(UIState *state, MenuType type) {
             state->currentMenu.items[5].selectable = false;
             state->currentMenu.items[5].submenu = MENU_NOW_PLAYING;
             break;
-        case MENU_SONGS:
-            title = "Songs";
-            if (g_music_library_track_count == 0U) {
-                state->currentMenu.itemCount = 1U;
-                strncpy(state->currentMenu.items[0].text,
-                        "No tracks found",
-                        MAX_ITEM_LENGTH - 1);
-                state->currentMenu.items[0].text[MAX_ITEM_LENGTH - 1] = '\0';
-                state->currentMenu.items[0].selectable = false;
-                state->currentMenu.items[0].submenu = MENU_SONGS;
-                break;
-            }
-
-            size_t trackCount = g_music_library_track_count;
-            if (trackCount > MAX_MENU_ITEMS) {
-                trackCount = MAX_MENU_ITEMS;
-            }
-
-            state->currentMenu.itemCount = (uint8_t)trackCount;
-            for (uint8_t i = 0; i < state->currentMenu.itemCount; ++i) {
-                const MusicLibraryTrack *track = &g_music_library_tracks[i];
-                const char *titleText = (track && track->title) ? track->title : "Unknown";
-                strncpy(state->currentMenu.items[i].text, titleText, MAX_ITEM_LENGTH - 1);
-                state->currentMenu.items[i].text[MAX_ITEM_LENGTH - 1] = '\0';
-                state->currentMenu.items[i].selectable = true;
-                state->currentMenu.items[i].submenu = MENU_NOW_PLAYING;
-            }
+        case MENU_LIST:
+            title = place->title;
+            state->currentMenu.list = place->list;
+            state->currentMenu.itemCount = place->list.count ? place->list.count : 1U;
             break;
     }
 
@@ -340,5 +382,5 @@ void refreshNowPlayingView(UIState* state) {
     }
 
     // Refresh the Now Playing menu without changing navigation
-    populateMenu(state, MENU_NOW_PLAYING);
+    populateMenu(state, &(MenuPlace){ .type = MENU_NOW_PLAYING });
 }

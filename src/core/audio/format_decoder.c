@@ -1,4 +1,5 @@
 #include "nuno/format_decoder.h"
+#include "nuno/track_tags.h"
 #include "minimp3.h"
 #include "FLAC/stream_decoder.h"
 #include <stdio.h>
@@ -42,6 +43,7 @@ struct FormatDecoder {
 
     // MP3-specific data
     FILE* file;
+    long audio_start;        // first byte after any ID3v2 tag
     // Encoded (input) buffer
     uint8_t* buffer;
     size_t buffer_size;
@@ -98,23 +100,13 @@ enum FormatDecoderError detect_audio_format(const uint8_t* header, size_t size, 
         return FD_ERROR_NONE;
     }
 
-    // Check for MP3 format (ID3 tag or MP3 frame header)
-    if (header[0] == 'I' && header[1] == 'D' && header[2] == '3') {
-        // Skip ID3 tag
-        size_t skip = 10; // ID3v2 header is at least 10 bytes
-        if (size >= skip) {
-            // Look for MP3 frame sync word (0xFFF)
-            for (size_t i = skip; i < size - 4; i++) {
-                if ((header[i] & 0xFF) == 0xFF && (header[i+1] & 0xE0) == 0xE0) {
-                    info->format_type = AUDIO_FORMAT_MP3;
-                    return FD_ERROR_NONE;
-                }
-            }
+    // Otherwise look for an MP3 frame. Some files have padding before the first
+    // one; whether it really is a frame is for the decoder to find out.
+    for (size_t i = 0; i + 4 <= size; i++) {
+        if (header[i] == 0xFF && (header[i + 1] & 0xE0) == 0xE0) {
+            info->format_type = AUDIO_FORMAT_MP3;
+            return FD_ERROR_NONE;
         }
-    } else if ((header[0] & 0xFF) == 0xFF && (header[1] & 0xE0) == 0xE0) {
-        // MP3 frame sync word
-        info->format_type = AUDIO_FORMAT_MP3;
-        return FD_ERROR_NONE;
     }
 
     return FD_ERROR_INVALID_FORMAT;
@@ -247,6 +239,7 @@ FormatDecoder* format_decoder_create(void) {
     
     mp3dec_init(&decoder->mp3d);
     decoder->file = NULL;
+    decoder->audio_start = 0;
     decoder->buffer = NULL;
     decoder->buffer_size = 0;
     decoder->buffer_pos = 0;
@@ -286,7 +279,10 @@ bool format_decoder_open(FormatDecoder* decoder, const char* filepath) {
         return false;
     }
 
-    // Read initial buffer for format detection
+    // Read initial buffer for format detection, past any tag: with cover art
+    // that can be megabytes long
+    decoder->audio_start = TrackTags_AudioOffset(decoder->file);
+    (void)fseek(decoder->file, decoder->audio_start, SEEK_SET);
     uint8_t header_buffer[8192];  // Reasonable size for detection
     size_t bytes_read = fread(header_buffer, 1, sizeof(header_buffer), decoder->file);
 
@@ -299,8 +295,11 @@ bool format_decoder_open(FormatDecoder* decoder, const char* filepath) {
         return false;
     }
 
-    // Rewind after detection so decoding starts from the beginning
-    fseek(decoder->file, 0, SEEK_SET);
+    // Rewind after detection so decoding starts from the beginning. libFLAC
+    // skips tags itself.
+    fseek(decoder->file,
+          decoder->format_info.format_type == AUDIO_FORMAT_FLAC ? 0 : decoder->audio_start,
+          SEEK_SET);
 
     // Select the polymorphic backend for the detected format.
     decoder->backend = backend_for_format(decoder->format_info.format_type);
@@ -323,12 +322,17 @@ bool format_decoder_open(FormatDecoder* decoder, const char* filepath) {
 // MP3 backend (minimp3)
 // ---------------------------------------------------------------------------
 
+/* minimp3 finds frame boundaries by looking ahead, so refill while several
+ * frames are still buffered. The largest MP3 frame is 1441 bytes. */
+#define MP3_INPUT_BUFFER_SIZE 16384U
+#define MP3_INPUT_LOW_WATER   8192U
+
 static bool mp3_backend_open(FormatDecoder* decoder) {
     // Initialize MP3 decoder
     mp3dec_init(&decoder->mp3d);
 
     // Allocate buffer for frame reading
-    decoder->buffer_size = 8192;
+    decoder->buffer_size = MP3_INPUT_BUFFER_SIZE;
     decoder->buffer = (uint8_t*)malloc(decoder->buffer_size);
     if (!decoder->buffer) {
         decoder->last_error = FD_ERROR_MEMORY;
@@ -348,6 +352,19 @@ static bool mp3_backend_open(FormatDecoder* decoder) {
     return true;
 }
 
+/* Top the encoded buffer up, keeping the unread bytes at its start. A frame
+ * nearly always straddles two reads, so the tail must never be thrown away. */
+static void mp3_refill(FormatDecoder* decoder) {
+    size_t remaining = decoder->buffer_len - decoder->buffer_pos;
+    if (remaining >= MP3_INPUT_LOW_WATER) {
+        return;
+    }
+    memmove(decoder->buffer, decoder->buffer + decoder->buffer_pos, remaining);
+    decoder->buffer_pos = 0;
+    decoder->buffer_len = remaining +
+        fread(decoder->buffer + remaining, 1, decoder->buffer_size - remaining, decoder->file);
+}
+
 static bool read_next_frame(FormatDecoder* decoder) {
     if (!decoder->file || !decoder->buffer) {
         return false;
@@ -355,14 +372,9 @@ static bool read_next_frame(FormatDecoder* decoder) {
 
     // Iterate to find the next decodable frame; avoid recursion to prevent stack overflow
     for (;;) {
-        // Refill encoded buffer if exhausted
+        mp3_refill(decoder);
         if (decoder->buffer_pos >= decoder->buffer_len) {
-            size_t bytes_read = fread(decoder->buffer, 1, decoder->buffer_size, decoder->file);
-            if (bytes_read == 0) {
-                return false; // End of file
-            }
-            decoder->buffer_pos = 0;
-            decoder->buffer_len = bytes_read;
+            return false; // End of file
         }
 
         int16_t frame_buffer[MINIMP3_MAX_SAMPLES_PER_FRAME];
@@ -674,6 +686,10 @@ size_t format_decoder_read(FormatDecoder* decoder, float* buffer, size_t frames)
     return frames_read;
 }
 
+size_t format_decoder_get_position(const FormatDecoder* decoder) {
+    return decoder ? decoder->position : 0U;
+}
+
 static void mp3_backend_seek(FormatDecoder* decoder, size_t frame_position) {
     if (!decoder->file) {
         decoder->last_error = FD_ERROR_FILE_READ;
@@ -683,7 +699,7 @@ static void mp3_backend_seek(FormatDecoder* decoder, size_t frame_position) {
     // Capture the current read offset (bytes consumed to reach decoder->position
     // frames) BEFORE we disturb the file pointer, so we can calibrate an
     // average bytes-per-frame for the approximate seek below.
-    long current_offset = ftell(decoder->file);
+    long current_offset = ftell(decoder->file) - decoder->audio_start;
 
     // Discard any decoded PCM and reset the minimp3 frame state so the next
     // read decodes from a fresh position rather than from the stale buffer.
@@ -696,7 +712,7 @@ static void mp3_backend_seek(FormatDecoder* decoder, size_t frame_position) {
     if (frame_position == 0) {
         // Seek-to-0 (restart) is EXACT: rewind and re-prime the first frame so
         // format info / channel counts stay valid for subsequent reads.
-        if (fseek(decoder->file, 0, SEEK_SET) != 0) {
+        if (fseek(decoder->file, decoder->audio_start, SEEK_SET) != 0) {
             decoder->last_error = FD_ERROR_FILE_READ;
             return;
         }
@@ -734,9 +750,7 @@ static void mp3_backend_seek(FormatDecoder* decoder, size_t frame_position) {
         byte_offset = (long)((double)frame_position / MP3_SAMPLES_PER_FRAME * approx_frame_bytes);
     }
 
-    if (byte_offset < 0) {
-        byte_offset = 0;
-    }
+    byte_offset += decoder->audio_start;
     if (file_size > 0 && byte_offset > file_size) {
         byte_offset = file_size;
     }

@@ -1,19 +1,16 @@
 cmake_minimum_required(VERSION 3.20)
 
-# Options
-option(BUILD_TESTS "Build test suite" ON)
-option(USE_MOCK_HAL "Use mock HAL implementation" ON)
-option(BUILD_SIM "Build simulation target with SDL" ON)
+# Two builds share this file:
+#   BUILD_SIM=ON  (default)  desktop simulator, plus host tests
+#   BUILD_SIM=OFF            firmware for the nuno-mini board (STM32U5A5)
+option(BUILD_SIM "Build the SDL simulator instead of the firmware" ON)
+option(BUILD_TESTS "Build the host tests (simulator build only)" ON)
 
-# For simulation builds, ensure no ARM toolchain is used.
 if(BUILD_SIM)
   if(DEFINED CMAKE_TOOLCHAIN_FILE AND CMAKE_TOOLCHAIN_FILE)
     message(FATAL_ERROR "BUILD_SIM is ON, but CMAKE_TOOLCHAIN_FILE is set to '${CMAKE_TOOLCHAIN_FILE}'. Delete your build directory or re-run CMake without specifying a toolchain file.")
-  else()
-    message(STATUS "BUILD_SIM is ON. Using host compiler.")
   endif()
 else()
-  # For embedded builds, set the ARM toolchain.
   set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/arm-none-eabi-gcc.cmake")
 endif()
 
@@ -21,25 +18,24 @@ project(nuno-player C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules")
-
-if(BUILD_SIM)
-  find_package(SDL2 REQUIRED)
-endif()
-
-if(NOT BUILD_SIM)
-  find_package(CMSIS REQUIRED)
-  find_package(STM32H7xx_HAL_Driver REQUIRED)
-  find_package(FreeRTOS REQUIRED)
-endif()
 
 # Audio decoder library (vendored) for FLAC support.
 find_package(LibFLAC REQUIRED)
 
-# Libraries
+# --- Portable libraries ------------------------------------------------------
+
+# Chip drivers. They reach the hardware only through nuno/platform.h.
 add_library(drivers
-    src/drivers/es9038q2m/es9038q2m.c
+    src/drivers/bq25622/bq25622.c
+    src/drivers/cs43131/cs43131.c
+    src/drivers/iqs7222a/iqs7222a.c
+    src/drivers/max17048/max17048.c
+    src/drivers/st7789/st7789.c
 )
 target_include_directories(drivers PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -48,6 +44,7 @@ target_include_directories(drivers PUBLIC
 
 add_library(music_catalog
     src/core/audio/music_catalog.c
+    src/core/audio/track_tags.c
 )
 target_include_directories(music_catalog PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -68,16 +65,22 @@ target_include_directories(core_audio PUBLIC
 target_compile_definitions(core_audio PUBLIC MINIMP3_IMPLEMENTATION)
 target_link_libraries(core_audio PUBLIC
     music_catalog
-    drivers
     LibFLAC::FLAC
 )
 
+add_library(usb_share src/core/usb/usb_share.c)
+target_include_directories(usb_share PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
 add_library(core_ui
-    src/core/ui/menu_renderer.c
+    src/core/input/click_wheel.c
+    src/core/input/controls.c
+    src/core/ui/font5x7.c
+    src/core/ui/input_mapper.c
     src/core/ui/menu_items.c
+    src/core/ui/menu_renderer.c
+    src/core/ui/nuno_mini_profile.c
     src/core/ui/ui_state.c
     src/core/ui/ui_tasks.c
-    src/core/ui/input_mapper.c
 )
 target_include_directories(core_ui PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -86,159 +89,125 @@ target_include_directories(core_ui PUBLIC
 )
 target_link_libraries(core_ui PUBLIC music_catalog)
 
-# Executable Targets
 if(NOT BUILD_SIM)
-  # Audio codec driver selection (build time). Both implement the portable
-  # AudioCodec_* HAL; exactly one is compiled into the firmware. WM8960 is the
-  # cheap prototype codec (default); ES9038Q2M is the premium production DAC.
-  set(NUNO_CODEC "WM8960" CACHE STRING "Audio codec driver: WM8960 or ES9038Q2M")
-  set_property(CACHE NUNO_CODEC PROPERTY STRINGS WM8960 ES9038Q2M)
-  if(NUNO_CODEC STREQUAL "ES9038Q2M")
-    set(NUNO_CODEC_SRC src/drivers/es9038q2m/es9038q2m_codec.c)
-  else()
-    set(NUNO_CODEC_SRC src/drivers/wm8960/wm8960.c)
-  endif()
-  message(STATUS "Audio codec driver: ${NUNO_CODEC}")
+  include(cmake/firmware.cmake)
+  return()
+endif()
 
-  add_library(platform
-      src/platform/i2c.c
-      src/platform/gpio.c
-      src/platform/dma.c
-      src/platform/audio_i2s.c
-      src/platform/audio_task.c
-      src/platform/input/trackpad.c
-      ${NUNO_CODEC_SRC}
-  )
-  target_include_directories(platform PUBLIC
-      "${CMAKE_CURRENT_SOURCE_DIR}/include"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  )
-  # audio_task.c needs the FreeRTOS kernel headers; the ES9038Q2M codec adapter
-  # needs the ES9038Q2M_* driver symbols (the `drivers` library).
-  target_link_libraries(platform PUBLIC freertos_kernel drivers)
+# --- Simulator ---------------------------------------------------------------
 
-  add_executable(nuno-player
-      src/platform/main.c
-  )
-  target_link_libraries(nuno-player
-      drivers
-      core_audio
-      core_ui
-      platform
-      freertos_kernel
-  )
-  if(USE_MOCK_HAL)
-    target_link_libraries(nuno-player STM32H7xx_HAL_Mock)
-  else()
-    target_link_libraries(nuno-player STM32H7xx_HAL_Driver)
+find_package(SDL2 REQUIRED)
+
+add_compile_definitions(BUILD_SIM)
+# Point default library path to absolute assets dir at build time for sim
+target_compile_definitions(core_audio PUBLIC NUNO_DEFAULT_LIBRARY_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
+target_compile_definitions(music_catalog PUBLIC NUNO_DEFAULT_LIBRARY_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
+# The catalog's view of the file system on a desktop computer.
+set(HOST_CATALOG_SOURCES
+    src/platform/sim/folder_posix.c
+    src/platform/sim/library_cache_none.c
+)
+
+add_executable(nuno-sim
+    src/platform/sim/main_ui_test.c
+    src/platform/sim/sdl_mock_display.c
+    src/platform/sim/device_profiles.c
+    src/platform/sim/platform_sim.c
+    src/platform/sim/audio_controller.c
+    src/platform/filesystem.c
+    src/platform/sim/audio_codec_sim.c
+    ${HOST_CATALOG_SOURCES}
+)
+target_include_directories(nuno-sim PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core/ui"
+)
+target_link_libraries(nuno-sim
+    core_audio
+    core_ui
+    music_catalog
+    SDL2::SDL2
+)
+if (TARGET SDL2::SDL2main)
+  target_link_libraries(nuno-sim SDL2::SDL2main)
+endif()
+if (TARGET SDL2::SDL2)
+  get_target_property(_sdl2_includes SDL2::SDL2 INTERFACE_INCLUDE_DIRECTORIES)
+  if (_sdl2_includes)
+    set(_sdl2_parent_dirs "")
+    foreach(_dir IN LISTS _sdl2_includes)
+      get_filename_component(_parent "${_dir}" DIRECTORY)
+      list(APPEND _sdl2_parent_dirs ${_parent})
+    endforeach()
+    list(REMOVE_DUPLICATES _sdl2_parent_dirs)
+    target_include_directories(nuno-sim PRIVATE ${_sdl2_parent_dirs})
   endif()
 endif()
 
-if(BUILD_SIM)
-  add_compile_definitions(BUILD_SIM)
-  # Point default library path to absolute assets dir at build time for sim
-  target_compile_definitions(core_audio PUBLIC NUNO_DEFAULT_LIBRARY_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
-  target_compile_definitions(music_catalog PUBLIC NUNO_DEFAULT_LIBRARY_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
-  add_executable(nuno-sim
-      src/platform/sim/main_ui_test.c
-      src/platform/sim/sdl_mock_display.c
-      src/platform/sim/device_profiles.c
-      src/platform/sim/platform_sim.c
-      src/platform/sim/audio_controller.c
-      src/platform/sim/filesystem_sim.c
-      src/platform/sim/audio_codec_sim.c
-  )
-  target_include_directories(nuno-sim PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}/include"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/core/ui"
-  )
-  target_link_libraries(nuno-sim
-      core_audio
-      core_ui
-      music_catalog
-      drivers
-      SDL2::SDL2
-  )
-  if (TARGET SDL2::SDL2main)
-    target_link_libraries(nuno-sim SDL2::SDL2main)
-  endif()
-  if (TARGET SDL2::SDL2)
-    get_target_property(_sdl2_includes SDL2::SDL2 INTERFACE_INCLUDE_DIRECTORIES)
-    if (_sdl2_includes)
-      set(_sdl2_parent_dirs "")
-      foreach(_dir IN LISTS _sdl2_includes)
-        get_filename_component(_parent "${_dir}" DIRECTORY)
-        list(APPEND _sdl2_parent_dirs ${_parent})
-      endforeach()
-      list(REMOVE_DUPLICATES _sdl2_parent_dirs)
-      target_include_directories(nuno-sim PRIVATE ${_sdl2_parent_dirs})
-    endif()
-  endif()
-endif()
+install(TARGETS nuno-sim RUNTIME DESTINATION bin)
+
+# --- Host tests --------------------------------------------------------------
 
 if(BUILD_TESTS)
-  include(cmake/test_dependencies.cmake)
-  generate_mock("${CMAKE_CURRENT_SOURCE_DIR}/include/nuno/platform.h")
-  
-  add_library(platform_mock
-      tests/mocks/mock_platform.c
-      tests/mocks/stm32h7xx_hal_mock.c
-  )
-  target_link_libraries(platform_mock PUBLIC
-      unity
-      cmock
-      mock_platform
-  )
-  target_include_directories(platform_mock PUBLIC
-      "${CMAKE_CURRENT_SOURCE_DIR}/include"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/mocks"
-      "${CMAKE_CURRENT_SOURCE_DIR}/external/unity/src"
-      "${CMAKE_CURRENT_SOURCE_DIR}/external/cmock/src"
-  )
-  
-  add_executable(es9038q2m_tests
-      tests/drivers/es9038q2m_tests.c
-  )
-  target_link_libraries(es9038q2m_tests
-      platform_mock
-      unity
-      cmock
-      drivers
-  )
-  
-  add_executable(platform_tests
-      tests/platform/platform_tests.c
-  )
-  target_link_libraries(platform_tests
-      platform_mock
-      unity
-  )
-  
-  add_test(NAME ES9038Q2M_Tests COMMAND es9038q2m_tests)
-  add_test(NAME Platform_Tests COMMAND platform_tests)
-  
-  target_include_directories(es9038q2m_tests PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/es9038q2m"
-  )
-  target_include_directories(platform_tests PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/platform"
-  )
-endif()
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/unity/src/unity.c")
+    message(FATAL_ERROR "Tests need Unity: git submodule update --init external/unity (or configure with -DBUILD_TESTS=OFF)")
+  endif()
+  enable_testing()
+  add_library(unity STATIC external/unity/src/unity.c)
+  target_include_directories(unity PUBLIC external/unity/src)
 
-# Installation
-if(NOT BUILD_SIM)
-  install(TARGETS nuno-player
-      RUNTIME DESTINATION bin
-  )
-else()
-  install(TARGETS nuno-sim
-      RUNTIME DESTINATION bin
-  )
-endif()
+  function(nuno_test name)
+    add_executable(${name} ${ARGN})
+    target_link_libraries(${name} PRIVATE unity m)
+    target_compile_options(${name} PRIVATE -Wall -Wextra)
+    add_test(NAME ${name} COMMAND ${name})
+  endfunction()
 
-if(BUILD_TESTS)
-  install(TARGETS es9038q2m_tests platform_tests
-      RUNTIME DESTINATION bin/tests
-  )
+  nuno_test(test_drivers tests/host/test_drivers.c tests/host/fake_board.c
+      src/drivers/cs43131/cs43131_codec.c)
+  target_link_libraries(test_drivers PRIVATE drivers)
+
+  nuno_test(test_controls tests/host/test_controls.c
+      src/core/input/click_wheel.c src/core/input/controls.c
+      src/core/ui/input_mapper.c)
+  target_include_directories(test_controls PRIVATE include src/core/ui)
+
+  nuno_test(test_catalog tests/host/test_catalog.c
+      src/core/audio/music_catalog.c src/core/audio/track_tags.c
+      src/platform/sim/folder_posix.c)
+  target_include_directories(test_catalog PRIVATE include)
+  target_compile_definitions(test_catalog PRIVATE NUNO_CATALOG_BYTES=8192u
+      NUNO_SAMPLE_MUSIC="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
+
+  nuno_test(test_usb_share tests/host/test_usb_share.c)
+  target_link_libraries(test_usb_share PRIVATE usb_share)
+
+  set(TINYUSB_SRC "${CMAKE_CURRENT_SOURCE_DIR}/external/tinyusb/src")
+  if(EXISTS "${TINYUSB_SRC}/tusb.c")
+    nuno_test(test_usb_drive tests/host/test_usb_drive.c
+        "${TINYUSB_SRC}/tusb.c" "${TINYUSB_SRC}/common/tusb_fifo.c"
+        "${TINYUSB_SRC}/device/usbd.c" "${TINYUSB_SRC}/class/msc/msc_device.c")
+    target_include_directories(test_usb_drive BEFORE PRIVATE tests/host/fake_usb include)
+    # TinyUSB's portable memory access, which sanitizers do not object to.
+    target_compile_options(test_usb_drive PRIVATE -U__ARM_FEATURE_UNALIGNED)
+    target_include_directories(test_usb_drive SYSTEM PRIVATE "${TINYUSB_SRC}")
+  endif()
+
+  nuno_test(test_library_cache tests/host/test_library_cache.c
+      src/platform/library_cache_flash.c)
+  target_include_directories(test_library_cache BEFORE PRIVATE tests/host/fake_flash include)
+
+  nuno_test(test_playback tests/host/test_playback.c src/platform/filesystem.c
+      ${HOST_CATALOG_SOURCES})
+  target_link_libraries(test_playback PRIVATE core_audio)
+  target_compile_definitions(test_playback PRIVATE NUNO_TEST_MP3="${CMAKE_CURRENT_SOURCE_DIR}/assets/music/bach/open-goldberg-variations/Kimiko_Ishizaka_-_Open_Goldberg_Variations_-_01_Aria.mp3")
+
+  nuno_test(test_transport tests/host/test_transport.c src/platform/dma.c)
+  target_include_directories(test_transport PRIVATE include)
+
+  nuno_test(test_display tests/host/test_display.c src/platform/display_fb.c
+      ${HOST_CATALOG_SOURCES})
+  target_link_libraries(test_display PRIVATE core_ui)
+  target_compile_definitions(test_display PRIVATE NUNO_SAMPLE_MUSIC="${CMAKE_CURRENT_SOURCE_DIR}/assets/music")
 endif()

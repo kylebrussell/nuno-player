@@ -164,6 +164,9 @@ bool AudioBuffer_SetDecoder(FormatDecoder* decoder);
 void AudioBuffer_ClearDecoder(void);
 FormatDecoder* AudioBuffer_GetDecoder(void);
 
+/* Seconds played of the current track. Safe to call from any thread. */
+uint32_t AudioBuffer_GetTrackSeconds(void);
+
 /* ----------------------------------------------------------------------------
  * Software master volume
  *

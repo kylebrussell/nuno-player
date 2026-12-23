@@ -20,4 +20,12 @@
  */
 bool AudioTask_Start(void);
 
+/*
+ * Playback state (library position, decoder, buffers) is changed by the UI task
+ * when a button is pressed and by the producer task when a track ends. Hold this
+ * around any AudioPipeline_* call. The producer holds it while it decodes.
+ */
+void AudioTask_Lock(void);
+void AudioTask_Unlock(void);
+
 #endif /* NUNO_AUDIO_TASK_H */

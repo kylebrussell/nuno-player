@@ -153,6 +153,13 @@ size_t format_decoder_read(FormatDecoder* decoder, float* buffer, size_t frames)
 void format_decoder_seek(FormatDecoder* decoder, size_t frame_position);
 
 /**
+ * @brief Get the position of the next frame to be read
+ * @param decoder Pointer to the decoder instance
+ * @return Frames from the start of the track
+ */
+size_t format_decoder_get_position(const FormatDecoder* decoder);
+
+/**
  * Closes the currently opened audio file
  * @param decoder The decoder instance
  */

@@ -208,6 +208,7 @@ void DMA_StopTransfer(void) {
     }
 
     SDL_PauseAudioDevice(g_audio_device, 1);  // Stop playback
+    g_buffer_offset_samples = 0;              // the next start is a new stream
 }
 
 void DMA_PauseTransfer(void) {
@@ -216,18 +217,6 @@ void DMA_PauseTransfer(void) {
     }
 
     SDL_PauseAudioDevice(g_audio_device, 1);  // Pause playback
-}
-
-bool platform_i2c_init(void) {
-    return true;
-}
-
-bool platform_i2c_write(uint8_t addr, const uint8_t* data, size_t len) {
-    return true;
-}
-
-bool platform_i2c_read(uint8_t addr, uint8_t* data, size_t len) {
-    return true;
 }
 
 uint32_t platform_get_time_ms(void) {

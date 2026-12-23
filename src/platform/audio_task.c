@@ -2,8 +2,8 @@
 #include "nuno/audio_buffer.h"
 
 #include "FreeRTOS.h"
-#include "task.h"
 #include "semphr.h"
+#include "task.h"
 
 /*
  * FreeRTOS audio producer task. See nuno/audio_task.h for the model. The work
@@ -12,24 +12,28 @@
  * task that drains it.
  */
 
-#define AUDIO_PRODUCER_STACK_SIZE (configMINIMAL_STACK_SIZE * 4)
-#define AUDIO_PRODUCER_PRIORITY   (tskIDLE_PRIORITY + 3)  /* above the audio kick + UI */
+/* minimp3 keeps about 21 KB of working data on the stack, and opening the next
+ * track happens here too. */
+#define AUDIO_PRODUCER_STACK_WORDS (40u * 1024u / sizeof(StackType_t))
+#define AUDIO_PRODUCER_PRIORITY    (tskIDLE_PRIORITY + 3)  /* above input + UI */
 
 static TaskHandle_t s_task = NULL;
 static SemaphoreHandle_t s_sem = NULL;
+static SemaphoreHandle_t s_lock = NULL;
 
 /*
- * Registered as the AudioBuffer producer wake. Runs in the DMA transfer-complete
- * ISR (reached via AudioBuffer_Done()). ISR-safe: give the semaphore and request
- * a context switch if a higher-priority task (this producer) was unblocked.
+ * Registered as the AudioBuffer producer wake. Normally runs in the DMA
+ * interrupt (reached via AudioBuffer_Done()), but also in a task when the ring
+ * is primed before the DMA starts.
  */
-static void audio_task_wake_from_isr(void) {
-    if (!s_sem) {
-        return;
+static void audio_task_wake(void) {
+    if (xPortIsInsideInterrupt()) {
+        BaseType_t higher_priority_woken = pdFALSE;
+        xSemaphoreGiveFromISR(s_sem, &higher_priority_woken);
+        portYIELD_FROM_ISR(higher_priority_woken);
+    } else {
+        xSemaphoreGive(s_sem);
     }
-    BaseType_t higher_priority_woken = pdFALSE;
-    xSemaphoreGiveFromISR(s_sem, &higher_priority_woken);
-    portYIELD_FROM_ISR(higher_priority_woken);
 }
 
 static void audio_producer_task(void *parameters) {
@@ -39,7 +43,9 @@ static void audio_producer_task(void *parameters) {
          * off the interrupt. AudioBuffer_Service() is a no-op if nothing is
          * pending, so a spurious wake is harmless. */
         if (xSemaphoreTake(s_sem, portMAX_DELAY) == pdTRUE) {
+            AudioTask_Lock();
             AudioBuffer_Service();
+            AudioTask_Unlock();
         }
     }
 }
@@ -50,25 +56,27 @@ bool AudioTask_Start(void) {
     }
 
     s_sem = xSemaphoreCreateBinary();
-    if (s_sem == NULL) {
+    s_lock = xSemaphoreCreateMutex();
+    if (s_sem == NULL || s_lock == NULL) {
         return false;
     }
 
-    /* Register the ISR-safe wake before the task exists; the wake only gives the
-     * semaphore, which is valid as soon as it is created. */
-    AudioBuffer_SetProducerWake(audio_task_wake_from_isr);
+    /* Register the wake before the task exists; it only gives the semaphore,
+     * which is valid as soon as it is created. */
+    AudioBuffer_SetProducerWake(audio_task_wake);
 
-    BaseType_t created = xTaskCreate(audio_producer_task,
-                                     "AudioProd",
-                                     AUDIO_PRODUCER_STACK_SIZE,
-                                     NULL,
-                                     AUDIO_PRODUCER_PRIORITY,
-                                     &s_task);
-    if (created != pdPASS) {
-        AudioBuffer_SetProducerWake(NULL);
-        vSemaphoreDelete(s_sem);
-        s_sem = NULL;
-        return false;
+    return xTaskCreate(audio_producer_task, "AudioProd", AUDIO_PRODUCER_STACK_WORDS,
+                       NULL, AUDIO_PRODUCER_PRIORITY, &s_task) == pdPASS;
+}
+
+void AudioTask_Lock(void) {
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
     }
-    return true;
+}
+
+void AudioTask_Unlock(void) {
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
 }

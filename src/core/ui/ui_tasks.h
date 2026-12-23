@@ -17,7 +17,7 @@ bool processUIEvents(UIState* state, uint32_t currentTime);
  * @brief Update playback information in UI state
  * @param state Pointer to UI state
  * @param currentTime Current track time in seconds
- * @param totalTime Total track time in seconds
+ * @param totalTime Total track time in seconds, or 0 if it is not known
  * @param isPlaying Current playback status
  */
 void updatePlaybackInfo(UIState* state, 
@@ -35,6 +35,12 @@ void updateTrackInfo(UIState* state,
                     const char* trackTitle, 
                     const char* artistName,
                     const char* albumName);
+
+/**
+ * @brief Show the track the library is on, and how far into it playback is
+ * @return true if anything on screen changed
+ */
+bool updateNowPlaying(UIState* state);
 
 /**
  * @brief Update volume level in UI state
