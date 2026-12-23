@@ -55,7 +55,7 @@
 <rect class="part" x="-2.05" y="14.86" width="1.00" height="0.88" rx="0"/>
 <rect class="part" x="-2.05" y="14.08" width="1.00" height="0.64" rx="0"/>
 <rect class="part" x="-2.05" y="40.10" width="1.00" height="2.60" rx="0"/>
-<rect class="part" x="-2.05" y="57.50" width="1.00" height="3.00" rx="0"/>
+<rect class="part" x="-2.05" y="57.50" width="1.45" height="3.00" rx="0"/>
 <rect class="part" x="-2.05" y="36.26" width="1.00" height="0.88" rx="0"/>
 <rect class="part" x="-2.05" y="36.14" width="1.00" height="1.52" rx="0"/>
 <rect class="part" x="-2.05" y="45.23" width="1.00" height="0.84" rx="0"/>
@@ -85,6 +85,7 @@
 <rect class="part" x="-2.05" y="28.74" width="1.00" height="1.52" rx="0"/>
 <rect class="part" x="-2.05" y="8.63" width="1.00" height="0.84" rx="0"/>
 <rect class="part" x="-2.05" y="8.38" width="1.00" height="0.84" rx="0"/>
+<rect class="part" x="-2.05" y="57.38" width="1.00" height="1.14" rx="0"/>
 <rect class="part" x="-2.05" y="14.38" width="1.00" height="0.84" rx="0"/>
 <rect class="part" x="-2.05" y="33.70" width="1.00" height="2.60" rx="0"/>
 <rect class="part" x="-2.05" y="75.10" width="1.20" height="3.40" rx="0"/>
@@ -92,7 +93,6 @@
 <rect class="part" x="-2.05" y="78.95" width="1.10" height="1.90" rx="0"/>
 <rect class="part" x="-2.05" y="33.83" width="1.00" height="2.34" rx="0"/>
 <rect class="part" x="-2.05" y="14.19" width="1.00" height="1.52" rx="0"/>
-<rect class="part" x="-2.05" y="57.47" width="1.00" height="1.16" rx="0"/>
 <rect class="part" x="-2.05" y="39.96" width="1.00" height="0.88" rx="0"/>
 <rect class="part" x="-2.05" y="10.10" width="1.45" height="3.60" rx="0"/>
 <rect class="part" x="-2.05" y="1.41" width="1.50" height="5.47" rx="0"/>
@@ -148,7 +148,7 @@
 <rect class="part" x="-2.05" y="45.23" width="1.00" height="0.84" rx="0"/>
 <rect class="part" x="-2.05" y="18.28" width="1.00" height="2.24" rx="0"/>
 <rect class="part" x="-2.05" y="18.51" width="1.10" height="8.10" rx="0"/>
-<rect class="part" x="-2.05" y="82.80" width="3.00" height="6.05" rx="0"/>
+<rect class="part" x="-2.05" y="82.80" width="7.00" height="6.05" rx="0"/>
 <rect class="part" x="-2.05" y="69.62" width="1.00" height="1.56" rx="0"/>
 <rect class="part" x="-2.05" y="46.63" width="1.00" height="2.34" rx="0"/>
 <rect class="part" x="-2.05" y="26.49" width="1.00" height="1.52" rx="0"/>

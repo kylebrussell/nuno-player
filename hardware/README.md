@@ -10,7 +10,7 @@ A single 43.6 x 87.5 mm, 6-layer, 1.0 mm board that replaces the Nucleo + codec 
 
 (The headphone jack, charger and display have no 3D model, so the renders show only their pads.)
 
-- **Rev D** takes an original second-generation Click Wheel instead of a homemade touch wheel. See [Connecting the Click Wheel](#connecting-the-click-wheel): two things about it still have to be measured.
+- **Rev D** takes an original second-generation Click Wheel. [Check its fit, pin order and current draw](#connecting-the-click-wheel) before ordering.
 - **Rev C** fits the shell, going by the measurements below. Rev B did not: it was 44 mm wide, but the shell's side rails leave 42.8 mm at the front, and the screen and wheel were not in line with the shell's openings.
 - **Rev B** replaced rev A's Sharp display, which no distributor had in stock.
 
@@ -27,7 +27,8 @@ A single 43.6 x 87.5 mm, 6-layer, 1.0 mm board that replaces the Nucleo + codec 
 | Battery (34 x 62 x 5.3 mm) to the back | 0.65 |
 | Memory card, pushed in, to the end of the shell | 0.67 inside |
 | Display to the window, for a clear lens | 0.95 |
-| Click Wheel's adapter to the side wall | 1.05 |
+| Click Wheel's adapter to the curved side wall at 7 mm height | 0.63 |
+| Click Wheel's adapter to the back | 1.15 |
 | Click Wheel's cable, round the end of the board | 1.20 |
 
 **Where the numbers come from.** Apple published only the outside: 91.4 x 50.8 mm, and 12.7 mm (first generation) or 13.7 mm (second) thick. The inside is measured from PartsPlusPods' caliper-made [1:1 model of the shell](https://www.thingiverse.com/thing:6886002), a hobby replica that is 0.1 to 0.4 mm bigger outside than Apple's figures. A real shell may differ by a few tenths, which is as much as the tightest gaps, so **test a real one before ordering**.
@@ -78,7 +79,7 @@ Bring-up order for the DAC: battery rail is always present, set PE4 high, wait 5
 
 The Click Wheel needs PB3, so there is no SWO trace output on J6. Flashing and debugging work as usual.
 
-There is no hardware power button. To force a full power cycle, open the case and short TP7 (QON) to TP6 (GND) for about 12 s.
+There is no hardware power button. To force a full power cycle, **unplug USB**, open the case and short TP7 (QON) to TP6 (GND) for about 12 s. [U3 ignores this reset while USB supplies power](https://www.ti.com/lit/ds/symlink/bq25622.pdf#page=51) with the default register settings.
 
 ## Connecting the Click Wheel
 
@@ -86,7 +87,7 @@ The wheel's data format is well documented, by [Rockbox](https://github.com/Rock
 
 | J7 | Name | Use |
 |---:|---|---|
-| 1 | 3V3 | Supply, through 22 ohm. Off while Hold is on |
+| 1 | 3V3 | Switched supply through F1, a 35 mA fuse. Off while Hold is on |
 | 2, 8 | GND | |
 | 3 | CLK | Clock **from** the wheel, about 55 kHz, idles high |
 | 4 | DATA | Data **from** the wheel, 32-bit words, lowest bit first |
@@ -94,13 +95,17 @@ The wheel's data format is well documented, by [Rockbox](https://github.com/Rock
 | 6 | CMD | Commands to the wheel. Not used, pulled low |
 | 7 | BTN | On some iPod wheels, a pulse when Menu or the centre is pressed. Not used |
 
-The pads are 1.27 mm apart. Solder on wires, or a small adapter board with half-holes along its top edge and the wheel's socket on it: up to 10.2 x 5 mm, with 8 mm of depth behind it. Keep the original cable, because the centre button's switch is part of it.
+The pads are 1.27 mm apart. Solder on wires or an adapter board with half-holes along its top edge. Allow up to **10.2 × 5 mm** for the adapter and **7 mm total height** from the back face of the main board, including the socket and plugged-in cable. The curved side wall cuts into the space near J7. Keep the original cable, because the centre button's switch is part of it.
 
 To find the pin order you need a second-generation wheel and its socket, which can come from a dead logic board:
 
 1. Find ground: the pin with continuity to the logic board's shield or USB ground.
 2. On a working iPod, find the 3.3 V pin and the two lines that burst when you touch the wheel. The one with even pulses is CLK, the other DATA.
-3. Without one, start with a supply limited to 20 mA. A 220 ohm resistor in each signal and 22 ohm in the supply should save the wheel from a swapped pair, but not from reversed power for long.
+3. Confirm supply polarity and the pin order before applying power. Test the wheel separately on a current-limited 3.3 V bench supply, starting at 20 mA. Measure inrush, active and idle current before connecting it to J7. If the supply hits its limit, investigate before proceeding.
+
+F1 is a [Schurter 3-124-964](https://www.schurter.com/en/datasheet/USL_0603) in series with the supply. Its typical cold resistance is 7.3 Ω. A sustained short opens the fuse, which must then be replaced. Current can exceed the 35 mA rating before the fuse opens. At 87.5 mA the specified maximum pre-arcing time is 5 s. F1 and the 220 Ω series resistors on the signals cannot guarantee protection against a reversed supply or swapped wires.
+
+C84 (1 nF on CT) sets how fast U12 turns on. Using [TI's 3.6 V slew rate and inrush equations](https://www.ti.com/lit/ds/symlink/tps22917.pdf#page=18) gives an estimated 2.1 mA to charge the board's capacitors (1.1 µF at C85 and C86 × 1.9 mV/µs). Verify the combined startup pulse and steady current against the fuse's time-current and temperature curves before fitting the wheel.
 
 A **first-generation** wheel works differently and will not do.
 
@@ -130,7 +135,7 @@ The panel's front ends up about 2.1 mm above the board, 0.85 mm more than rev A.
 
 1. **Order it with these options:** 6 layers, 1.0 mm FR-4, ENIG, 0.2 mm minimum hole, 90 ohm USB pair, and **filled and capped vias (POFV, IPC-4761 type VII)**. Many vias sit inside solder pads. Left open, they would drain solder and cause bad joints.
 2. **Buy the display, and spares.** Get the ER-TFT1.69-3 version. Other makers sell the same size panel, but the one pinout I compared was wired differently.
-3. **Get a second-generation Click Wheel and measure it.** You need its thickness, where its cable comes out (I expect the middle of it 16 mm left of centre, give or take 1 mm), its socket and its pin order. Only the first two could change this board.
+3. **Get a second-generation Click Wheel and measure it.** Check thickness, cable position (expected centre 16 mm left of centre, give or take 1 mm), socket, pin order and [current draw](#connecting-the-click-wheel).
 4. **Try the outline in a real shell.** Print it at 1:1 on stiff card and slide it in; see [the fit](#fit-in-an-ipod-mini-shell). Check the depth too: the display needs about 2.1 mm in front of the board. I could not confirm the headphone jack's height, so measure one; up to 8.1 mm fits.
 5. **Keep the front flat.** The wheel sits on a metal plate about 0.5 mm in front of the board. Nothing may stand proud there, so have the USB socket's four legs soldered flush (they are 0.95 mm long, the board is 1.0 mm), and put an insulating sheet such as 0.05 mm Kapton under the wheel.
 6. **Give the fab the passives list.** Resistors and capacitors in the BOM have values, sizes and ratings but no manufacturer part numbers.
@@ -142,11 +147,11 @@ The panel's front ends up about 2.1 mm above the board, 0.85 mm more than rev A.
 
 The firmware in this repository targets this board; the [main README](../README.md#firmware) covers building it. It compiles and links for the STM32U5A5, and its chip drivers are tested on a computer against models written from the datasheets. **It has never run on hardware.** Expect to check these first:
 
-- **USB input current.** With a low battery and a current-limited source advertising default USB current, measure VBUS current at startup and during a quick reconnect while scanning music. Check that firmware restores the 500 mA limit after each change on `CHG_PG_N`. [U3 resets this setting on disconnect](https://www.ti.com/lit/ds/symlink/bq25622.pdf#page=44), and R3 alone permits about 1.5 A before firmware takes control.
+- **USB input current.** With a low battery and a current-limited source advertising default USB current, measure VBUS current at startup and during a quick reconnect while scanning music. In standby the firmware caps USB input at 500 mA. Check that it restores this limit when switching off on a high-current charger and after each change on `CHG_PG_N`. [U3 resets this setting on disconnect](https://www.ti.com/lit/ds/symlink/bq25622.pdf#page=44), and R3 alone permits about 1.5 A before firmware takes control.
 - **microSD power.** On a cold start with a card inserted, trigger on `SD_PWR_EN` and scope `+3V3_SD` at C71. Check that the rail settles near 3.3 V before the first SD clock. C73 connects CT to VIN to set the rise time of [U10](https://www.ti.com/lit/ds/symlink/tps22917.pdf#page=15).
 - **Display orientation.** If the picture is upside down, change `MADCTL_LANDSCAPE` in `st7789.c` from 0xA0 to 0x60. Contrast is at the controller's defaults.
 - **Click Wheel** (`src/platform/wheel_link.c`, `src/drivers/apple_wheel/`). If nothing happens, look for the clock on J7 pin 3 while you touch the wheel. If there is one but the menus do not move, compare the words with the ones in `apple_wheel.c`.
-- **Switched off** (`src/platform/standby.c`). The player does not disconnect the battery, because only a powered wheel can report a press. I estimate 0.1 mA for the board, which would take over a year to empty the battery. **The wheel's own current is not published, so measure it**: 1 mA would empty it in about six weeks. Sliding Hold on cuts it off completely. If the player cannot be switched on by a button, sliding Hold on and off or plugging in USB should still work.
+- **Switched off** (`src/platform/standby.c`). The wheel stays powered so it can report a press. Sliding Hold on cuts wheel power. **Measure the wheel's idle current.** A draw of 1 mA would empty the battery in about six weeks. On battery the firmware checks the gauge on wake and at least once a minute. It retries after one second if it cannot set the alert or read the gauge. Below 3% or 3.2 V, or after three consecutive failed reads, it asks U3 to disconnect the battery. Plug in USB to restart.
 - **Deep sleep** (`src/platform/sleep.c`). If the player freezes about a second after the screen goes dark, look here. ST's workarounds for this chip's known sleep faults (errata ES0553, 2.2.13 and 2.12.1) are in. To rule it out, make `Sleep_SuppressTicks()` return at once.
 - **USB** (`src/platform/usb_drive.c`). The drive has been tested against a simulated computer, but the port's power-up sequence and the 480 Mbit/s signal have not been tested at all.
 

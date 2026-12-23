@@ -4746,7 +4746,7 @@
   (instances (project "nuno-mini" (path "/cc8e5af1-5b0e-5515-8aca-0221e3ad2515/25f65636-5d09-5ad1-9f1c-68a78b263ea4" (reference "#PWR1051") (unit 1)))))
 (rectangle (start 134.62 13.97) (end 326.39 146.05) (stroke (width 0.15) (type dash) (color 120 120 120 1)) (fill (type none)) (uuid "06447287-c219-529e-b06e-6b251f380a1e"))
 (text "Charger and power path" (exclude_from_sim no) (at 136.62 17.37 0) (effects (font (size 2 2) bold) (justify left)) (uuid "82dd014c-3836-5e86-982a-e7551b18c042"))
-(text "/QON goes to TP7 only: short it to TP6 (GND) for about 12 s to force a full power cycle." (exclude_from_sim no) (at 136.62 20.57 0) (effects (font (size 1.27 1.27) (italic yes)) (justify left)) (uuid "4ffe4c81-76a7-5d40-9a22-67af6cc26047"))
+(text "For a full power cycle, unplug USB and short TP7 (/QON) to TP6 (GND) for about 12 s." (exclude_from_sim no) (at 136.62 20.57 0) (effects (font (size 1.27 1.27) (italic yes)) (justify left)) (uuid "4ffe4c81-76a7-5d40-9a22-67af6cc26047"))
 (symbol (lib_id "nuno:BQ25622") (at 173.99 44.45 0) (unit 1) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid "fedbbeb6-23b1-5d49-a1bd-43a83f161f7a")
   (property "Reference" "U3" (at 161.29 27.21 0) (effects (font (size 1.27 1.27)) (justify left)))
   (property "Value" "BQ25622" (at 161.29 62.29 0) (effects (font (size 1.27 1.27)) (justify left)))

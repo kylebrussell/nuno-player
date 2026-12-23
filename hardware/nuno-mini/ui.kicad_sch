@@ -975,6 +975,158 @@
 				)
 			)
 		)
+(symbol "Device:Fuse"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "F"
+				(at 2.032 0 90)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "Fuse"
+				(at -1.905 0 90)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at -1.778 0 90)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Fuse"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_keywords" "fuse"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_fp_filters" "*Fuse*"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Fuse_0_1"
+				(rectangle
+					(start -0.762 -2.54)
+					(end 0.762 2.54)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0 2.54)
+						(xy 0 -2.54)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+			)
+			(symbol "Fuse_1_1"
+				(pin passive line
+					(at 0 3.81 270)
+					(length 1.27)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -3.81 90)
+					(length 1.27)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+		)
 (symbol "Device:R"
 			(pin_numbers
 				(hide yes)
@@ -2974,7 +3126,7 @@
   (instances (project "nuno-mini" (path "/cc8e5af1-5b0e-5515-8aca-0221e3ad2515/3980a68d-6018-5fc4-800b-260d45fad030" (reference "#PWR5101") (unit 1)))))
 (rectangle (start 274.32 13.97) (end 373.38 107.95) (stroke (width 0.15) (type dash) (color 120 120 120 1)) (fill (type none)) (uuid "80ef7d2c-fa55-52ee-87c2-b2dcb118ed52"))
 (text "Click Wheel power switch" (exclude_from_sim no) (at 276.32 17.37 0) (effects (font (size 2 2) bold) (justify left)) (uuid "d5616018-8b33-5e89-8929-c1aed996e7db"))
-(text "The hold switch cuts the wheel's supply, as in an iPod." (exclude_from_sim no) (at 276.32 20.57 0) (effects (font (size 1.27 1.27) (italic yes)) (justify left)) (uuid "2f960d7d-1036-519f-8745-e9d092f6d310"))
+(text "Hold cuts wheel power. Verify pin order and inrush before connecting J7." (exclude_from_sim no) (at 276.32 20.57 0) (effects (font (size 1.27 1.27) (italic yes)) (justify left)) (uuid "2f960d7d-1036-519f-8745-e9d092f6d310"))
 (symbol (lib_id "Power_Management:TPS22917DBV") (at 312.42 34.29 0) (unit 1) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid "7a0ec859-f7f4-50f6-aac9-05351e0ff46a")
   (property "Reference" "U12" (at 304.8 27.21 0) (effects (font (size 1.27 1.27)) (justify left)))
   (property "Value" "TPS22917" (at 304.8 44.51 0) (effects (font (size 1.27 1.27)) (justify left)))
@@ -3073,15 +3225,16 @@
   (property "Value" "GND" (at 327.66 91.43 0) (effects (font (size 1.27 1.27)) (hide yes)))
   (pin "1" (uuid "23e55f15-cd2c-5bec-8e83-7bfc625a74af"))
   (instances (project "nuno-mini" (path "/cc8e5af1-5b0e-5515-8aca-0221e3ad2515/3980a68d-6018-5fc4-800b-260d45fad030" (reference "#PWR5128") (unit 1)))))
-(symbol (lib_id "Device:R") (at 342.9 83.82 0) (unit 1) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid "78788146-dc96-53c0-893b-2daeaa0dba1c")
-  (property "Reference" "R30" (at 345.8 82.55 0) (effects (font (size 1.27 1.27)) (justify left)))
-  (property "Value" "22" (at 345.8 85.09 0) (effects (font (size 1.27 1.27)) (justify left)))
-  (property "Footprint" "Resistor_SMD:R_0603_1608Metric" (at 342.9 83.82 0) (effects (font (size 1.27 1.27)) (hide yes)))
+(symbol (lib_id "Device:Fuse") (at 342.9 83.82 0) (unit 1) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid "f1920231-8072-5632-98f5-580b4b2431b5")
+  (property "Reference" "F1" (at 345.8 82.55 0) (effects (font (size 1.27 1.27)) (justify left)))
+  (property "Value" "35mA" (at 345.8 85.09 0) (effects (font (size 1.27 1.27)) (justify left)))
+  (property "Footprint" "Fuse:Fuse_0603_1608Metric" (at 342.9 83.82 0) (effects (font (size 1.27 1.27)) (hide yes)))
   (property "Datasheet" "" (at 342.9 83.82 0) (effects (font (size 1.27 1.27)) (hide yes)))
-  (property "Description" "1% 0.1 W - limits a miswired wheel to 150 mA" (at 342.9 83.82 0) (effects (font (size 1.27 1.27)) (hide yes)))
-  (pin "1" (uuid "14e78360-2532-5403-853a-6f0d4d0db48f"))
-  (pin "2" (uuid "cc2ce1c5-cc91-5f78-888e-83715fb27517"))
-  (instances (project "nuno-mini" (path "/cc8e5af1-5b0e-5515-8aca-0221e3ad2515/3980a68d-6018-5fc4-800b-260d45fad030" (reference "R30") (unit 1)))))
+  (property "Description" "USL 0603, 63 V DC, super-quick-acting (FF), non-resettable" (at 342.9 83.82 0) (effects (font (size 1.27 1.27)) (hide yes)))
+  (property "MPN" "Schurter 3-124-964" (at 342.9 83.82 0) (effects (font (size 1.27 1.27)) (hide yes)))
+  (pin "1" (uuid "8c0fde6e-f001-5421-a926-08b29bdb3c98"))
+  (pin "2" (uuid "d121075a-1feb-53ee-bf09-fbf7e330af5e"))
+  (instances (project "nuno-mini" (path "/cc8e5af1-5b0e-5515-8aca-0221e3ad2515/3980a68d-6018-5fc4-800b-260d45fad030" (reference "F1") (unit 1)))))
 (wire (pts (xy 342.9 80.01) (xy 342.9 78.74)) (stroke (width 0) (type default)) (uuid "410d9995-8dc4-55e4-9e97-b56fb9073989"))
 (label "WHEEL_SW" (at 342.9 78.74 90) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "f3466363-045d-57be-b4f3-ac6fe6c5ac5a"))
 (wire (pts (xy 342.9 87.63) (xy 342.9 88.9)) (stroke (width 0) (type default)) (uuid "e3ea847a-6e54-5516-80ad-8e04e1d4d472"))

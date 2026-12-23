@@ -7,8 +7,9 @@ mm = p.ToMM
 T = 1.0                                          # board thickness
 Z_F, Z_B = PL.FRONT, PL.FRONT + T                # depth of the board's front and back faces
 # how far each part stands off the board, from its datasheet, rounded up; anything not listed is an 0402/0603 passive or a flat pad
-TALL = {"J1": 3.3, "J2": 1.9, "J3": 5.1, "J4": 1.1, "J5": 6.5, "J7": 3.0, "SW6": 1.5, "U1": 1.6, "U2": 1.0, "U3": 0.8, "U7": 1.45, "U10": 1.45, "Q1": 1.25, "D1": 1.1, "L1": 1.2, "C2": 1.45, "C11": 1.45, "C13": 1.45, "C15": 1.45, "Y1": .5, "Y2": .9, "Y3": .5}
-# J5 is with its plug and the wires bent over; J7 is the wheel's adapter board with a socket on it
+# J5 includes the plug and bent wires. Check the full height of the adapter and socket at J7
+# against the curved wall, which gets narrower towards the back of the shell.
+TALL = {"J1": 3.3, "J2": 1.9, "J3": 5.1, "J4": 1.1, "J5": 6.5, "J7": 7.0, "SW6": 1.5, "U1": 1.6, "U2": 1.0, "U3": 0.8, "U7": 1.45, "U10": 1.45, "U12": 1.45, "Q1": 1.25, "D1": 1.1, "L1": 1.2, "C2": 1.45, "C11": 1.45, "C13": 1.45, "C15": 1.45, "Y1": .5, "Y2": .9, "Y3": .5}
 FLAT = ("TP", "FID", "NT", "H", "J6"); SMALL = 1.0
 FOAM, GLASS = 0.5, 1.6                           # display: foam, then the panel
 BATTERY = (34.0, 62.0, 5.3)                      # a common 1200 mAh cell (sold as 34 x 62 x 5 mm), with 0.3 mm of thickness for swelling
@@ -56,7 +57,10 @@ def main(path, svg=None):
     for q in parts:
         if q[6] and q[4] > top - PL.TOP - 1: bad.append(f"{q[0]} is on the front, behind the Click Wheel")
     depth("wheel cable round the end of the board", SH.LENGTH - SH.CAP_BOTTOM - PL.TOP - PL.STEP[1], SH.CABLE_ROOM); depth("wheel cable to the step in the board", PL.STEP[0] - PL.MID - cr, .5)
-    j7 = next(q for q in parts if q[0] == "J7"); depth("room behind the board for the wheel's adapter", SH.SKIN_BACK - Z_B, 4.0); (j7[1] < cl - 1 and j7[2] > cr) or bad.append("the wheel's adapter does not line up with its cable")
+    j7 = next(q for q in parts if q[0] == "J7")
+    depth("wheel adapter to the back of the shell", SH.SKIN_BACK - Z_B - j7[5], .3)
+    if not (j7[1] < cl - 1 and j7[2] > cr):
+        bad.append("the wheel's adapter does not line up with its cable")
     under = [q for q in parts if not q[6] and q[4] > BAT_Y and q[3] < BAT_Y + BATTERY[1] and q[2] > -BATTERY[0] / 2 and q[1] < BATTERY[0] / 2]; lift = max(q[5] for q in under); bz = Z_B + lift + .3
     side("battery, each side", -BATTERY[0] / 2, BATTERY[0] / 2, bz, bz + BATTERY[2]); depth("battery to the back of the shell", SH.SKIN_BACK - bz - BATTERY[2], .3)
     card = PL.B["J2"][1] + CARD; depth("memory card, pushed in, to the end of the shell", SH.LENGTH - PL.TOP - card, .3)

@@ -62,7 +62,7 @@ block("power", "Charger and power path", [
     C(5, "4.7uF", "CHG_REGN", desc="X5R 10V", fp=C06), C(6, "10uF", "VSYS", fp=C06), C(7, "10uF", "VSYS", fp=C06), C(8, "10uF", "VBAT", fp=C06),
     R(3, "1.69k", "CHG_ILIM", desc="1% - 1.5 A input clamp"), R(4, "5.23k", "CHG_TSBIAS", "BAT_NTC"), R(5, "30.1k", "BAT_NTC"),
     R(6, "10k", "+3V3", "CHG_INT_N"), R(7, "10k", "+3V3", "CHG_PG_N")],
-    "/QON goes to TP7 only: short it to TP6 (GND) for about 12 s to force a full power cycle.")
+    "For a full power cycle, unplug USB and short TP7 (/QON) to TP6 (GND) for about 12 s.")
 block("power", "Battery and fuel gauge", [
     P("J5", "Connector_Generic_MountingPin:Conn_01x03_MountingPin", "BATTERY", "Connector_JST:JST_SH_BM03B-SRSS-TB_1x03-1MP_P1.00mm_Vertical",
       {1: "VBAT", 2: "BAT_NTC", 3: "GND", "MP": "GND"}, mpn="JST BM03B-SRSS-TB(LF)(SN)", desc="1 BAT+, 2 NTC (10k 103AT), 3 BAT-"),
@@ -175,7 +175,7 @@ block("ui", "EastRising ER-TFT1.69-3 colour IPS display (240 x 280, ST7789)", [
     R(37, "22", "LCD_LEDK", "LCD_LEDSW", desc="1% 0.1 W - 45 mA typical, 57 mA worst case (panel limit 60 mA)", fp=R06), R(38, "100k", "LCD_BL"), R(40, "100k", "LCD_RST_N")],
     "J4 pin n = display pin 13 - n: the cable folds twice. Backlight dims by PWM on LCD_BL (TIM2 channel 3).")
 # Original iPod mini (2nd generation) Click Wheel. Apple's socket and pin order are not published, so J7 is a row of
-# pads for a small adapter carrying the socket, or for wires. The series resistors survive a wrongly wired one.
+# pads for a small adapter carrying the socket, or for wires. F1 opens on a sustained supply short.
 WHEEL_PORT = ["WHEEL_3V3", "GND", "WHEEL_CLK_J", "WHEEL_DATA_J", "WHEEL_CFG_J", "WHEEL_CMD_J", "WHEEL_BTN_J", "GND"]
 block("ui", "Click Wheel port", [
     P("J7", "Connector_Generic:Conn_01x08", "CLICK WHEEL", "nuno:WheelPort_1x08_P1.27mm", {i + 1: n for i, n in enumerate(WHEEL_PORT)}, bom=False),
@@ -185,7 +185,9 @@ block("ui", "Click Wheel port", [
 block("ui", "Click Wheel power switch", [
     P("U12", "Power_Management:TPS22917DBV", "TPS22917", "Package_TO_SOT_SMD:SOT-23-6", {1: "+3V3", 2: "GND", 3: "WHEEL_PWR_EN", 4: "WHEEL_CT", 5: "WHEEL_QOD", 6: "WHEEL_SW"}, mpn="TI TPS22917DBVR"),
     C(83, "1uF", "+3V3"), C(84, "1nF", "WHEEL_CT", "+3V3"), R(31, "100", "WHEEL_SW", "WHEEL_QOD"), R(32, "100k", "WHEEL_PWR_EN"),
-    R(30, "22", "WHEEL_SW", "WHEEL_3V3", desc="1% 0.1 W - limits a miswired wheel to 150 mA", fp=R06), C(85, "1uF", "WHEEL_3V3")], "The hold switch cuts the wheel's supply, as in an iPod.")
+    two("F1", "Device:Fuse", "35mA", "Fuse:Fuse_0603_1608Metric", "WHEEL_SW", "WHEEL_3V3",
+        mpn="Schurter 3-124-964", desc="USL 0603, 63 V DC, super-quick-acting (FF), non-resettable"),
+    C(85, "1uF", "WHEEL_3V3")], "Hold cuts wheel power. Verify pin order and inrush before connecting J7.")
 block("ui", "Hold switch", [
     P("SW6", "Switch:SW_SPDT", "HOLD", "Button_Switch_SMD:SW_SPDT_PCM12", {1: "GND", 2: "HOLD_N", 3: "~"}, mpn="C&K PCM12SMTR")],
     "Low while on, MCU pull-up.")

@@ -19,7 +19,7 @@ def silk(b):
         if not keep.match(r):
             ref.SetLayer(p.B_Fab if back else p.F_Fab); ref.SetPosition(f.GetPosition()); ref.SetTextSize(p.VECTOR2I(mm(.4), mm(.4))); ref.SetTextThickness(mm(.06))
             for g in list(f.GraphicalItems()):          # 0402/0603 body lines add clutter, not information
-                if g.GetLayer() in (p.F_SilkS, p.B_SilkS) and re.match(r"^(R|C|FB|L|NT|FID|H)\d", r): g.SetLayer(p.B_Fab if back else p.F_Fab)
+                if g.GetLayer() in (p.F_SilkS, p.B_SilkS) and re.match(r"^(R|C|F|FB|L|NT|FID|H)\d", r): g.SetLayer(p.B_Fab if back else p.F_Fab)
     for r, (x, y) in {"U1": (28, 31), "U2": (25.6, 4.6), "U3": (8.0, H - 7.8), "U4": (5.0, 36.9), "U5": (5.0, 43.3), "U6": (5.0, 30.6), "U7": (9.0, 12.2), "U8": (3.6, H - 17.4), "U12": (17.6, 58.4), "U10": (39.6, 47.2), "U11": (25.6, H - 11.4), "J1": (22, H - 3.4), "J2": (35.7, H - 8),
                       "J3": (35.2, 7), "J4": (4.6, PL.DY + 13.4), "Q1": (6.2, 25.0), "J5": (13.3, H - 4.1), "J7": (2.4, H - 1.75), "J6": (5, 7.5), "SW6": (8.5, 5.3), "Y1": (13.6, 31.8), "Y2": (11.0, 35.6), "Y3": (20.2, 16.0), "D1": (17.2, H - 8.5)}.items():
         ref = b.FindFootprintByReference(r).Reference(); ref.SetPosition(V(x, y)); ref.SetTextAngleDegrees(0)

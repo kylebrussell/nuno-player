@@ -124,7 +124,7 @@ def extent(ref):
     return l, t, r, b
 
 
-SMALL = ("Device:R", "Device:C", "Device:L", "Device:FerriteBead", "Device:D_Zener", "Device:D_TVS", "Device:D_Schottky", "Device:Crystal")
+SMALL = ("Device:R", "Device:C", "Device:L", "Device:Fuse", "Device:FerriteBead", "Device:D_Zener", "Device:D_TVS", "Device:D_Schottky", "Device:Crystal")
 
 
 def draw_part(sh, ref, x, y):
