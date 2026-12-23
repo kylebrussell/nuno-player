@@ -65,9 +65,12 @@ class Board:
 
     def outline(s):
         r = 1.0; k = r * (1 - math.sqrt(.5)); x0, y0, x1, y1 = PL.SLOT; q = .5; e = q * (1 - math.sqrt(.5))
-        L, R = X0, X1
-        pts = [("L", (L + r, 0), (R - r, 0)), ("A", (R - r, 0), (R - k, k), (R, r)), ("L", (R, r), (R, H - r)), ("A", (R, H - r), (R - k, H - k), (R - r, H)), ("L", (R - r, H), (L + r, H)), ("A", (L + r, H), (L + k, H - k), (L, H - r)),
-               ("L", (L, H - r), (L, r)), ("A", (L, r), (L + k, k), (L + r, 0)),
+        L, R = X0, X1; sx, sy = PL.STEP
+        pts = [("L", (L + r, 0), (R - r, 0)), ("A", (R - r, 0), (R - k, k), (R, r)), ("L", (R, r), (R, H - r)), ("A", (R, H - r), (R - k, H - k), (R - r, H)), ("L", (R - r, H), (sx + q, H)),
+               # stepped back at the bottom left, where the Click Wheel's cable comes round
+               ("A", (sx + q, H), (sx + e, H - e), (sx, H - q)), ("L", (sx, H - q), (sx, sy + q)), ("A", (sx, sy + q), (sx - e, sy + e), (sx - q, sy)),
+               ("L", (sx - q, sy), (L + r, sy)), ("A", (L + r, sy), (L + k, sy - k), (L, sy - r)),
+               ("L", (L, sy - r), (L, r)), ("A", (L, r), (L + k, k), (L + r, 0)),
                # slot for the display cable
                ("L", (x0 + q, y0), (x1 - q, y0)), ("A", (x1 - q, y0), (x1 - e, y0 + e), (x1, y0 + q)), ("L", (x1, y0 + q), (x1, y1 - q)), ("A", (x1, y1 - q), (x1 - e, y1 - e), (x1 - q, y1)),
                ("L", (x1 - q, y1), (x0 + q, y1)), ("A", (x0 + q, y1), (x0 + e, y1 - e), (x0, y1 - q)), ("L", (x0, y1 - q), (x0, y0 + q)), ("A", (x0, y0 + q), (x0 + e, y0 + e), (x0 + q, y0))]
@@ -85,10 +88,9 @@ class Board:
         for x, y in pts: o.Append(mm(x), mm(y))
         s.b.Add(z); return z
 
-    def zone(s, net, layer, pts, prio=0, clr=.15, hatch=False, minw=.15, name=""):
+    def zone(s, net, layer, pts, prio=0, clr=.15, minw=.15, name=""):
         z = p.ZONE(s.b); z.SetLayer(layer); z.SetNet(s.net(net)); z.SetAssignedPriority(prio); z.SetLocalClearance(mm(clr)); z.SetMinThickness(mm(minw)); z.SetPadConnection(p.ZONE_CONNECTION_THERMAL)
         z.SetThermalReliefGap(mm(.15)); z.SetThermalReliefSpokeWidth(mm(.2)); z.SetIslandRemovalMode(p.ISLAND_REMOVAL_MODE_ALWAYS); z.SetZoneName(name or f"{net}_{s.b.GetLayerName(layer)}")
-        if hatch: z.SetFillMode(p.ZONE_FILL_MODE_HATCH_PATTERN); z.SetHatchThickness(mm(.2)); z.SetHatchGap(mm(1.2)); z.SetHatchOrientation(p.EDA_ANGLE(45, p.DEGREES_T))
         o = z.Outline(); o.NewOutline()
         for x, y in pts: o.Append(mm(x), mm(y))
         s.b.Add(z); return z
@@ -97,23 +99,6 @@ class Board:
     # ------------------------------------------------------------ critical copper
     def preroute(s):
         T, vi, P = s.track, s.via, s.pad
-        # electrode taps: out of the ring on F.Cu, one via each inside the hub
-        for i, n in enumerate(DS.EL):
-            a = math.radians(-90 + 90 * i); x, y = P("TW1", i + 1); vx, vy = PL.WC[0] + 6.6 * math.cos(a), PL.WC[1] + 6.6 * math.sin(a)
-            T(n, F, .25, [(x, y), (vx, vy)]); vi(n, vx, vy)
-        # wheel controller: supplies stay on B.Cu, bus pins drop straight to vias
-        hx, hy = PL.WC
-        for pin, c1, c2, net, y in ((1, "C84", "C83", "+3V3", .775), (2, "C86", "C85", "IQS_VREGD", -.375), (4, "C88", "C87", "IQS_VREGA", -1.55)):
-            a, q, r = P("U9", pin), P(c1, 1), P(c2, 1); T(net, Bk, .15, [a, (hx - 2.0, a[1]), (hx - 2.0 - abs(a[1] - q[1]), q[1]) if abs(a[1] - q[1]) < .75 else (hx - 2.55, q[1]), q])
-            T(net, Bk, .15, [q, (q[0], hy + y), (r[0], hy + y), r])
-        a = P("U9", 3); T("GND", Bk, .2, [a, (hx - .6, a[1])])
-        for pin, net, dx, dy in ((19, "I2C1_SDA", -.55, 2.4), (18, "I2C1_SCL", 0, 2.95), (17, "TOUCH_RDY", .6, 2.4)):
-            a = P("U9", pin); T(net, Bk, .127, [a, (a[0], hy + 1.95), (hx + dx, hy + dy - .25 if pin != 18 else hy + dy), (hx + dx, hy + dy)]); vi(net, hx + dx, hy + dy)
-        vi("GND", *P("C88", 2))      # boxed in by the regulator caps, so the via goes in the pad (order filled and capped vias)
-        # south electrode: between the pads of R33, then down the unused side of U9
-        a = next(P("R32", k) for k in (1, 2) if s.fp["R32"].FindPadByNumber(str(k)).GetNetname().endswith("WHEEL_S")); m = (P("R33", 1)[1] + P("R33", 2)[1]) / 2; dy = m - a[1]
-        v = min((t.GetPosition() for t in s.b.GetTracks() if t.Type() == p.PCB_VIA_T and t.GetNetname().endswith("WHEEL_S")), key=lambda q: -q.y); vx, vy = p.ToMM(v.x), p.ToMM(v.y); x = hx + 2.75
-        T("WHEEL_S", Bk, .127, [a, (a[0] + abs(dy), m), (x - 1.0, m), (x, m + 1.0), (x, vy - (x - vx)), (vx, vy)])
         # USB high-speed pair on B.Cu over the solid In4 ground: 0.15/0.15 mm, about 90 ohm
         (dmx, dmy), (dpx, dpy) = P("U1", 103), P("U1", 104); e = .15 * (2 ** .5)
         jdp, jdm, jdp2, jdm2 = P("J1", "B6"), P("J1", "A7"), P("J1", "A6"), P("J1", "B7"); g = 2 * e; D = H + 9     # the pair runs down the diagonal x + y = D
@@ -147,8 +132,8 @@ class Board:
         T("VSYS", Bk, .2, [sy, (sy[0], Y(1.65)), (X(-.8), Y(1.85))]); T("VSYS", Bk, .4, [(X(-.8), Y(1.85)), (c6[0], Y(1.85))]); T("VSYS", Bk, .8, [l2, (c6[0], Y(1.0)), c6, c7])
         for x, y in ((X(-2.1), Y(2.65)), (X(-2.1), c7[1]), (l2[0] - 1.05, Y(.5)), (l2[0] - 1.65, Y(.5))): vi("VSYS", x, y)
         T("VSYS", Bk, .5, [c7, (X(-2.1), c7[1]), (X(-2.1), Y(2.65)), (c6[0], Y(2.4))]); T("VSYS", Bk, .5, [l2, (l2[0] - 1.05, Y(.5)), (l2[0] - 1.65, Y(.5))])
-        T("VBAT", Bk, .2, [bt, (bt[0], Y(1.8)), (X(.05), Y(2.1))]); T("VBAT", Bk, .5, [(X(.05), Y(2.1)), c8]); j5 = P("J5", 1)
-        T("VBAT", Bk, .8, [c8, (c8[0], c8[1] + .7), (6.4, c8[1] + .7 + c8[0] - 6.4), (6.4, H - 2.8), (7.35, H - 1.85), j5])
+        T("VBAT", Bk, .2, [bt, (bt[0], Y(1.8)), (X(.05), Y(2.1))]); T("VBAT", Bk, .5, [(X(.05), Y(2.1)), c8]); j5 = P("J5", 1); y = Y(3.95)
+        T("VBAT", Bk, .8, [c8, (c8[0] + y - c8[1], y), (j5[0] - .4, y), (j5[0], y + .4), j5])
         # DAC outputs: each on its own path, left crosses right on F.Cu
         x, y = P("U2", 14); t_ = P("J3", "T"); T("HP_L", Bk, .2, [(x, y), (x, 5.2)]); T("HP_L", Bk, .25, [(x, 5.2), (x, 3.4), (20.4, 3.0), (29.6, 3.0), (29.9, 3.3)]); vi("HP_L", 29.9, 3.3); T("HP_L", F, .25, [(29.9, 3.3), (29.9, 10.4)]); vi("HP_L", 29.9, 10.4)
         T("HP_L", Bk, .3, [(29.9, 10.4), t_]); d = P("D2", 1); T("HP_L", Bk, .25, [(29.9, 10.4), (d[0], 11.0), d])
@@ -164,11 +149,8 @@ class Board:
     def areas(s):
         x0, y0, x1, y1 = PL.SLOT; m = .3; s.area("cable_slot", (F, I1, I2, I3, I4, Bk), [(x0 - m, y0 - m), (x1 + m, y0 - m), (x1 + m, y1 + m), (x0 - m, y1 + m)], vias=True, tracks=True)
         for side, x0, x1 in (("left", X0, 1.0), ("right", 43.0, X1)): s.area(f"rail_{side}", (F,), [(x0, 0), (x1, 0), (x1, H), (x0, H)], tracks=True, pour=True)     # the shell's rails touch the front here
+        for side, x0, x1 in (("left", X0, X0 + .15), ("right", X1 - .15, X1)): s.area(f"edge_{side}", (I3, Bk), [(x0, 0), (x1, 0), (x1, H), (x0, H)], tracks=True)     # the router does not know the clearance to the board's edge
         for f in ("FID1", "FID2", "FID3"): x, y = PL.B[f][:2]; s.area(f"{f}_clear", (Bk,), [(x + .92 * math.cos(math.radians(d)), y + .92 * math.sin(math.radians(d))) for d in range(0, 360, 30)], tracks=True)     # bare ring the assembly camera looks for
-        for k, (a0, a1) in enumerate(((0, 180), (180, 360))):
-            s.area(f"wheel_no_vias_{k}", (F, I1, I2, I3, I4, Bk), ring(7.2, 15.4, a0, a1), vias=True)
-            s.area(f"wheel_no_pour_{k}", (F, I1), ring(6.9, 15.7, a0, a1), pour=True)
-            s.area(f"wheel_no_tracks_{k}", (F,), ring(14.6, 16.0, a0, a1), tracks=True)     # keep digital lines away from the electrodes
 
     def outer(s):
         e = .4; full = [(X0 + e, e), (X1 - e, e), (X1 - e, H - e), (X0 + e, H - e)]
@@ -180,19 +162,12 @@ class Board:
         ys = [PL.B[u][1] for u in ("U6", "U4", "U5")]; vs, v3 = [], []          # VSYS / 3V3 split on In2, 0.25 mm apart, bulging around the VIN vias
         for y in ys: vs += [(5.5, y + 1.4), (7.1, y + 1.4), (7.1, y + 2.9), (5.5, y + 2.9)]; v3 += [(5.75, y + 1.15), (7.35, y + 1.15), (7.35, y + 3.15), (5.75, y + 3.15)]
         s.zone("VSYS", I2, [(X0 + e, 28.9), (5.5, 28.9)] + vs + [(5.5, H - 11.4), (6.5, H - 10.4), (6.5, H - 8.0), (X0 + e, H - 8.0)], prio=5)
-        arc = [(PL.WC[0] + 16.2 * math.cos(math.radians(d)), PL.WC[1] + 16.2 * math.sin(math.radians(d))) for d in range(0, -150, -5)]
-        s.zone("+3V3", I2, [(X0 + e, e), (X1 - e, e), (X1 - e, H - 19.0), (38.2, H - 19.0)] + arc + [(5.75, PL.WC[1] - 9.75)] + v3[::-1] + [(5.75, 28.6), (X0 + e, 28.6)], prio=3)
+        s.zone("+3V3", I2, [(X0 + e, e), (X1 - e, e), (X1 - e, H - 19.0), (5.75, H - 19.0)] + v3[::-1] + [(5.75, 28.6), (X0 + e, 28.6)], prio=3)
 
     def rest(s):
-        """added after routing: wheel shield, In2 leftovers and the outer pours"""
+        """added after routing: In2 leftovers and the outer pours"""
         e = .4; full = [(X0 + e, e), (X1 - e, e), (X1 - e, H - e), (X0 + e, H - e)]
-        s.zone("GND", I2, [(PL.WC[0] + 15.9 * math.cos(math.radians(d)), PL.WC[1] + 15.9 * math.sin(math.radians(d))) for d in range(0, 360, 5)], prio=4, hatch=True, minw=.2, name="wheel_shield_hatch")
         s.zone("GND", I2, full, prio=1, minw=.4); s.outer()
-
-
-def ring(r0, r1, a0, a1, n=36, c=PL.WC):
-    g = lambda r, d: (c[0] + r * math.cos(math.radians(d)), c[1] + r * math.sin(math.radians(d)))
-    return [g(r1, a0 + (a1 - a0) * i / n) for i in range(n + 1)] + [g(r0, a1 - (a1 - a0) * i / n) for i in range(n + 1)]
 
 
 DS_FILE = {f"/{t}/": f"{k}.kicad_sch" for k, t in DS.SHEETS.items()}

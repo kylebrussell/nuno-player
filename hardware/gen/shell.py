@@ -16,6 +16,12 @@ CAP_TOP, CAP_BOTTOM = 2.2, 1.5       # room for the plastic end pieces (the bott
 RAIL = (21.4, -3.55, -3.05)          # a rib runs down each side: it starts at x, between these depths
 RAIL_LENGTH = (5.75, 87.7)           # from y to y
 
+# The original second-generation Click Wheel: one module on a metal plate, sliding in from the bottom in the slot
+# between the front and the rails. Scaled from photographs of it, so +-1 mm; its thickness is not known.
+MODULE = (21.6, 41.4, 84.5, 88.7)    # half width, top, bottom of the metal plate, bottom of the plastic tab
+CABLE = (-16.1, 7.7)                 # its flat cable leaves at the bottom: centre x, width
+CABLE_ROOM = 1.0                     # what the cable needs to turn round the end of the board
+
 # half the inside width at a given depth; the corners are rounded
 _PROFILE = [(0.0, 22.1), (3.55, 22.1), (4.0, 22.05), (4.5, 21.91), (5.0, 21.65), (5.2, 21.51), (5.4, 21.31), (5.6, 21.08), (5.8, 20.76), (6.0, 20.26), (6.1, 19.6)]
 # the same for the outside

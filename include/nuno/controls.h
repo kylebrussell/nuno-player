@@ -8,9 +8,8 @@
 
 /*
  * The player's controls: five buttons under the wheel, the wheel itself and the
- * hold switch. Raw readings go in; debounced events come out through
- * Input_PushEvent(). No hardware access, so the behaviour is testable off the
- * device.
+ * hold switch. Readings go in; events come out through Input_PushEvent(). The
+ * buttons need no debouncing: the wheel reports them at most every 15 ms.
  */
 
 enum {
@@ -24,12 +23,8 @@ enum {
 typedef struct {
     uint8_t buttons;      /* CONTROL_* bits, 1 = pressed */
     bool    hold;
-    bool    wheel_fresh;  /* the wheel fields below are a new sample */
     bool    wheel_touched;
-    int16_t north;
-    int16_t east;
-    int16_t south;
-    int16_t west;
+    uint8_t wheel_position; /* 0 to 95, clockwise from Menu */
 } ControlsInput;
 
 typedef struct {
@@ -39,11 +34,9 @@ typedef struct {
 
 typedef struct {
     ClickWheel wheel;
-    uint8_t  candidate;
-    uint8_t  stable;
+    uint8_t  buttons;      /* as of the last update */
     uint8_t  ignored;      /* pressed before we were listening */
     uint8_t  reported;     /* presses passed on whose release is still to come */
-    uint32_t candidate_ms;
     uint32_t play_down_ms;
     bool     play_armed;
     bool     wheel_blocked;
@@ -53,9 +46,12 @@ typedef struct {
  * ignored until released. */
 void Controls_Init(Controls *controls, uint8_t buttons_down);
 
-/* Call about every 10 ms. While the screen is dark, Menu, Centre and the wheel
+/* Call about every 10 ms, and for every word from the wheel. While the screen is dark, Menu, Centre and the wheel
  * only wake it; Play, Next and Previous always act. */
 ControlsOutput Controls_Update(Controls *controls, const ControlsInput *input,
                                bool screen_on, uint32_t now_ms);
+
+/* Apply Hold to the wheel's power and process all reports since the last poll. */
+ControlsOutput Controls_PollWheel(Controls *controls, bool hold, bool screen_on, uint32_t now_ms);
 
 #endif /* NUNO_CONTROLS_H */

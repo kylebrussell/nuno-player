@@ -11,6 +11,9 @@ The board's own parts are in [`hardware/fab/nuno-mini-bom.csv`](hardware/fab/nun
 | microSD card | 1 | FAT32 or exFAT, up to 2 TB. |
 | SWD probe, such as ST-LINK/V3, with a Tag-Connect TC2030-NL cable | 1 | For flashing and debugging through J6. |
 | Second-generation iPod mini shell | 1 | See [the fit](hardware/README.md#fit-in-an-ipod-mini-shell). Needs custom plastic end pieces. |
+| Second-generation iPod mini Click Wheel, with its flat cable | 1 | Look for 632-0303-A on the cable. See the [second-generation wheels](https://imods.com/collections/ipod-click-wheel-replacement/ipod-mini-2nd-generation) or the [cable alone](https://www.idemigods.com/iPod_Mini_Click_Wheel_Cable_Molex_Ribbon_2nd_Gen_p/2g_mlxcblmn.htm). |
+| The socket for that cable, on a small adapter board | 1 | Not identified yet: [how to connect the wheel](hardware/README.md#connecting-the-click-wheel). A dead second-generation logic board has one. |
+| 0.05 mm Kapton sheet | 1 | Goes between the Click Wheel and the board. |
 | 0.5 mm foam sheet | 1 | Goes between the display and the board. |
 
 ---

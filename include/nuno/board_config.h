@@ -2,9 +2,10 @@
 #define NUNO_BOARD_CONFIG_H
 
 #include "stm32u5xx_hal.h"
+#include <stdbool.h>
 
 /*
- * nuno-mini board rev C: STM32U5A5ZJT6Q.
+ * nuno-mini board rev D: STM32U5A5ZJT6Q.
  *
  * Each pin expands to "port, pin", so it can be passed straight to functions
  * such as HAL_GPIO_ReadPin(BOARD_PIN_LCD_TE). Names match the schematic nets
@@ -39,11 +40,9 @@
 #define BOARD_PIN_LCD_MOSI     GPIOE, GPIO_PIN_15
 #define BOARD_PIN_LCD_BL       GPIOB, GPIO_PIN_10
 
-/* Wheel, charger and fuel gauge share I2C1 */
+/* Charger and fuel gauge share I2C1 */
 #define BOARD_PIN_I2C1_SCL     GPIOB, GPIO_PIN_8
 #define BOARD_PIN_I2C1_SDA     GPIOB, GPIO_PIN_9
-#define BOARD_PIN_TOUCH_RDY    GPIOE, GPIO_PIN_0
-#define BOARD_PIN_TOUCH_RST_N  GPIOE, GPIO_PIN_1
 #define BOARD_PIN_CHG_INT_N    GPIOE, GPIO_PIN_2
 #define BOARD_PIN_CHG_PG_N     GPIOE, GPIO_PIN_6
 #define BOARD_PIN_GAUGE_ALRT_N GPIOF, GPIO_PIN_8
@@ -58,12 +57,13 @@
 #define BOARD_PIN_USB_CC1      GPIOC, GPIO_PIN_2
 #define BOARD_PIN_USB_CC2      GPIOC, GPIO_PIN_3
 
-/* Controls */
-#define BOARD_PIN_BTN_CENTER   GPIOC, GPIO_PIN_13
-#define BOARD_PIN_BTN_PREV     GPIOE, GPIO_PIN_3
-#define BOARD_PIN_BTN_MENU     GPIOD, GPIO_PIN_7
-#define BOARD_PIN_BTN_NEXT     GPIOD, GPIO_PIN_4
-#define BOARD_PIN_BTN_PLAY     GPIOD, GPIO_PIN_5
+/* Click Wheel port. Clock and data are SPI3 with the wheel as master. */
+#define BOARD_PIN_WHEEL_CLK    GPIOB, GPIO_PIN_3
+#define BOARD_PIN_WHEEL_CMD    GPIOB, GPIO_PIN_4   /* data to the wheel, unused */
+#define BOARD_PIN_WHEEL_DATA   GPIOB, GPIO_PIN_5
+#define BOARD_PIN_WHEEL_CFG    GPIOB, GPIO_PIN_6
+#define BOARD_PIN_WHEEL_PWR_EN GPIOB, GPIO_PIN_7
+#define BOARD_PIN_WHEEL_BTN    GPIOE, GPIO_PIN_0   /* spare input */
 #define BOARD_PIN_HOLD_N       GPIOF, GPIO_PIN_11
 
 /*
@@ -85,9 +85,19 @@ void Board_ClockInit(void);
 /* The part of it that has to be repeated after Stop 2. */
 void Board_StartClocks(void);
 
-/* Call `edge` from an interrupt whenever one of the platform inputs changes,
- * which also wakes the processor from Stop 2. */
-void Board_WatchInputs(void (*edge)(uint8_t platform_pin));
+/* I2C1 is available with the audio rail and the DAC bus still off. */
+bool Board_InitPowerBus(void);
+
+/* Call `edge` from an interrupt whenever one of the platform inputs changes or
+ * the wheel has sent something, which also wakes the processor from Stop 2. */
+#define BOARD_INPUT_WHEEL PLATFORM_PIN_COUNT
+void Board_WatchInputs(void (*edge)(uint8_t input));
+void Board_InputChanged(uint8_t input);
+
+/* Restart a player that has stopped responding: once started, the watchdog has to
+ * be fed at least every two minutes, also while asleep. */
+void Board_StartWatchdog(void);
+void Board_FeedWatchdog(void);
 
 /* Unrecoverable error: stop in the debugger if there is one, else restart. */
 void Board_Fault(void) __attribute__((noreturn));

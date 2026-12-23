@@ -5,25 +5,21 @@
 #include <stdint.h>
 
 /*
- * Turns the four signals of a ring-shaped touch wheel into scroll steps.
- *
- * Opposite pads form two axes, so the finger's angle is atan2(east - west,
- * north - south): continuous all the way round with no seam. Movement is
- * accumulated and released one step at a time.
+ * Turns the finger's position on the wheel, 0 to 95 clockwise, into scroll steps:
+ * 24 per turn.
  */
 typedef struct {
-    float x;
-    float y;
-    float last_angle;
-    float travel;
-    bool  tracking;
-    bool  scrolling;
+    bool     tracking;   /* `last` holds a position */
+    bool     touched;
+    bool     scrolling;  /* past the first step */
+    uint8_t  last;
+    int16_t  travel;     /* positions not yet turned into steps */
+    uint32_t lifted_ms;
 } ClickWheel;
 
 void ClickWheel_Reset(ClickWheel *wheel);
 
-/* Feed one sample. Returns steps since the last call, positive = clockwise. */
-int ClickWheel_Update(ClickWheel *wheel, bool touched,
-                      int16_t north, int16_t east, int16_t south, int16_t west);
+/* Feed one reading. Returns steps since the last call, positive = clockwise. */
+int ClickWheel_Update(ClickWheel *wheel, bool touched, uint8_t position, uint32_t now_ms);
 
 #endif /* NUNO_CLICK_WHEEL_H */

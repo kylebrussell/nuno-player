@@ -124,7 +124,7 @@ def extent(ref):
     return l, t, r, b
 
 
-SMALL = ("Device:R", "Device:C", "Device:L", "Device:FerriteBead", "Device:D_Zener", "Device:D_TVS", "Device:D_Schottky", "Device:Crystal")
+SMALL = ("Device:R", "Device:C", "Device:L", "Device:Fuse", "Device:FerriteBead", "Device:D_Zener", "Device:D_TVS", "Device:D_Schottky", "Device:Crystal")
 
 
 def draw_part(sh, ref, x, y):
@@ -234,8 +234,8 @@ def emit(sheets):
     for sname, (sh, size, title) in sheets.items():
         libs = "\n".join(dump(libsym(l), 2) for l in sorted(sh.used))
         open(f"{PRJ}/{sname}.kicad_sch", "w").write(f'(kicad_sch (version 20250114) (generator "nuno_gen") (generator_version "9.0") (uuid "{U("file", sname)}") (paper "{size}")\n'
-            f'(title_block (title {q("nuno-mini: " + title)}) (date "2026-12-23") (rev "C") (company "nuno-player"))\n(lib_symbols\n{libs}\n)\n' + "\n".join(sh.items) + "\n(embedded_fonts no)\n)\n")
-    o = [f'(kicad_sch (version 20250114) (generator "nuno_gen") (generator_version "9.0") (uuid "{ROOT}") (paper "A4")\n(title_block (title "nuno-mini: overview") (date "2026-12-23") (rev "C") (company "nuno-player"))\n(lib_symbols)']
+            f'(title_block (title {q("nuno-mini: " + title)}) (date "2026-12-23") (rev "D") (company "nuno-player"))\n(lib_symbols\n{libs}\n)\n' + "\n".join(sh.items) + "\n(embedded_fonts no)\n)\n")
+    o = [f'(kicad_sch (version 20250114) (generator "nuno_gen") (generator_version "9.0") (uuid "{ROOT}") (paper "A4")\n(title_block (title "nuno-mini: overview") (date "2026-12-23") (rev "D") (company "nuno-player"))\n(lib_symbols)']
     for i, (sname, title) in enumerate(D.SHEETS.items()):
         x, y = 25.4 + (i % 3) * 83.82, 38.1 + (i // 3) * 50.8
         o.append(f'(sheet (at {f(x)} {f(y)}) (size 71.12 30.48) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (stroke (width 0.1524) (type solid)) (fill (color 0 0 0 0)) (uuid "{SU[sname]}")'

@@ -6,7 +6,7 @@ def nc(name, w, clr, via=0.45, drill=0.2, prio=0, dpw=0.15, dpg=0.15):
             "diff_pair_gap": dpg, "diff_pair_via_gap": 0.25, "line_style": 0, "wire_width": 6, "bus_width": 12, "pcb_color": "rgba(0, 0, 0, 0.000)", "schematic_color": "rgba(0, 0, 0, 0.000)", "priority": prio}
 CLASSES = [nc("Default", 0.127, 0.127, prio=2147483647), nc("Power", 0.3, 0.127, prio=0), nc("Audio", 0.25, 0.15, prio=1), nc("USB_HS", 0.15, 0.127, prio=2), nc("Rail", 0.2, 0.127, prio=3)]
 PAT = {"Power": ["VBUS", "VSYS", "VBAT", "*CHG_SW", "*CHG_PMID", "*LX1_*", "*LX2_*"], "Audio": ["*HP_L", "*HP_R"], "USB_HS": ["USB_D?"],
-       "Rail": ["+3V3", "+1V8", "+1V8A", "+1V8_CP", "+4V", "+3V3_SD", "+3V3_LCD", "*LCD_LEDK", "*LCD_LEDSW", "VDDA", "*VDD11", "*SMPS_LX", "*DAC_FLY*", "*DAC_VCP*", "*DAC_NVA", "*CHG_REGN", "GND"]}
+       "Rail": ["+3V3", "+1V8", "+1V8A", "+1V8_CP", "+4V", "+3V3_SD", "+3V3_LCD", "*WHEEL_3V3", "*WHEEL_SW", "*LCD_LEDK", "*LCD_LEDSW", "VDDA", "*VDD11", "*SMPS_LX", "*DAC_FLY*", "*DAC_VCP*", "*DAC_NVA", "*CHG_REGN", "GND"]}
 def main():
     d = {"board": {"design_settings": {"defaults": {"board_outline_line_width": 0.1, "silk_line_width": 0.12, "silk_text_size_h": 0.7, "silk_text_size_v": 0.7, "silk_text_thickness": 0.11},
          "rules": {"min_clearance": 0.1, "min_track_width": 0.1, "min_via_diameter": 0.4, "min_via_annular_width": 0.1, "min_through_hole_diameter": 0.2, "min_hole_clearance": 0.19, "min_hole_to_hole": 0.25,

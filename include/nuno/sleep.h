@@ -7,8 +7,9 @@
 /*
  * Between interrupts the processor always sleeps lightly. In Stop 2 mode it also
  * switches its clocks off and keeps only its memory, which uses far less power
- * but stops every peripheral. That suits a dark, silent player: a button, the
- * wheel, the card slot, the 5 V input or a timer brings it back in about 2 ms.
+ * but stops nearly every peripheral. That suits a dark, silent player: the wheel,
+ * the hold switch, the card slot, the 5 V input or a timer brings it back in about
+ * 2 ms.
  */
 
 bool Sleep_Init(void);

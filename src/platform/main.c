@@ -1,3 +1,4 @@
+#include "nuno/apple_wheel.h"
 #include "nuno/audio_buffer.h"
 #include "nuno/audio_pipeline.h"
 #include "nuno/audio_task.h"
@@ -9,7 +10,6 @@
 #include "nuno/filesystem.h"
 #include "nuno/input.h"
 #include "nuno/input_mapper.h"
-#include "nuno/iqs7222a.h"
 #include "nuno/music_library.h"
 #include "nuno/platform.h"
 #include "nuno/power.h"
@@ -17,6 +17,7 @@
 #include "nuno/sd_card.h"
 #include "nuno/settings.h"
 #include "nuno/sleep.h"
+#include "nuno/standby.h"
 #include "nuno/usb_drive.h"
 #include "nuno/usb_share.h"
 
@@ -38,7 +39,7 @@
  *
  *   AudioProd  decodes ahead of the DMA (audio_task.c)
  *   Charger    sets the input current on each USB power change
- *   Input      reads the wheel and buttons every 10 ms while they are in use
+ *   Input      reads the Click Wheel every 10 ms while it is in use
  *   USB        serves the card to a computer (usb_drive.c)
  *   App        everything else: start-up, menus, screen, card, battery
  *   Artwork    loads album covers for the screen
@@ -57,8 +58,7 @@
 #define ARTWORK_PRIORITY    (tskIDLE_PRIORITY + 1)
 
 #define INPUT_PERIOD_MS       10u
-#define WHEEL_SILENCE_MS      150u
-#define WHEEL_RETRY_MS        5000u
+#define LET_GO_MS             10000u /* longest wait for Play to be released */
 
 #define AUTO_OFF_MS           (10u * 60u * 1000u) /* idle, not playing, on battery */
 #define HOUSEKEEPING_MS       1000u
@@ -81,6 +81,7 @@ static atomic_uint s_plug_edge_ms; /* last change of the card slot or 5 V input 
 static atomic_uint s_last_activity_ms;
 static atomic_bool s_power_off_requested;
 static atomic_bool s_screen_on;
+static atomic_bool s_buttons_down;
 
 /* The input task or an interrupt can set these after the caller has read the
  * clock. That is just now, not 49 days ago. */
@@ -90,15 +91,15 @@ static uint32_t ms_since(uint32_t now, atomic_uint *then) {
 }
 
 /* Runs in an interrupt, which is also what ends Stop 2. */
-static void input_edge(uint8_t pin) {
+static void input_edge(uint8_t input) {
     BaseType_t woken = pdFALSE;
     uint32_t now = HAL_GetTick();
     atomic_store(&s_edge_ms, now);
     vTaskNotifyGiveFromISR(s_input_task, &woken);
-    if (pin == PLATFORM_PIN_USB_POWER_N) {
+    if (input == PLATFORM_PIN_USB_POWER_N) {
         vTaskNotifyGiveFromISR(s_charger_task, &woken);
     }
-    if (pin == PLATFORM_PIN_SD_DETECT_N || pin == PLATFORM_PIN_USB_POWER_N) {
+    if (input == PLATFORM_PIN_SD_DETECT_N || input == PLATFORM_PIN_USB_POWER_N) {
         atomic_store(&s_plug_edge_ms, now);
         vTaskNotifyGiveFromISR(s_app_task, &woken);
     }
@@ -120,102 +121,49 @@ static void charger_task(void *parameters) {
 
 /* --- Input task ------------------------------------------------------- */
 
-static uint8_t read_buttons(void) {
-    static const struct {
-        uint8_t pin;
-        uint8_t control;
-    } map[] = {
-        { PLATFORM_PIN_BTN_MENU_N,   CONTROL_MENU },
-        { PLATFORM_PIN_BTN_NEXT_N,   CONTROL_NEXT },
-        { PLATFORM_PIN_BTN_PLAY_N,   CONTROL_PLAY },
-        { PLATFORM_PIN_BTN_PREV_N,   CONTROL_PREV },
-        { PLATFORM_PIN_BTN_CENTER_N, CONTROL_CENTER },
-    };
-    uint8_t buttons = 0u;
-    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i) {
-        if (!platform_gpio_read(map[i].pin)) {
-            buttons |= map[i].control;
-        }
-    }
-    return buttons;
+static bool hold_is_on(void) {
+    return !platform_gpio_read(PLATFORM_PIN_HOLD_N);
 }
 
-typedef struct {
-    bool ready;
-    bool touched;
-    uint32_t last_ms; /* last sample, or last attempt to start the chip */
-} Wheel;
-
-static void read_wheel(Wheel *wheel, ControlsInput *input, uint32_t now) {
-    if (!wheel->ready) {
-        if (now - wheel->last_ms >= WHEEL_RETRY_MS) {
-            wheel->ready = IQS7222A_Init();
-            wheel->last_ms = now;
-        }
-        return;
+/* One step of the controls. Returns true if the user did something. */
+static bool update_controls(Controls *controls, bool hold, uint32_t now) {
+    ControlsOutput output =
+        Controls_PollWheel(controls, hold, atomic_load(&s_screen_on), now);
+    if (output.activity) {
+        atomic_store(&s_last_activity_ms, now);
     }
-
-    IQS7222A_Sample sample;
-    if (IQS7222A_Ready() && IQS7222A_Read(&sample)) {
-        input->wheel_fresh = true;
-        input->wheel_touched = sample.touched;
-        input->north = sample.pads.north;
-        input->east = sample.pads.east;
-        input->south = sample.pads.south;
-        input->west = sample.pads.west;
-        wheel->touched = sample.touched;
-        wheel->last_ms = now;
-        if (sample.needs_init) {
-            /* It reset itself and lost its settings. */
-            wheel->ready = IQS7222A_Init();
-        }
-    } else if (wheel->touched && now - wheel->last_ms >= WHEEL_SILENCE_MS) {
-        /* The chip only talks while touched, so silence means a lifted finger. */
-        wheel->touched = false;
-        input->wheel_fresh = true;
-        input->wheel_touched = false;
+    if (output.power_off) {
+        atomic_store(&s_power_off_requested, true);
     }
+    return output.activity || output.power_off;
 }
 
 static void input_task(void *parameters) {
     (void)parameters;
 
+    /* If a button switched the player on, the wheel is already running. */
     Controls controls;
-    Controls_Init(&controls, read_buttons());
-    Wheel wheel = { .ready = IQS7222A_Init(), .last_ms = platform_get_time_ms() };
+    Controls_Init(&controls, AppleWheel_GetState().buttons);
 
     TickType_t wake = xTaskGetTickCount();
     bool resting = false;
     for (;;) {
         if (resting) {
-            /* Until an input changes. A missing wheel is still looked for. */
-            ulTaskNotifyTake(pdTRUE, wheel.ready ? portMAX_DELAY : pdMS_TO_TICKS(WHEEL_RETRY_MS));
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY); /* until an input changes */
             wake = xTaskGetTickCount();
         } else {
             vTaskDelayUntil(&wake, pdMS_TO_TICKS(INPUT_PERIOD_MS));
         }
 
+        /* The hold switch cuts the wheel's power, as on an iPod. */
         uint32_t now = platform_get_time_ms();
-        ControlsInput input = {
-            .buttons = read_buttons(),
-            .hold = !platform_gpio_read(PLATFORM_PIN_HOLD_N),
-        };
-        read_wheel(&wheel, &input, now);
+        bool active = update_controls(&controls, hold_is_on(), now);
+        atomic_store(&s_buttons_down, AppleWheel_GetState().buttons != 0u);
 
-        ControlsOutput output =
-            Controls_Update(&controls, &input, atomic_load(&s_screen_on), now);
-        if (output.activity) {
-            atomic_store(&s_last_activity_ms, now);
-        }
-        if (output.power_off) {
-            atomic_store(&s_power_off_requested, true);
-        }
-        if (output.activity || output.power_off || Input_GetPendingCount() > 0u) {
+        if (active || Input_GetPendingCount() > 0u) {
             xTaskNotifyGive(s_app_task);
         }
-
-        bool quiet = input.hold || (input.buttons == 0u && !wheel.touched);
-        resting = quiet && !output.activity && !atomic_load(&s_screen_on) &&
+        resting = AppleWheel_IsQuiet() && !active && !atomic_load(&s_screen_on) &&
                   ms_since(now, &s_edge_ms) >= SETTLE_MS;
     }
 }
@@ -303,7 +251,8 @@ static void stop_and_unmount(void) {
     s_dirty = true;
 }
 
-static void switch_off(const char *message) {
+static void switch_off(bool battery_empty) {
+    const char *message = battery_empty ? "Battery empty" : NULL;
     if (message && atomic_load(&s_screen_on)) {
         show_message(message);
         draw(platform_get_time_ms());
@@ -314,7 +263,13 @@ static void switch_off(const char *message) {
         platform_delay_ms(MESSAGE_MS);
     }
     UsbDrive_SetCable(false);
-    Power_Off();
+
+    /* Play is still down, and pressing a button is what switches the player on. */
+    Screen_SetPower(false);
+    for (uint32_t ms = 0u; ms < LET_GO_MS && atomic_load(&s_buttons_down); ms += INPUT_PERIOD_MS) {
+        platform_delay_ms(INPUT_PERIOD_MS);
+    }
+    Power_Off(battery_empty);
 }
 
 static bool start_audio(void) {
@@ -390,6 +345,7 @@ static bool show_progress(void *context, size_t done, size_t total) {
         return true;
     }
     last_ms = now;
+    Board_FeedWatchdog();
 
     char count[24];
     if (total > 0u) {
@@ -478,7 +434,7 @@ static void share_card(uint32_t now) {
 static void housekeeping(uint32_t now) {
     PowerStatus power = Power_Poll();
     if (power.battery_empty) {
-        switch_off("Battery empty");
+        switch_off(true);
     }
     if (power.battery_known && power.battery_percent != s_ui.batteryLevel) {
         s_ui.batteryLevel = power.battery_percent;
@@ -504,19 +460,28 @@ static void housekeeping(uint32_t now) {
     /* Reading a card may have taken minutes, so look at the clock again. */
     bool idle = ms_since(platform_get_time_ms(), &s_last_activity_ms) >= AUTO_OFF_MS;
     if (idle && !power.usb && AudioPipeline_GetState() != PIPELINE_STATE_PLAYING) {
-        switch_off(NULL);
+        switch_off(false);
     }
 }
 
 /* --- App loop --------------------------------------------------------- */
 
 static void start_up(void) {
+    /* The charger and gauge must work even with the audio and display off. */
+    (void)Board_InitPowerBus();
+    (void)Power_Init();
+    if (!Sleep_Init()) {
+        Board_Fault();
+    }
+    Standby_Wait();
+    atomic_store(&s_edge_ms, platform_get_time_ms());
+    atomic_store(&s_plug_edge_ms, platform_get_time_ms());
+
     /* The 1.8 V rail feeds the DAC and the MCU pins that talk to it. */
     platform_gpio_write(PLATFORM_PIN_EN_1V8, true);
     platform_delay_ms(5u);
     HAL_PWREx_EnableVddIO2();
     (void)platform_i2c_init();
-    (void)Power_Init();
 
     if (xTaskCreate(charger_task, "Charger", CHARGER_STACK_WORDS, NULL,
                     CHARGER_PRIORITY, &s_charger_task) != pdPASS ||
@@ -543,7 +508,7 @@ static void start_up(void) {
     }
     applySettings();
 
-    if (!UsbDrive_Init() || !Sleep_Init()) {
+    if (!UsbDrive_Init()) {
         Board_Fault();
     }
 }
@@ -562,10 +527,11 @@ static void app_task(void *parameters) {
     uint32_t last_housekeeping_ms = 0u;
     uint32_t housekeeping_period_ms = 0u; /* once straight away */
     for (;;) {
+        Board_FeedWatchdog();
         uint32_t now = platform_get_time_ms();
         share_card(now);
         if (atomic_load(&s_power_off_requested)) {
-            switch_off(NULL);
+            switch_off(false);
         }
         if (now - last_housekeeping_ms >= housekeeping_period_ms) {
             last_housekeeping_ms = now;
@@ -577,7 +543,7 @@ static void app_task(void *parameters) {
             s_dirty = true;
         }
 
-        bool locked = !platform_gpio_read(PLATFORM_PIN_HOLD_N);
+        bool locked = hold_is_on();
         if (locked != s_ui.locked) {
             s_ui.locked = locked;
             s_dirty = true;
@@ -627,6 +593,7 @@ int main(void) {
     }
     Board_ClockInit();
     (void)platform_gpio_init();
+    Board_StartWatchdog();
 
     if (xTaskCreate(app_task, "App", APP_STACK_WORDS, NULL, APP_PRIORITY, &s_app_task) != pdPASS) {
         Board_Fault();

@@ -17,7 +17,7 @@ typedef struct {
     StaticSemaphore_t lock_storage;
 } Bus;
 
-static Bus s_shared; /* I2C1, 3.3 V: wheel, charger, fuel gauge */
+static Bus s_shared; /* I2C1, 3.3 V: charger, fuel gauge */
 static Bus s_dac;    /* I2C3, 1.8 V: DAC */
 
 static Bus *bus_for(uint8_t address) {
@@ -76,11 +76,17 @@ static bool start_bus(Bus *bus) {
     return HAL_I2C_Init(&bus->hal) == HAL_OK;
 }
 
+bool Board_InitPowerBus(void) {
+    if (!s_shared.lock) {
+        s_shared.lock = xSemaphoreCreateMutexStatic(&s_shared.lock_storage);
+    }
+    return s_shared.hal.State == HAL_I2C_STATE_READY || start_bus(&s_shared);
+}
+
 /* The 1.8 V rail and VDDIO2 must be up first: the DAC's bus runs from them. */
 bool platform_i2c_init(void) {
-    s_shared.lock = xSemaphoreCreateMutexStatic(&s_shared.lock_storage);
+    bool shared_ok = Board_InitPowerBus();
     s_dac.lock = xSemaphoreCreateMutexStatic(&s_dac.lock_storage);
-    bool shared_ok = start_bus(&s_shared);
     bool dac_ok = start_bus(&s_dac);
     return shared_ok && dac_ok;
 }

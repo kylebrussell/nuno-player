@@ -35,9 +35,9 @@ find_package(LibFDKAAC REQUIRED)
 
 # Chip drivers. They reach the hardware only through nuno/platform.h.
 add_library(drivers
+    src/drivers/apple_wheel/apple_wheel.c
     src/drivers/bq25622/bq25622.c
     src/drivers/cs43131/cs43131.c
-    src/drivers/iqs7222a/iqs7222a.c
     src/drivers/max17048/max17048.c
     src/drivers/st7789/st7789.c
 )
@@ -219,14 +219,16 @@ if(BUILD_TESTS)
       src/drivers/cs43131/cs43131_codec.c)
   target_link_libraries(test_drivers PRIVATE drivers)
 
-  nuno_test(test_power tests/host/test_power.c tests/host/fake_board.c src/platform/power.c)
+  nuno_test(test_power tests/host/test_power.c tests/host/fake_board.c src/platform/power.c
+      src/core/standby.c src/platform/standby.c)
   target_include_directories(test_power BEFORE PRIVATE tests/host/fake_power)
   target_link_libraries(test_power PRIVATE drivers)
 
-  nuno_test(test_controls tests/host/test_controls.c
+  nuno_test(test_controls tests/host/test_controls.c tests/host/fake_board.c
       src/core/input/click_wheel.c src/core/input/controls.c
       src/core/ui/input_mapper.c)
   target_include_directories(test_controls PRIVATE include src/core/ui)
+  target_link_libraries(test_controls PRIVATE drivers)
 
   nuno_test(test_catalog tests/host/test_catalog.c
       src/core/audio/music_catalog.c src/core/audio/track_tags.c ${TAG_SOURCES}
