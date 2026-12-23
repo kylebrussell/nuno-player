@@ -1,6 +1,7 @@
 #include "nuno/platform.h"
 #include "nuno/dma.h"
 #include "nuno/audio_buffer.h"
+#include "nuno/audio_task.h"
 #include <SDL2/SDL.h>
 #include <string.h>
 #include <stdio.h>
@@ -19,7 +20,12 @@ static size_t g_buffer_offset_samples = 0;  // how many samples consumed in curr
  */
 static SDL_Thread *g_producer_thread = NULL;
 static SDL_sem *g_producer_sem = NULL;
-static volatile bool g_producer_running = false;
+static SDL_atomic_t g_producer_running;
+
+/* The UI and the producer share the decoder and queue. The transport takes
+ * this recursive lock too when it suspends or resumes the producer. */
+static SDL_mutex *g_audio_lock = NULL;
+static bool g_producer_held = true;  // guarded by g_audio_lock
 
 static void audio_callback(void* userdata, Uint8* stream, int len);
 
@@ -32,22 +38,49 @@ static void producer_wake(void) {
 
 static int producer_thread_main(void* arg) {
     (void)arg;
-    while (g_producer_running) {
+    for (;;) {
         SDL_SemWait(g_producer_sem);
-        if (!g_producer_running) {
-            break;
+        if (!SDL_AtomicGet(&g_producer_running)) {
+            return 0;
         }
-        AudioBuffer_Service();
+        AudioTask_Lock();
+        if (!g_producer_held) {
+            AudioBuffer_Service();
+        }
+        AudioTask_Unlock();
     }
-    return 0;
+}
+
+void AudioTask_Lock(void) {
+    if (g_audio_lock) {
+        SDL_LockMutex(g_audio_lock);  // may be taken twice by one thread
+    }
+}
+
+void AudioTask_Unlock(void) {
+    if (g_audio_lock) {
+        SDL_UnlockMutex(g_audio_lock);
+    }
+}
+
+static void hold_producer(bool hold) {
+    AudioTask_Lock();
+    g_producer_held = hold;
+    AudioTask_Unlock();
+    if (!hold) {
+        producer_wake();  // catch up on requests that came in meanwhile
+    }
 }
 
 static void start_producer(void) {
     if (g_producer_thread) {
         return;
     }
+    if (!g_audio_lock) {
+        g_audio_lock = SDL_CreateMutex();
+    }
     g_producer_sem = SDL_CreateSemaphore(0);
-    g_producer_running = true;
+    SDL_AtomicSet(&g_producer_running, 1);
     g_producer_thread = SDL_CreateThread(producer_thread_main, "nuno-audio-producer", NULL);
     AudioBuffer_SetProducerWake(producer_wake);
 }
@@ -57,7 +90,7 @@ static void stop_producer(void) {
         return;
     }
     AudioBuffer_SetProducerWake(NULL);
-    g_producer_running = false;
+    SDL_AtomicSet(&g_producer_running, 0);
     SDL_SemPost(g_producer_sem);  // wake it so it can observe the stop flag
     SDL_WaitThread(g_producer_thread, NULL);
     g_producer_thread = NULL;
@@ -80,7 +113,7 @@ static bool open_audio_device(uint32_t sample_rate) {
 
     SDL_zero(want);
     want.freq = (int)sample_rate;
-    want.format = AUDIO_S16SYS;
+    want.format = AUDIO_S32SYS;
     want.channels = 2;
     want.samples = 2048;
     want.callback = audio_callback;
@@ -104,15 +137,15 @@ static bool open_audio_device(uint32_t sample_rate) {
 static void audio_callback(void* userdata, Uint8* stream, int len) {
     (void)userdata;
 
-    int16_t* out = (int16_t*)stream;
-    int samples_needed = len / (int)sizeof(int16_t);
+    int32_t* out = (int32_t*)stream;
+    int samples_needed = len / (int)sizeof(int32_t);
     int written = 0;
 
     while (written < samples_needed) {
-        uint16_t* cur = AudioBuffer_GetBuffer();
+        int32_t* cur = AudioBuffer_GetBuffer();
         if (!cur) {
             // No buffer available, fill rest with silence
-            memset(&out[written], 0, (size_t)(samples_needed - written) * sizeof(int16_t));
+            memset(&out[written], 0, (size_t)(samples_needed - written) * sizeof(int32_t));
             break;
         }
 
@@ -123,8 +156,8 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         if (available_in_buffer == 0) {
             // Move to next buffer
             if (!AudioBuffer_Done()) {
-                // End of stream: fill rest with silence
-                memset(&out[written], 0, (size_t)(samples_needed - written) * sizeof(int16_t));
+                // End of stream, or nothing decoded yet: fill rest with silence
+                memset(&out[written], 0, (size_t)(samples_needed - written) * sizeof(int32_t));
                 break;
             }
             g_buffer_offset_samples = 0;
@@ -136,15 +169,15 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
             to_copy = (int)available_in_buffer;
         }
 
-        memcpy(&out[written], &cur[g_buffer_offset_samples], (size_t)to_copy * sizeof(int16_t));
+        memcpy(&out[written], &cur[g_buffer_offset_samples], (size_t)to_copy * sizeof(int32_t));
         written += to_copy;
         g_buffer_offset_samples += (size_t)to_copy;
 
         if (g_buffer_offset_samples >= AUDIO_BUFFER_SIZE) {
             if (!AudioBuffer_Done()) {
-                // End of stream after consuming this buffer; fill remaining with silence
+                // The same after consuming this buffer; fill remaining with silence
                 if (written < samples_needed) {
-                    memset(&out[written], 0, (size_t)(samples_needed - written) * sizeof(int16_t));
+                    memset(&out[written], 0, (size_t)(samples_needed - written) * sizeof(int32_t));
                 }
                 break;
             }
@@ -187,10 +220,12 @@ bool DMA_Reconfigure(uint32_t sample_rate, uint8_t bit_depth) {
     }
     g_audio_initialised = false;
     g_buffer_offset_samples = 0;
+    hold_producer(true);
     return open_audio_device(sample_rate);
 }
 
 bool DMA_StartTransfer(void *buffer, size_t size) {
+    (void)buffer; /* audio_callback reads the active block directly */
     printf("DMA_StartTransfer called, size=%zu\n", size);
     if (!g_audio_initialised) {
         printf("Audio not initialized\n");
@@ -198,6 +233,7 @@ bool DMA_StartTransfer(void *buffer, size_t size) {
     }
 
     printf("Starting audio playback...\n");
+    hold_producer(false);
     SDL_PauseAudioDevice(g_audio_device, 0);  // Start playback
     return true;
 }
@@ -208,6 +244,7 @@ void DMA_StopTransfer(void) {
     }
 
     SDL_PauseAudioDevice(g_audio_device, 1);  // Stop playback
+    hold_producer(true);
     g_buffer_offset_samples = 0;              // the next start is a new stream
 }
 
@@ -217,6 +254,7 @@ void DMA_PauseTransfer(void) {
     }
 
     SDL_PauseAudioDevice(g_audio_device, 1);  // Pause playback
+    hold_producer(true);
 }
 
 uint32_t platform_get_time_ms(void) {

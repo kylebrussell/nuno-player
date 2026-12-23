@@ -1,5 +1,6 @@
 #include "nuno/board_config.h"
 #include "nuno/library_cache.h"
+#include "nuno/storage.h"
 #include "unity.h"
 
 #include <string.h>
@@ -95,11 +96,62 @@ static void test_a_save_cut_short_is_never_loaded(void) {
     }
 }
 
+/* --- Settings and the like -------------------------------------------- */
+
+static void test_places_are_separate(void) {
+    uint8_t loaded[3000];
+    TEST_ASSERT_FALSE(Storage_Load(STORAGE_SETTINGS, loaded, 20u)); /* never saved */
+    for (int i = 0; i < 5; ++i) {
+        TEST_ASSERT_TRUE(Storage_Save(STORAGE_SETTINGS, s_data + i, 20u));
+        TEST_ASSERT_TRUE(Storage_Save(STORAGE_PLAYING, s_data + 100 + i, sizeof(loaded)));
+        LibraryCache_Save(1u, s_data, sizeof(s_data));
+        TEST_ASSERT_TRUE(Storage_Load(STORAGE_SETTINGS, loaded, 20u));
+        TEST_ASSERT_EQUAL_MEMORY(s_data + i, loaded, 20u);
+        TEST_ASSERT_TRUE(Storage_Load(STORAGE_PLAYING, loaded, sizeof(loaded)));
+        TEST_ASSERT_EQUAL_MEMORY(s_data + 100 + i, loaded, sizeof(loaded));
+        TEST_ASSERT_TRUE(LibraryCache_Load(1u, s_loaded, sizeof(s_loaded)));
+    }
+    TEST_ASSERT_FALSE(Storage_Load(STORAGE_SETTINGS, loaded, 21u)); /* another version's */
+    TEST_ASSERT_FALSE(Storage_Save(STORAGE_SETTINGS, s_data, STORAGE_MAX_BYTES + 1u));
+    TEST_ASSERT_TRUE(Storage_Save(STORAGE_SETTINGS, s_data, STORAGE_MAX_BYTES));
+}
+
+static void test_the_largest_catalog_leaves_the_settings_alone(void) {
+    static uint8_t huge[FAKE_FLASH_BYTES / 2];
+    uint8_t loaded[20];
+    TEST_ASSERT_TRUE(Storage_Save(STORAGE_SETTINGS, s_data, sizeof(loaded)));
+    size_t fits = 0;
+    for (size_t size = sizeof(huge) - 6u * FLASH_PAGE_SIZE; size <= sizeof(huge); size += 1024u) {
+        LibraryCache_Save(3u, huge, size);
+        fits += LibraryCache_Load(3u, huge, sizeof(huge));
+        TEST_ASSERT_TRUE(Storage_Load(STORAGE_SETTINGS, loaded, sizeof(loaded)));
+        TEST_ASSERT_EQUAL_MEMORY(s_data, loaded, sizeof(loaded));
+    }
+    TEST_ASSERT_GREATER_THAN(0, fits);
+}
+
+static void test_losing_power_keeps_the_copy_before(void) {
+    uint8_t loaded[600];
+    TEST_ASSERT_TRUE(Storage_Save(STORAGE_SETTINGS, s_data, sizeof(loaded)));
+    for (int steps = 0;; ++steps) {
+        TEST_ASSERT_LESS_THAN(1000, steps);
+        s_steps_left = steps;
+        bool saved = Storage_Save(STORAGE_SETTINGS, s_data + 1 + steps, sizeof(loaded));
+        s_steps_left = 1 << 30;
+        TEST_ASSERT_TRUE(Storage_Load(STORAGE_SETTINGS, loaded, sizeof(loaded)));
+        TEST_ASSERT_EQUAL_MEMORY(saved ? s_data + 1 + steps : s_data, loaded, sizeof(loaded));
+        if (saved) break;
+    }
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_round_trip);
     RUN_TEST(test_refuses_what_does_not_match);
     RUN_TEST(test_leaves_the_firmware_alone);
     RUN_TEST(test_a_save_cut_short_is_never_loaded);
+    RUN_TEST(test_places_are_separate);
+    RUN_TEST(test_the_largest_catalog_leaves_the_settings_alone);
+    RUN_TEST(test_losing_power_keeps_the_copy_before);
     return UNITY_END();
 }

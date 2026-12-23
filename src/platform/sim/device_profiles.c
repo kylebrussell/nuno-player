@@ -242,18 +242,14 @@ static DeviceProfile build_spec(const DeviceSpec *d) {
     p.screen.originX = (canvasW - screenW) / 2;
     p.screen.originY = clampi((canvasH - screenH) * 18 / 100, mm_to_px(4.0f), mm_to_px(11.0f));
 
-    /* Metrics: the screen footprint is now the panel's real physical size (mm x
-     * PPMM), which is small in pixels (~100-180px tall). The 5x7 bitmap font at
-     * 1x already gives the authentic iPod look — small text, ~6-11 menu items.
-     * Magnifying to 2x here made text comically large and clipped rows, so 1x is
-     * the right call for the whole current lineup; reserve 2x for hypothetical
-     * much larger panels. */
+    /* The screens are drawn at about their real size in pixels, where the iPod
+     * mini's own layout fits all of them; reserve 2x for much larger panels. */
     int fontScale = (screenH >= 280) ? 2 : 1;
     p.metrics.fontScale = fontScale;
-    p.metrics.titleBarHeight = 16 * fontScale;
-    p.metrics.itemHeight     = 16 * fontScale;
-    p.metrics.textHeight     = 12 * fontScale;
-    p.metrics.textMargin     = 4 * fontScale;
+    p.metrics.titleBarHeight = 20 * fontScale;
+    p.metrics.itemHeight     = 18 * fontScale;
+    p.metrics.textHeight     = 8 * fontScale;
+    p.metrics.textMargin     = 6 * fontScale;
 
     /*
      * Lay the wheel out in the lower band of the body. The wheel is sized from

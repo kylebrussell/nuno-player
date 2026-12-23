@@ -28,6 +28,7 @@ typedef struct {
         } scroll;
         struct {
             InputTapZone zone;
+            bool pressed;  /* or let go; Play only ever sends the first */
         } tap;
         struct {
             bool pressed;

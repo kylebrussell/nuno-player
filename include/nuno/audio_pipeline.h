@@ -67,6 +67,25 @@ bool AudioPipeline_PlayTrack(size_t track_index);
 bool AudioPipeline_PlayList(const MusicList *list, size_t track_index);
 
 /**
+ * @brief Get a list ready to go on from a place in one of its songs, paused
+ * @param list A playable list from the music catalog
+ * @param track_index Row to start from
+ * @param seconds How far into that song
+ * @return true if AudioPipeline_Play() will go on from there
+ */
+bool AudioPipeline_CueList(const MusicList *list, size_t track_index, uint32_t seconds);
+
+/**
+ * @brief Call after changing shuffle or repeat
+ */
+void AudioPipeline_QueueChanged(void);
+
+/**
+ * @brief Play every track at about the same loudness, where its file says how
+ */
+void AudioPipeline_SetSoundCheck(bool enabled);
+
+/**
  * @brief Set audio volume
  *
  * Sets the software master volume applied by the buffer producer to the PCM
@@ -174,7 +193,7 @@ void AudioPipeline_ProcessCrossfade(int16_t* buffer, size_t samples);
  *
  * @param milliseconds Crossfade duration in ms (0 = disabled). Uses the
  *                     currently configured sample rate to convert to frames.
- * @return true (always succeeds; the value is clamped internally)
+ * @return false if there is not enough memory for it
  */
 bool AudioPipeline_SetCrossfade(uint16_t milliseconds);
 
@@ -195,6 +214,11 @@ uint16_t AudioPipeline_GetCrossfade(void);
  * @return true if seek operation was successful, false otherwise
  */
 bool AudioPipeline_Seek(size_t sample_position);
+
+/**
+ * @brief The same, in seconds from the start of the track
+ */
+bool AudioPipeline_SeekSeconds(uint32_t seconds);
 
 /**
  * @brief Reconfigure audio format during playback

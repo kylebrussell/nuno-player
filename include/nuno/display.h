@@ -2,81 +2,101 @@
 #define NUNO_DISPLAY_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "nuno/device_profile.h"
 
 /*
- * The display layer is driven by the *active* DeviceProfile. Geometry, layout
- * metrics and colours are all read at runtime from that profile, so the same
- * UI core renders onto any iPod generation. Drawing colours are passed as a
- * ColorRole (see device_profile.h); the active profile's theme resolves the
- * role to concrete RGBA.
+ * Drawing for the menus. Everything goes into an RGB565 framebuffer in memory
+ * (display_fb.c), which the device sends to its panel and the simulator shows in
+ * a window, so both show exactly the same pixels.
+ *
+ * Geometry, layout metrics and colours come from the active DeviceProfile.
+ * Colours are passed as a ColorRole.
  */
 
-/* --- Active profile + runtime geometry ----------------------------- */
+/* --- Active profile ------------------------------------------------- */
 
-/* Returns the currently active profile (never NULL after Display_Init; a
- * sensible default is returned beforehand so accessors are always safe). */
-const DeviceProfile *Display_GetActiveProfile(void);
-const UiMetrics     *Display_GetMetrics(void);
-int                  Display_GetWidth(void);   /* active screen width  */
-int                  Display_GetHeight(void);  /* active screen height */
+/* False if the profile's screen is too big for the framebuffer. */
+bool Display_Init(const DeviceProfile *profile);
+const DeviceProfile *Display_GetActiveProfile(void); /* never NULL */
+const UiMetrics *Display_GetMetrics(void);
+int Display_GetWidth(void);
+int Display_GetHeight(void);
 
-/* Pixel width of `text` when drawn with the active profile's font scale.
- * Use this for centering instead of hand-estimating strlen * N. */
-int Display_MeasureText(const char *text);
+/* Colours to use in place of the profile's own; NULL goes back to those. */
+void Display_SetTheme(const ThemePalette *theme);
 
-/*
- * The UI core was written against compile-time DISPLAY_WIDTH / DISPLAY_HEIGHT
- * constants. Those names now resolve to the active profile at runtime, so every
- * existing call site adapts to whichever iPod is being simulated with no edit.
- */
 #define DISPLAY_WIDTH  (Display_GetWidth())
 #define DISPLAY_HEIGHT (Display_GetHeight())
 
-/* --- Lifecycle ----------------------------------------------------- */
-
-bool Display_Init(const char *title, const DeviceProfile *profile);
-void Display_Shutdown(void);
-
-/* Tear down and recreate the window for a different device. Returns false on
- * failure (the previous window is left shut down). */
-bool Display_SwitchProfile(const DeviceProfile *profile);
-
-/* --- Screen drawing primitives (colour = ColorRole) ---------------- */
+/* --- Frames --------------------------------------------------------- */
 
 void Display_Clear(void);
+/* Show what has been drawn. What the framebuffer holds afterwards is undefined,
+ * so each frame has to be drawn completely. */
 void Display_Update(void);
-void Display_DrawText(const char *text, int x, int y, uint8_t color);
-void Display_DrawRect(int x, int y, int width, int height, uint8_t color);
+
+/* Keep a copy of the frame last shown, and draw it moved sideways, for one
+ * screen to slide out as the next slides in. */
+void Display_KeepFrame(void);
+void Display_DrawKeptFrame(int x);
+
+/* --- Drawing -------------------------------------------------------- */
+
+/* Moves everything that is drawn or clipped after it. Display_Clear() resets it. */
+void Display_SetOrigin(int x, int y);
+
+/* Keep to this part of what could be drawn on before, and later go back to that. */
+typedef struct {
+    int left, top, right, bottom;
+} DisplayClip;
+DisplayClip Display_Clip(int x, int y, int width, int height);
+void Display_Unclip(DisplayClip before);
+
 void Display_FillRect(int x, int y, int width, int height, uint8_t color);
+void Display_DrawRect(int x, int y, int width, int height, uint8_t color);
+/* Corners cut by `radius` font pixels, up to 3. */
+void Display_FillRounded(int x, int y, int width, int height, int radius, uint8_t color);
 
-/*
- * Fill the selection highlight for a menu row. When the active profile's theme
- * has selectionGradient enabled (colour iPods) this paints a vertical gradient
- * from selectionGradTop down to selectionGradBottom for a glossy look; otherwise
- * it falls back to a flat COLOR_ROLE_SELECTED_BG fill, so monochrome profiles
- * keep their original inverted-bar appearance.
- */
+/* The highlight behind the chosen row, and the title bar. Themes with a gradient
+ * have them shaded. */
 void Display_FillSelection(int x, int y, int width, int height);
-
-/*
- * Fill the title bar. On colour themes (selectionGradient enabled) this draws a
- * subtle vertical sheen above the COLOR_ROLE_TITLE_BG base so the bar reads as a
- * glossy header; on monochrome themes it is a flat COLOR_ROLE_TITLE_BG fill,
- * identical to the previous look.
- */
 void Display_FillTitleBar(int x, int y, int width, int height);
 
-/* --- Chassis / faceplate ------------------------------------------- */
+/* UTF-8. `y` is the top of the capital letters. */
+void Display_DrawText(const char *text, int x, int y, uint8_t color);
+/* Larger than the profile's text by a whole factor. */
+void Display_DrawLargeText(const char *text, int x, int y, int factor, uint8_t color);
+int Display_MeasureText(const char *text);
+/* A symbol, as rows of '#' and '.' separated by '/'. */
+void Display_DrawShape(const char *shape, int x, int y, uint8_t color);
 
-void Display_RenderBackground(void);
-void Display_RenderClickWheel(uint8_t activeButton);
-void Display_Present(void);
+/* --- Pictures ------------------------------------------------------- */
 
-/* Save the current rendered frame (full chassis canvas) to a BMP file.
- * Returns false if there is no renderer or the write fails. */
-bool Display_SaveScreenshot(const char *path);
+typedef struct {
+    const uint16_t *pixels; /* RGB565, square, without padding */
+    int size;
+} DisplayImage;
 
-#endif // NUNO_DISPLAY_H
+/* An album cover without one of its own gets a plain picture: pass NULL. */
+void Display_DrawImage(const DisplayImage *image, int x, int y, int size);
+
+/* A cover standing at an angle, with its reflection on the floor below. */
+typedef struct {
+    float left;          /* of the whole cover, in screen pixels */
+    float right;
+    float left_height;   /* the nearer edge is the taller one */
+    float right_height;
+    int floor;           /* where the taller edge stands */
+    int reflection;      /* rows of it to draw */
+    int brightness;      /* 0 to 256 */
+} DisplayCover;
+
+void Display_DrawCover(const DisplayImage *image, const DisplayCover *cover);
+
+/* Fill the screen with a dark shade of the picture's average colour. */
+void Display_FillFromImage(const DisplayImage *image);
+
+#endif /* NUNO_DISPLAY_H */

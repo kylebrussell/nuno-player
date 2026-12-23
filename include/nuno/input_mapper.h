@@ -1,10 +1,7 @@
 #ifndef NUNO_INPUT_MAPPER_H
 #define NUNO_INPUT_MAPPER_H
 
-#include <stdint.h>
-
-typedef struct UIState UIState;
-
-void InputMapper_ProcessEvents(UIState *state, uint32_t current_time_ms);
+/* Hand the events of the input task to the menus, see ui_tasks.h. */
+void InputMapper_ProcessEvents(void);
 
 #endif /* NUNO_INPUT_MAPPER_H */

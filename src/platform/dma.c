@@ -4,6 +4,8 @@
 #include "nuno/audio_i2s.h"
 #include "nuno/audio_task.h"
 
+#include <string.h>
+
 /*
  * Audio transport for the device. The DMA plays s_ring in a loop; each time it
  * finishes one half, the interrupt refills that half from AudioBuffer. This is
@@ -26,18 +28,21 @@ static void refill(int half) {
     while (written < HALF_WORDS) {
         if (s_offset >= AUDIO_BUFFER_SIZE) {
             if (!AudioBuffer_Done()) {
-                break; /* stay silent until the next stream starts */
+                break; /* silence, until there is more or another stream starts */
             }
             s_offset = 0u;
         }
-        const uint16_t *active = AudioBuffer_GetBuffer();
+        const int32_t *active = AudioBuffer_GetBuffer();
         if (!active) {
             break;
         }
-        while (written < HALF_WORDS && s_offset < AUDIO_BUFFER_SIZE) {
-            /* 16-bit audio goes in the top half of a 32-bit slot. */
-            out[written++] = (int32_t)((uint32_t)active[s_offset++] << 16);
+        size_t count = AUDIO_BUFFER_SIZE - s_offset;
+        if (count > HALF_WORDS - written) {
+            count = HALF_WORDS - written;
         }
+        memcpy(&out[written], &active[s_offset], count * sizeof(out[0]));
+        written += count;
+        s_offset += count;
     }
     while (written < HALF_WORDS) {
         out[written++] = 0;

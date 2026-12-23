@@ -7,6 +7,10 @@
 #define DEBOUNCE_MS   15u
 #define POWER_HOLD_MS 2500u
 
+/* The buttons whose presses and releases are passed on. */
+#define REPORTED_IN_THE_DARK ((uint8_t)(CONTROL_NEXT | CONTROL_PREV))
+#define REPORTED ((uint8_t)(REPORTED_IN_THE_DARK | CONTROL_MENU | CONTROL_CENTER))
+
 void Controls_Init(Controls *controls, uint8_t buttons_down) {
     memset(controls, 0, sizeof(*controls));
     controls->candidate = buttons_down;
@@ -14,16 +18,32 @@ void Controls_Init(Controls *controls, uint8_t buttons_down) {
     controls->ignored = buttons_down;
 }
 
-static void push_tap(InputTapZone zone, uint32_t now_ms) {
+static void push_tap(InputTapZone zone, bool pressed, uint32_t now_ms) {
     InputEvent event = { .type = INPUT_EVENT_TAP_ZONE, .timestamp_ms = now_ms };
     event.data.tap.zone = zone;
+    event.data.tap.pressed = pressed;
     (void)Input_PushEvent(&event);
 }
 
-static void push_click(uint32_t now_ms) {
+static void push_click(bool pressed, uint32_t now_ms) {
     InputEvent event = { .type = INPUT_EVENT_CLICK, .timestamp_ms = now_ms };
-    event.data.click.pressed = true;
+    event.data.click.pressed = pressed;
     (void)Input_PushEvent(&event);
+}
+
+static void push_buttons(uint8_t buttons, bool pressed, uint32_t now_ms) {
+    if (buttons & CONTROL_NEXT) {
+        push_tap(INPUT_TAP_ZONE_NEXT, pressed, now_ms);
+    }
+    if (buttons & CONTROL_PREV) {
+        push_tap(INPUT_TAP_ZONE_PREV, pressed, now_ms);
+    }
+    if (buttons & CONTROL_MENU) {
+        push_tap(INPUT_TAP_ZONE_MENU, pressed, now_ms);
+    }
+    if (buttons & CONTROL_CENTER) {
+        push_click(pressed, now_ms);
+    }
 }
 
 /* The UI moves one row per event, so a fast flick becomes several events. */
@@ -56,6 +76,8 @@ ControlsOutput Controls_Update(Controls *controls, const ControlsInput *input,
         /* A button still down when hold is released must not fire then. */
         controls->ignored = controls->stable;
         controls->play_armed = false;
+        push_buttons(controls->reported, false, now_ms);
+        controls->reported = 0u;
         ClickWheel_Reset(&controls->wheel);
         return out;
     }
@@ -65,29 +87,25 @@ ControlsOutput Controls_Update(Controls *controls, const ControlsInput *input,
 
     if (pressed) {
         out.activity = true;
-        if (pressed & CONTROL_NEXT) {
-            push_tap(INPUT_TAP_ZONE_NEXT, now_ms);
-        }
-        if (pressed & CONTROL_PREV) {
-            push_tap(INPUT_TAP_ZONE_PREV, now_ms);
-        }
-        if (screen_on && (pressed & CONTROL_MENU)) {
-            push_tap(INPUT_TAP_ZONE_MENU, now_ms);
-        }
-        if (screen_on && (pressed & CONTROL_CENTER)) {
-            push_click(now_ms);
-        }
+        uint8_t acting = pressed & (screen_on ? REPORTED : REPORTED_IN_THE_DARK);
+        push_buttons(acting, true, now_ms);
+        controls->reported |= acting;
         if (pressed & CONTROL_PLAY) {
             controls->play_armed = true;
             controls->play_down_ms = now_ms;
         }
     }
 
+    push_buttons(controls->reported & released, false, now_ms);
+    controls->reported &= (uint8_t)~released;
+    /* Holding one of them keeps the screen lit. */
+    out.activity = out.activity || controls->reported != 0u;
+
     /* Play acts on release because holding it means something else. */
     if (controls->play_armed) {
         if (released & CONTROL_PLAY) {
             controls->play_armed = false;
-            push_tap(INPUT_TAP_ZONE_PLAY, now_ms);
+            push_tap(INPUT_TAP_ZONE_PLAY, true, now_ms);
         } else if (now_ms - controls->play_down_ms >= POWER_HOLD_MS) {
             controls->play_armed = false;
             out.power_off = true;

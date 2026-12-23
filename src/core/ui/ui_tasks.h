@@ -2,74 +2,37 @@
 #define UI_TASKS_H
 
 #include "ui_state.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
-/**
- * @brief Process UI input events and update state
- * @param state Pointer to current UI state
- * @param currentTime Current system time in milliseconds
- * @return true if UI state was modified, false otherwise
- */
-bool processUIEvents(UIState* state, uint32_t currentTime);
+/* What the wheel and buttons do, and keeping the screen up to date with what is
+ * playing. */
 
-/**
- * @brief Update playback information in UI state
- * @param state Pointer to UI state
- * @param currentTime Current track time in seconds
- * @param totalTime Total track time in seconds, or 0 if it is not known
- * @param isPlaying Current playback status
- */
-void updatePlaybackInfo(UIState* state, 
-                       uint16_t currentTime, 
-                       uint16_t totalTime, 
-                       bool isPlaying);
+#define BUTTON_CENTER 0x01
+#define BUTTON_MENU   0x02
+#define BUTTON_PLAY   0x04
+#define BUTTON_PREV   0x08
+#define BUTTON_NEXT   0x10
 
-/**
- * @brief Update track information in UI state
- * @param state Pointer to UI state
- * @param trackTitle New track title
- * @param artistName New artist name
- */
-void updateTrackInfo(UIState* state, 
-                    const char* trackTitle, 
-                    const char* artistName,
-                    const char* albumName);
+/* Queue input for processUIEvents(). Every press but that of Play has to be
+ * followed by a release. A direction above 0 is clockwise. */
+void handleRotation(int8_t direction, uint32_t now);
+void handleButtonPress(uint8_t button, uint32_t now);
+void handleButtonRelease(uint8_t button, uint32_t now);
 
-/**
- * @brief Show the track the library is on, and how far into it playback is
- * @return true if anything on screen changed
- */
-bool updateNowPlaying(UIState* state);
+/* Forget all input so far, and any button that is down. */
+void discardInput(void);
 
-/**
- * @brief Update volume level in UI state
- * @param state Pointer to UI state
- * @param volume New volume level (0-100)
- */
-void updateVolume(UIState* state, uint8_t volume);
+/* Act on what has happened since the last call. True if the screen has to be
+ * drawn again. Call at least ten times a second while a button is down. */
+bool processUIEvents(UIState *state, uint32_t now);
 
-/**
- * @brief Handle click wheel rotation event
- * @param state Pointer to UI state
- * @param direction Rotation direction (positive for clockwise, negative for counter-clockwise)
- * @param currentTime Current system time in milliseconds
- */
-void handleRotation(UIState* state, int8_t direction, uint32_t currentTime);
+/* Show the track the library is on, and how far into it playback is. True if
+ * that changed anything on the screen. */
+bool updateNowPlaying(UIState *state);
 
-/**
- * @brief Handle click wheel button press event
- * @param state Pointer to UI state
- * @param button Button identifier (center, menu, play/pause, etc.)
- * @param currentTime Current system time in milliseconds
- */
-void handleButtonPress(UIState* state, uint8_t button, uint32_t currentTime);
+/* Make playback and the screen follow the settings, after loading them. */
+void applySettings(void);
 
-// Button definitions for click wheel
-#define BUTTON_CENTER    0x01
-#define BUTTON_MENU      0x02
-#define BUTTON_PLAY      0x04
-#define BUTTON_PREV      0x08
-#define BUTTON_NEXT      0x10
-
-#endif // UI_TASKS_H
+#endif /* UI_TASKS_H */

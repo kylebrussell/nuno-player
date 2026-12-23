@@ -15,11 +15,14 @@
 #include "nuno/power.h"
 #include "nuno/screen.h"
 #include "nuno/sd_card.h"
+#include "nuno/settings.h"
 #include "nuno/sleep.h"
 #include "nuno/usb_drive.h"
 #include "nuno/usb_share.h"
 
+#include "artwork.h"
 #include "menu_renderer.h"
+#include "playing_memory.h"
 #include "ui_state.h"
 #include "ui_tasks.h"
 
@@ -31,36 +34,38 @@
 #include <string.h>
 
 /*
- * nuno-mini firmware. Five tasks:
+ * nuno-mini firmware. Six tasks, the most urgent first:
  *
  *   AudioProd  decodes ahead of the DMA (audio_task.c)
  *   Charger    sets the input current on each USB power change
  *   Input      reads the wheel and buttons every 10 ms while they are in use
  *   USB        serves the card to a computer (usb_drive.c)
  *   App        everything else: start-up, menus, screen, card, battery
+ *   Artwork    loads album covers for the screen
  *
  * On battery with the screen dark and nothing playing they all wait, and
  * the processor switches its clocks off until an input changes (sleep.c).
  */
 
-#define APP_STACK_WORDS     (40u * 1024u / sizeof(StackType_t)) /* opens and decodes files */
-#define APP_PRIORITY        (tskIDLE_PRIORITY + 1)
+#define APP_STACK_WORDS     (NUNO_DECODER_STACK_BYTES / sizeof(StackType_t)) /* opens files too */
+#define APP_PRIORITY        (tskIDLE_PRIORITY + 2)
 #define INPUT_STACK_WORDS   (3u * 1024u / sizeof(StackType_t))
-#define INPUT_PRIORITY      (tskIDLE_PRIORITY + 2)
+#define INPUT_PRIORITY      (tskIDLE_PRIORITY + 3)
 #define CHARGER_STACK_WORDS (2u * 1024u / sizeof(StackType_t))
-#define CHARGER_PRIORITY    (tskIDLE_PRIORITY + 2)
+#define CHARGER_PRIORITY    (tskIDLE_PRIORITY + 3)
+#define ARTWORK_STACK_WORDS (8u * 1024u / sizeof(StackType_t)) /* file names and picture headers */
+#define ARTWORK_PRIORITY    (tskIDLE_PRIORITY + 1)
 
 #define INPUT_PERIOD_MS       10u
 #define WHEEL_SILENCE_MS      150u
 #define WHEEL_RETRY_MS        5000u
 
-#define BACKLIGHT_PERCENT     80u
-#define SCREEN_TIMEOUT_MS     15000u
 #define AUTO_OFF_MS           (10u * 60u * 1000u) /* idle, not playing, on battery */
 #define HOUSEKEEPING_MS       1000u
 #define RESTING_CHECK_MS      30000u /* the same, while the processor is stopped */
 #define CARD_RETRY_MS         5000u
 #define MESSAGE_MS            2000u
+#define SAVE_SETTINGS_MS      3000u /* after the last input, to spare the flash */
 
 /* How long to stay awake after an input changed, and how long the 5 V input must
  * be steady before it counts. */
@@ -70,11 +75,19 @@
 static TaskHandle_t s_app_task = NULL;
 static TaskHandle_t s_input_task = NULL;
 static TaskHandle_t s_charger_task = NULL;
+static TaskHandle_t s_artwork_task = NULL;
 static atomic_uint s_edge_ms;      /* last change of any input */
 static atomic_uint s_plug_edge_ms; /* last change of the card slot or 5 V input */
 static atomic_uint s_last_activity_ms;
 static atomic_bool s_power_off_requested;
 static atomic_bool s_screen_on;
+
+/* The input task or an interrupt can set these after the caller has read the
+ * clock. That is just now, not 49 days ago. */
+static uint32_t ms_since(uint32_t now, atomic_uint *then) {
+    uint32_t elapsed = now - atomic_load(then);
+    return elapsed > INT32_MAX ? 0u : elapsed;
+}
 
 /* Runs in an interrupt, which is also what ends Stop 2. */
 static void input_edge(uint8_t pin) {
@@ -203,7 +216,23 @@ static void input_task(void *parameters) {
 
         bool quiet = input.hold || (input.buttons == 0u && !wheel.touched);
         resting = quiet && !output.activity && !atomic_load(&s_screen_on) &&
-                  now - atomic_load(&s_edge_ms) >= SETTLE_MS;
+                  ms_since(now, &s_edge_ms) >= SETTLE_MS;
+    }
+}
+
+/* --- Artwork task ----------------------------------------------------- */
+
+static void wake_artwork(void) {
+    xTaskNotifyGive(s_artwork_task);
+}
+
+static void artwork_task(void *parameters) {
+    (void)parameters;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        while (Artwork_Work()) {
+            xTaskNotifyGive(s_app_task);
+        }
     }
 }
 
@@ -230,8 +259,8 @@ static void draw(uint32_t now) {
     if (s_message) {
         MenuRenderer_RenderMessage(&s_message, 1u);
     } else if (s_shared) {
-        static const char *const with_card[] = { "CONNECTED", "", "EJECT BEFORE", "UNPLUGGING" };
-        static const char *const without[] = { "CONNECTED", "", "INSERT CARD" };
+        static const char *const with_card[] = { "Connected", "", "Eject before", "unplugging" };
+        static const char *const without[] = { "Connected", "", "Insert a card" };
         if (s_shared_card) {
             MenuRenderer_RenderMessage(with_card, 4u);
         } else {
@@ -247,22 +276,24 @@ static void draw(uint32_t now) {
 static bool play_track(void *context, const MusicList *list, size_t row) {
     (void)context;
     if (!s_audio_ready) {
-        show_message("AUDIO FAULT");
+        show_message("Audio fault");
         return false;
     }
     if (!SdCard_IsMounted()) {
-        show_message("INSERT CARD");
+        show_message("Insert a card");
         return false;
     }
     if (!AudioPipeline_PlayList(list, row)) {
-        show_message("CANNOT PLAY");
+        show_message("Cannot play this");
         return false;
     }
     return true;
 }
 
 static void stop_and_unmount(void) {
+    Artwork_Stop();
     AudioTask_Lock();
+    PlayingMemory_Save();
     (void)AudioPipeline_Stop();
     FileSystem_CloseFile();
     SdCard_Unmount();
@@ -278,6 +309,7 @@ static void switch_off(const char *message) {
         draw(platform_get_time_ms());
     }
     stop_and_unmount();
+    Settings_Save();
     if (message) {
         platform_delay_ms(MESSAGE_MS);
     }
@@ -290,7 +322,7 @@ static bool start_audio(void) {
         return false;
     }
     UIState_SetPlaybackHandler(&s_ui, play_track, NULL);
-    return AudioPipeline_SetVolume(s_ui.volume);
+    return AudioPipeline_SetVolume((uint8_t)Settings_Get(SETTING_VOLUME));
 }
 
 static void update_playback(void) {
@@ -309,16 +341,22 @@ static void update_playback(void) {
 }
 
 static void update_screen_power(uint32_t now) {
-    bool wanted = now - atomic_load(&s_last_activity_ms) < SCREEN_TIMEOUT_MS;
-    if (wanted == atomic_load(&s_screen_on)) {
-        return;
+    static int brightness = 0;
+    bool wanted = ms_since(now, &s_last_activity_ms) < Settings_BacklightMs();
+    if (wanted != atomic_load(&s_screen_on)) {
+        Screen_SetPower(wanted);
+        if (wanted) {
+            MenuRenderer_Init(); /* nothing to slide away from */
+            draw(now);
+            Screen_Finish();
+            brightness = 0;
+        }
+        atomic_store(&s_screen_on, wanted);
     }
-    Screen_SetPower(wanted);
-    if (wanted) {
-        draw(now);
-        Screen_SetBacklight(BACKLIGHT_PERCENT);
+    if (wanted && brightness != Settings_Get(SETTING_BRIGHTNESS)) {
+        brightness = Settings_Get(SETTING_BRIGHTNESS);
+        Screen_SetBacklight((uint8_t)brightness);
     }
-    atomic_store(&s_screen_on, wanted);
 }
 
 static void light_screen(uint32_t now) {
@@ -331,7 +369,7 @@ static void light_screen(uint32_t now) {
 /* Also keeps the USB port switched on exactly while there is a cable. */
 static bool computer_wants_card(uint32_t now) {
     bool cable = !platform_gpio_read(PLATFORM_PIN_USB_POWER_N);
-    if (cable != s_cable && now - atomic_load(&s_plug_edge_ms) >= CABLE_STEADY_MS) {
+    if (cable != s_cable && ms_since(now, &s_plug_edge_ms) >= CABLE_STEADY_MS) {
         s_cable = cable;
     }
     UsbDrive_SetCable(s_cable);
@@ -355,11 +393,11 @@ static bool show_progress(void *context, size_t done, size_t total) {
 
     char count[24];
     if (total > 0u) {
-        snprintf(count, sizeof(count), "%u OF %u", (unsigned)done, (unsigned)total);
+        snprintf(count, sizeof(count), "%u of %u", (unsigned)done, (unsigned)total);
     } else {
-        snprintf(count, sizeof(count), "%u SONGS", (unsigned)done);
+        snprintf(count, sizeof(count), "%u songs", (unsigned)done);
     }
-    const char *const lines[] = { "READING MUSIC", count };
+    const char *const lines[] = { "Reading music", count };
     light_screen(now);
     update_screen_power(now);
     MenuRenderer_RenderMessage(lines, 2u);
@@ -371,6 +409,7 @@ static void drop_input(void) {
     InputEvent event;
     while (Input_PopEvent(&event)) {
     }
+    discardInput();
 }
 
 static void read_card(void) {
@@ -380,8 +419,14 @@ static void read_card(void) {
     (void)MusicLibrary_Rescan(show_progress, NULL);
     libraryChanged(&s_ui);
     drop_input(); /* pressed at a screen that was not a menu */
+    if (s_audio_ready) {
+        AudioTask_Lock();
+        PlayingMemory_Restore();
+        (void)updateNowPlaying(&s_ui);
+        AudioTask_Unlock();
+    }
     if (MusicCatalog_IsFull()) {
-        show_message("LIBRARY FULL");
+        show_message("Library full");
     }
     s_dirty = true;
 }
@@ -433,11 +478,18 @@ static void share_card(uint32_t now) {
 static void housekeeping(uint32_t now) {
     PowerStatus power = Power_Poll();
     if (power.battery_empty) {
-        switch_off("BATTERY EMPTY");
+        switch_off("Battery empty");
     }
     if (power.battery_known && power.battery_percent != s_ui.batteryLevel) {
         s_ui.batteryLevel = power.battery_percent;
         s_dirty = true;
+    }
+    if (power.usb != s_ui.charging) {
+        s_ui.charging = power.usb;
+        s_dirty = true;
+    }
+    if (ms_since(now, &s_last_activity_ms) >= SAVE_SETTINGS_MS) {
+        Settings_Save();
     }
     if (s_shared) {
         return;
@@ -450,7 +502,7 @@ static void housekeeping(uint32_t now) {
     }
 
     /* Reading a card may have taken minutes, so look at the clock again. */
-    bool idle = platform_get_time_ms() - atomic_load(&s_last_activity_ms) >= AUTO_OFF_MS;
+    bool idle = ms_since(platform_get_time_ms(), &s_last_activity_ms) >= AUTO_OFF_MS;
     if (idle && !power.usb && AudioPipeline_GetState() != PIPELINE_STATE_PLAYING) {
         switch_off(NULL);
     }
@@ -468,23 +520,28 @@ static void start_up(void) {
 
     if (xTaskCreate(charger_task, "Charger", CHARGER_STACK_WORDS, NULL,
                     CHARGER_PRIORITY, &s_charger_task) != pdPASS ||
+        xTaskCreate(artwork_task, "Artwork", ARTWORK_STACK_WORDS, NULL,
+                    ARTWORK_PRIORITY, &s_artwork_task) != pdPASS ||
         xTaskCreate(input_task, "Input", INPUT_STACK_WORDS, NULL, INPUT_PRIORITY, &s_input_task) != pdPASS) {
         Board_Fault();
     }
     Board_WatchInputs(input_edge);
     xTaskNotifyGive(s_charger_task); /* cover any change before interrupts were enabled */
 
-    initUIState(&s_ui);
-    if (!Display_Init("nuno", NunoMini_GetProfile()) || !Screen_Init() ||
-        !MenuRenderer_Init()) {
+    if (!Display_Init(NunoMini_GetProfile()) || !Screen_Init()) {
         Board_Fault();
     }
+    initUIState(&s_ui);
+    MenuRenderer_Init();
+    Artwork_SetWake(wake_artwork);
+    Settings_Load();
     atomic_store(&s_last_activity_ms, platform_get_time_ms());
 
     s_audio_ready = start_audio();
     if (!s_audio_ready) {
-        show_message("AUDIO FAULT");
+        show_message("Audio fault");
     }
+    applySettings();
 
     if (!UsbDrive_Init() || !Sleep_Init()) {
         Board_Fault();
@@ -494,8 +551,8 @@ static void start_up(void) {
 /* Nothing is running that needs the clocks. */
 static bool can_rest(uint32_t now) {
     return !atomic_load(&s_screen_on) && !s_cable &&
-           AudioPipeline_GetState() != PIPELINE_STATE_PLAYING &&
-           now - atomic_load(&s_plug_edge_ms) >= SETTLE_MS;
+           AudioPipeline_GetState() != PIPELINE_STATE_PLAYING && !Artwork_IsBusy() &&
+           ms_since(now, &s_plug_edge_ms) >= SETTLE_MS;
 }
 
 static void app_task(void *parameters) {
@@ -520,8 +577,18 @@ static void app_task(void *parameters) {
             s_dirty = true;
         }
 
+        bool locked = !platform_gpio_read(PLATFORM_PIN_HOLD_N);
+        if (locked != s_ui.locked) {
+            s_ui.locked = locked;
+            s_dirty = true;
+        }
+        if (Artwork_TakeNews()) {
+            s_dirty = true;
+        }
+
         AudioTask_Lock();
-        InputMapper_ProcessEvents(&s_ui, now);
+        InputMapper_ProcessEvents();
+        now = platform_get_time_ms(); /* include presses queued while waiting for the lock */
         if (processUIEvents(&s_ui, now)) {
             s_dirty = true;
         }

@@ -1,5 +1,7 @@
+#include "platform/sim/sim_window.h"
+
 #include "nuno/display.h"
-#include "nuno/device_profile.h"
+#include "nuno/display_fb.h"
 #include "ui_tasks.h"
 #include "font5x7.h"
 
@@ -17,7 +19,7 @@
 
 static SDL_Window *window = NULL;
 static SDL_Renderer *renderer = NULL;
-static const DeviceProfile *g_profile = NULL;
+static SDL_Texture *g_picture = NULL; /* the device's framebuffer */
 
 /* ------------------------------------------------------------------ */
 /* High-fidelity chassis layer                                        */
@@ -94,108 +96,15 @@ static void chassisLayerBlit(ChassisLayer *layer) {
     SDL_RenderSetLogicalSize(renderer, lw, lh); /* restore for screen UI */
 }
 
-/* ------------------------------------------------------------------ */
-/* Active profile + geometry accessors                                */
-/* ------------------------------------------------------------------ */
-
-const DeviceProfile *Display_GetActiveProfile(void) {
-    if (!g_profile) {
-        g_profile = DeviceProfiles_Default();
-    }
-    return g_profile;
-}
-
-const UiMetrics *Display_GetMetrics(void) {
-    return &Display_GetActiveProfile()->metrics;
-}
-
-int Display_GetWidth(void) {
-    return Display_GetActiveProfile()->screen.width;
-}
-
-int Display_GetHeight(void) {
-    return Display_GetActiveProfile()->screen.height;
-}
-
+/* Where the screen is in the window. */
 static SDL_Rect screenRect(void) {
-    const DeviceProfile *p = Display_GetActiveProfile();
-    SDL_Rect r = { p->screen.originX, p->screen.originY,
-                   p->screen.width, p->screen.height };
-    return r;
-}
-
-/* ------------------------------------------------------------------ */
-/* Colour role resolution                                             */
-/* ------------------------------------------------------------------ */
-
-static SDL_Color roleColor(uint8_t role) {
-    const DeviceProfile *p = Display_GetActiveProfile();
-    ColorRole r = (role < COLOR_ROLE_COUNT) ? (ColorRole)role : COLOR_ROLE_FOREGROUND;
-    NunoColor c = p->theme.colors[r];
-    SDL_Color out = { c.r, c.g, c.b, (Uint8)(c.a ? c.a : 255) };
-    return out;
-}
-
-static inline Uint8 clamp_u8(int value) {
-    if (value < 0) return 0;
-    if (value > 255) return 255;
-    return (Uint8)value;
-}
-
-static SDL_Color lerpColor(SDL_Color a, SDL_Color b, float t) {
-    if (t < 0.0f) t = 0.0f;
-    if (t > 1.0f) t = 1.0f;
-    SDL_Color result = {
-        clamp_u8((int)((1.0f - t) * a.r + t * b.r)),
-        clamp_u8((int)((1.0f - t) * a.g + t * b.g)),
-        clamp_u8((int)((1.0f - t) * a.b + t * b.b)),
-        clamp_u8((int)((1.0f - t) * a.a + t * b.a))
-    };
-    return result;
-}
-
-static SDL_Color nunoToSDL(NunoColor c) {
-    SDL_Color out = { c.r, c.g, c.b, (Uint8)(c.a ? c.a : 255) };
-    return out;
-}
-
-/* ------------------------------------------------------------------ */
-/* Bitmap font                                                        */
-/* ------------------------------------------------------------------ */
-
-int Display_MeasureText(const char *text) {
-    return Font_MeasureText(text, Display_GetMetrics()->fontScale);
+    const ScreenSpec *screen = &Display_GetActiveProfile()->screen;
+    return (SDL_Rect){ screen->originX, screen->originY, screen->width, screen->height };
 }
 
 /* ------------------------------------------------------------------ */
 /* Low-level drawing helpers                                          */
 /* ------------------------------------------------------------------ */
-
-/* Draw a glyph in screen-viewport coordinates, magnified by `scale`. */
-static void drawGlyphScaled(const GlyphPattern *glyph, int originX, int originY,
-                            SDL_Color color, int scale, const SDL_Rect *clip) {
-    if (!renderer || !glyph) {
-        return;
-    }
-    SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, 255);
-    for (int row = 0; row < 7; ++row) {
-        for (int col = 0; col < 5; ++col) {
-            if (glyph->rows[row][col] == ' ') {
-                continue;
-            }
-            int x = originX + col * scale;
-            int y = originY + row * scale;
-            if (clip) {
-                if (x < clip->x || x + scale > clip->x + clip->w ||
-                    y < clip->y || y + scale > clip->y + clip->h) {
-                    continue;
-                }
-            }
-            SDL_Rect cell = { x, y, scale, scale };
-            SDL_RenderFillRect(renderer, &cell);
-        }
-    }
-}
 
 static int measureChassisText(const char *text) {
     int width = 0;
@@ -310,149 +219,35 @@ static void crDrawIconEmboss(CRCanvas *cv, const IconPattern *ic,
 }
 
 /* ------------------------------------------------------------------ */
-/* Screen drawing primitives (UI core target)                        */
+/* The device's picture                                               */
 /* ------------------------------------------------------------------ */
 
-static void beginDisplayDraw(void) {
-    if (!renderer) return;
-    SDL_Rect rect = screenRect();
-    SDL_RenderSetViewport(renderer, &rect);
-    SDL_Rect clip = { 0, 0, rect.w, rect.h };
-    SDL_RenderSetClipRect(renderer, &clip);
-}
-
-static void endDisplayDraw(void) {
-    if (!renderer) return;
-    SDL_RenderSetClipRect(renderer, NULL);
-    SDL_RenderSetViewport(renderer, NULL);
-}
-
-void Display_Clear(void) {
-    if (!renderer) return;
-    beginDisplayDraw();
-    SDL_Color bg = roleColor(COLOR_ROLE_BACKGROUND);
-    SDL_SetRenderDrawColor(renderer, bg.r, bg.g, bg.b, 255);
-    SDL_Rect fill = { 0, 0, Display_GetWidth(), Display_GetHeight() };
-    SDL_RenderFillRect(renderer, &fill);
-    endDisplayDraw();
-}
-
-void Display_Update(void) {
-    // Compositing handled by the simulator entry point. Only the rounded glass
-    // corners are applied here, so the sim hides what the real panel hides.
+static void showPicture(void) {
     const DeviceProfile *p = Display_GetActiveProfile();
-    int radius = p->screen.cornerRadius;
-    if (!renderer || radius <= 0) return;
-    beginDisplayDraw();
-    SDL_Color c = nunoToSDL(p->chassis.bezelColor);
+    const int w = p->screen.width, h = p->screen.height;
+    if (!g_picture) {
+        g_picture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, w, h);
+        if (!g_picture) return;
+    }
+    const SDL_Rect screen = screenRect();
+    SDL_UpdateTexture(g_picture, NULL, DisplayFb_GetPixels(), w * (int)sizeof(uint16_t));
+    SDL_RenderCopy(renderer, g_picture, NULL, &screen);
+
+    /* Hide what the real panel's rounded glass corners hide. */
+    const int radius = p->screen.cornerRadius;
+    NunoColor c = p->chassis.bezelColor;
     SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, 255);
-    int w = p->screen.width;
-    int h = p->screen.height;
     for (int row = 0; row < radius; ++row) {
         float dy = (float)radius - (float)row - 0.5f;
         int inset = radius - (int)(sqrtf((float)(radius * radius) - dy * dy) + 0.5f);
+        const int left = screen.x, right = screen.x + w - inset;
+        const int top = screen.y + row, bottom = screen.y + h - 1 - row;
         SDL_Rect cut[4] = {
-            { 0, row, inset, 1 }, { w - inset, row, inset, 1 },
-            { 0, h - 1 - row, inset, 1 }, { w - inset, h - 1 - row, inset, 1 },
+            { left, top, inset, 1 }, { right, top, inset, 1 },
+            { left, bottom, inset, 1 }, { right, bottom, inset, 1 },
         };
         SDL_RenderFillRects(renderer, cut, 4);
     }
-    endDisplayDraw();
-}
-
-void Display_DrawText(const char *text, int x, int y, uint8_t color) {
-    if (!renderer || !text) return;
-    beginDisplayDraw();
-    SDL_Color c = roleColor(color);
-    int scale = Display_GetMetrics()->fontScale;
-    SDL_Rect clip = { 0, 0, Display_GetWidth(), Display_GetHeight() };
-    int penX = x;
-    for (size_t i = 0; text[i] != '\0'; ++i) {
-        char ch = text[i];
-        if (ch == ' ') {
-            penX += 4 * scale;
-            continue;
-        }
-        const GlyphPattern *glyph = Font_FindGlyph(ch);
-        if (!glyph) {
-            penX += 4 * scale;
-            continue;
-        }
-        drawGlyphScaled(glyph, penX, y, c, scale, &clip);
-        penX += 6 * scale;
-    }
-    endDisplayDraw();
-}
-
-void Display_DrawRect(int x, int y, int width, int height, uint8_t color) {
-    if (!renderer) return;
-    beginDisplayDraw();
-    SDL_Rect r = { x, y, width, height };
-    SDL_Color c = roleColor(color);
-    SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
-    SDL_RenderDrawRect(renderer, &r);
-    endDisplayDraw();
-}
-
-void Display_FillRect(int x, int y, int width, int height, uint8_t color) {
-    if (!renderer) return;
-    beginDisplayDraw();
-    SDL_Rect r = { x, y, width, height };
-    SDL_Color c = roleColor(color);
-    SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
-    SDL_RenderFillRect(renderer, &r);
-    endDisplayDraw();
-}
-
-/* Fill a rect with a top->bottom vertical gradient. Assumes the screen viewport
- * is already active (call inside begin/endDisplayDraw). The gradient is keyed to
- * the full [y, y+height) span so adjacent rows blend continuously. */
-static void fillVerticalGradient(int x, int y, int width, int height,
-                                 SDL_Color top, SDL_Color bottom) {
-    if (!renderer || height <= 0 || width <= 0) return;
-    for (int row = 0; row < height; ++row) {
-        float t = (height <= 1) ? 0.0f : (float)row / (float)(height - 1);
-        SDL_Color c = lerpColor(top, bottom, t);
-        SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, 255);
-        SDL_Rect line = { x, y + row, width, 1 };
-        SDL_RenderFillRect(renderer, &line);
-    }
-}
-
-void Display_FillSelection(int x, int y, int width, int height) {
-    if (!renderer) return;
-    const DeviceProfile *p = Display_GetActiveProfile();
-    beginDisplayDraw();
-    if (p->theme.selectionGradient) {
-        fillVerticalGradient(x, y, width, height,
-                             nunoToSDL(p->theme.selectionGradTop),
-                             nunoToSDL(p->theme.selectionGradBottom));
-    } else {
-        SDL_Rect r = { x, y, width, height };
-        SDL_Color c = roleColor(COLOR_ROLE_SELECTED_BG);
-        SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
-        SDL_RenderFillRect(renderer, &r);
-    }
-    endDisplayDraw();
-}
-
-void Display_FillTitleBar(int x, int y, int width, int height) {
-    if (!renderer) return;
-    const DeviceProfile *p = Display_GetActiveProfile();
-    beginDisplayDraw();
-    SDL_Color base = roleColor(COLOR_ROLE_TITLE_BG);
-    if (p->theme.selectionGradient) {
-        /* Lift the top edge into a soft highlight, settle to the base below. */
-        SDL_Color top = {
-            clamp_u8(base.r + 34), clamp_u8(base.g + 34), clamp_u8(base.b + 34), 255
-        };
-        fillVerticalGradient(x, y, width, height, top, base);
-    } else {
-        SDL_Rect r = { x, y, width, height };
-        SDL_SetRenderDrawColor(renderer, base.r, base.g, base.b, base.a);
-        SDL_RenderFillRect(renderer, &r);
-    }
-    endDisplayDraw();
 }
 
 /* ------------------------------------------------------------------ */
@@ -537,8 +332,7 @@ static void buildBodyLayer(void) {
     cr_paint_bezel(&cv, &sp, s.x * ss, s.y * ss, s.w * ss, s.h * ss);
 }
 
-void Display_RenderBackground(void) {
-    if (!renderer) return;
+static void renderBackground(void) {
     const DeviceProfile *p = Display_GetActiveProfile();
 
     /* Asset path: blit the faceplate scaled to fill the canvas, if one loads. */
@@ -697,8 +491,7 @@ static void buildWheelLayer(uint8_t activeButton) {
     }
 }
 
-void Display_RenderClickWheel(uint8_t activeButton) {
-    if (!renderer) return;
+static void renderClickWheel(uint8_t activeButton) {
     const DeviceProfile *p = Display_GetActiveProfile();
     if (g_wheelBuiltFor != p || g_wheelBuiltButton != (int)activeButton ||
         !g_wheelLayer.tex) {
@@ -709,16 +502,24 @@ void Display_RenderClickWheel(uint8_t activeButton) {
     chassisLayerBlit(&g_wheelLayer);
 }
 
-void Display_Present(void) {
+static void renderAll(uint8_t activeButton) {
+    renderBackground();
+    showPicture();
+    renderClickWheel(activeButton);
+}
+
+void SimWindow_Show(uint8_t activeButton) {
     if (renderer) {
+        renderAll(activeButton);
         SDL_RenderPresent(renderer);
     }
 }
 
-bool Display_SaveScreenshot(const char *path) {
+bool SimWindow_SaveScreenshot(const char *path) {
     if (!renderer || !path) {
         return false;
     }
+    renderAll(0);
     int w = 0, h = 0;
     SDL_GetRendererOutputSize(renderer, &w, &h);
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -788,63 +589,41 @@ static bool createWindow(const char *title) {
     return true;
 }
 
-bool Display_Init(const char *title, const DeviceProfile *profile) {
-    if (SDL_WasInit(SDL_INIT_VIDEO) == 0) {
-        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
-            fprintf(stderr, "SDL_Init Error: %s\n", SDL_GetError());
-            return false;
-        }
-    }
-    g_profile = profile ? profile : DeviceProfiles_Default();
-    if (!title) {
-        title = "NUNO Player";
-    }
-    return createWindow(title);
-}
-
-/* Free both chassis layers and reset their build trackers. Call whenever the
- * renderer (which owns the textures) is about to be destroyed. */
-static void releaseChassisLayers(void) {
+static void destroyWindow(void) {
+    /* The textures belong to the renderer. */
+    releaseFaceplate();
     chassisLayerFree(&g_bodyLayer);
     chassisLayerFree(&g_wheelLayer);
     g_bodyBuiltFor = NULL;
     g_wheelBuiltFor = NULL;
     g_wheelBuiltButton = -1;
+    if (g_picture) {
+        SDL_DestroyTexture(g_picture);
+        g_picture = NULL;
+    }
+    if (renderer) {
+        SDL_DestroyRenderer(renderer);
+        renderer = NULL;
+    }
+    if (window) {
+        SDL_DestroyWindow(window);
+        window = NULL;
+    }
 }
 
-bool Display_SwitchProfile(const DeviceProfile *profile) {
-    if (!profile) {
+bool SimWindow_Open(const DeviceProfile *profile) {
+    if (SDL_WasInit(SDL_INIT_VIDEO) == 0 && SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "SDL_Init Error: %s\n", SDL_GetError());
         return false;
     }
     char title[128];
     snprintf(title, sizeof(title), "NUNO Simulator — %s", profile->displayName);
-
-    /* The faceplate + chassis textures belong to the renderer being torn down. */
-    releaseFaceplate();
-    releaseChassisLayers();
-    if (renderer) {
-        SDL_DestroyRenderer(renderer);
-        renderer = NULL;
-    }
-    if (window) {
-        SDL_DestroyWindow(window);
-        window = NULL;
-    }
-    g_profile = profile;
-    return createWindow(title);
+    destroyWindow();
+    return Display_Init(profile) && createWindow(title);
 }
 
-void Display_Shutdown(void) {
-    releaseFaceplate();
-    releaseChassisLayers();
-    if (renderer) {
-        SDL_DestroyRenderer(renderer);
-        renderer = NULL;
-    }
-    if (window) {
-        SDL_DestroyWindow(window);
-        window = NULL;
-    }
+void SimWindow_Close(void) {
+    destroyWindow();
     if (SDL_WasInit(SDL_INIT_VIDEO)) {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }

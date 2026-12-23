@@ -97,23 +97,27 @@ add_executable(nuno-firmware
     src/drivers/cs43131/cs43131_codec.c
     src/platform/audio_i2s.c
     src/platform/audio_task.c
-    src/platform/display_fb.c
     src/platform/dma.c
     src/platform/filesystem.c
+    src/platform/flash_bank.c
     src/platform/gpio.c
     src/platform/i2c.c
     src/platform/library_cache_flash.c
     src/platform/main.c
+    src/platform/memory.c
     src/platform/power.c
     src/platform/screen.c
     src/platform/sd_card.c
     src/platform/sleep.c
+    src/platform/storage_flash.c
     src/platform/syscalls.c
     src/platform/system.c
     src/platform/usb_drive.c
 )
 set_target_properties(nuno-firmware PROPERTIES SUFFIX ".elf")
 target_compile_options(nuno-firmware PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra>)
+set_source_files_properties(src/platform/memory.c PROPERTIES
+    COMPILE_OPTIONS "-O2;-fno-tree-loop-distribute-patterns")
 target_link_libraries(nuno-firmware PRIVATE
     drivers core_ui core_audio music_catalog usb_share freertos fatfs tinyusb stm32u5 m)
 

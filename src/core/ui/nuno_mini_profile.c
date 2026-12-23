@@ -25,14 +25,16 @@ static const DeviceProfile kNunoMini = {
     },
     /* The shell's window is a little shorter than the picture: it hides 7 rows
      * at the top and bottom, 10 if the board sits slightly off centre (see
-     * hardware/gen/check_fit.py). Between those, seven rows of 28 px under a
-     * title fit exactly. The 20 px margin clears the rounded corners. */
+     * hardware/gen/check_fit.py). That leaves 220 rows, exactly twice the iPod
+     * mini's 110, and 280 columns to twice its 138. So its layout fits pixel for
+     * pixel at 2x, at almost the same size in millimetres: a title and five rows.
+     * The margin includes the two spare columns, and clears the round corners. */
     .metrics = {
         .edgeInset = 10,
-        .titleBarHeight = 34,
-        .itemHeight = 28,
-        .textHeight = 14,
-        .textMargin = 20,
+        .titleBarHeight = 10 + 2 * 20,
+        .itemHeight = 2 * 18,
+        .textHeight = 2 * 8,
+        .textMargin = 2 + 2 * 6,
         .fontScale = 2,
     },
     .wheel = {
@@ -73,7 +75,6 @@ static const DeviceProfile kNunoMini = {
         .selectionGradTop = RGB(126, 170, 236),
         .selectionGradBottom = RGB(52, 104, 198),
     },
-    .features = { .extras = true },
 };
 
 const DeviceProfile *NunoMini_GetProfile(void) {

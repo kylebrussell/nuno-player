@@ -28,3 +28,9 @@
 [submodule "external/tinyusb"]
 	path = external/tinyusb
 	url = https://github.com/hathach/tinyusb.git
+[submodule "external/alac"]
+	path = external/alac
+	url = https://github.com/macosforge/alac.git
+[submodule "external/fdk-aac"]
+	path = external/fdk-aac
+	url = https://github.com/mstorsjo/fdk-aac.git

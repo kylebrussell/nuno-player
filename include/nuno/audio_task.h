@@ -21,6 +21,15 @@
 bool AudioTask_Start(void);
 
 /*
+ * Stack for a task that opens or decodes music. MP3 needs the most: 18 KB,
+ * counted with GCC's -fcallgraph-info=su. Count again after changing a decoder.
+ * Fraunhofer's AAC decoder took 50 KB until fdk_less_stack.cpp. What stacks do not
+ * take is there for the decoders: some 250 KB, and a change of track between any
+ * two kinds of file was tested with 230.
+ */
+#define NUNO_DECODER_STACK_BYTES (28u * 1024u)
+
+/*
  * Playback state (library position, decoder, buffers) is changed by the UI task
  * when a button is pressed and by the producer task when a track ends. Hold this
  * around any AudioPipeline_* call. The producer holds it while it decodes.

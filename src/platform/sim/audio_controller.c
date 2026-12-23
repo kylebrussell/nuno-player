@@ -2,7 +2,11 @@
 
 #include "nuno/audio_buffer.h"
 #include "nuno/audio_pipeline.h"
+#include "nuno/audio_task.h"
 #include "nuno/dma.h"
+#include "nuno/music_library.h"
+#include "playing_memory.h"
+#include "ui_tasks.h"
 
 #include <stdio.h>
 
@@ -32,6 +36,27 @@ bool SimAudio_Init(void) {
     return true;
 }
 
+void SimAudio_LoadLibrary(UIState *state, const char *music_path) {
+    if (music_path && !MusicLibrary_Init(music_path)) {
+        fprintf(stderr, "Cannot use music folder '%s'.\n", music_path);
+    }
+    (void)MusicLibrary_Rescan(NULL, NULL);
+    printf("Music: %zu tracks in %s\n", MusicCatalog_TrackCount(), MusicLibrary_GetRoot());
+    /* Init resets shuffle and repeat. Restore them before rebuilding the queue. */
+    applySettings();
+    libraryChanged(state);
+    PlayingMemory_Restore();
+}
+
+void SimAudio_UpdateUI(UIState *state, uint32_t now) {
+    /* A gapless advance replaces both the current song and its decoder.
+     * Keep commands and the snapshot for this frame together. */
+    AudioTask_Lock();
+    processUIEvents(state, now);
+    (void)updateNowPlaying(state);
+    AudioTask_Unlock();
+}
+
 bool SimAudio_PlayTrack(void *context, const MusicList *list, size_t row) {
     (void)context;
 
@@ -49,7 +74,9 @@ void SimAudio_Shutdown(void) {
         return;
     }
 
+    AudioTask_Lock();
     AudioPipeline_Stop();
+    AudioTask_Unlock();
 
     // Stop the audio device + join the producer thread BEFORE resetting the
     // buffer, so the producer is no longer in fill_buffer() when g_buffer is

@@ -36,6 +36,9 @@ target_include_directories(libflac PUBLIC
     ${FLAC_SOURCE_DIR}/src/libFLAC/include
 )
 
+# Damaged audio makes its sums overflow; they must wrap around, not misbehave.
+target_compile_options(libflac PRIVATE -fwrapv)
+
 add_library(LibFLAC::FLAC ALIAS libflac)
 
 find_package_handle_standard_args(LibFLAC DEFAULT_MSG)
