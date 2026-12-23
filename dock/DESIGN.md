@@ -1,0 +1,134 @@
+# Nuno Disc Ripper: shared design
+
+The numbers and names that the board, housing, firmware, player and desktop tool all rely on.
+Change something here first, then in every part that uses it.
+
+## How it works
+
+1. Stand the player in the cradle. The dock charges it and sees its card as a USB drive.
+2. Put a CD in. The dock reads it, checks it, and writes tagged FLAC files to the player's card.
+3. The disc comes out when it is done. Lift the player off and play.
+
+The dock is the USB host. The drive and the player are both ordinary USB drives behind a hub, so the
+player needs no new hardware and any USB CD drive can stand in for the built-in one.
+
+```
+USB-C charger -> HUSB238 (asks for 9 V) -> TPS62130 -> 5 V -> TPS25221 -> drive (USB-A socket)
+                                                        \--> TPS25221 -> player (USB-C plug)
+                                                        \--> 3.3 V -> STM32U5A5 -> USB2514B hub -> drive, player
+```
+
+## Bought parts that set the shape
+
+| Part | What matters |
+|---|---|
+| Slim SATA tray-load CD/DVD drive, 9.5 mm | 128.0 W x 126.1 D (behind the bezel) x 9.5 H (+0.5), SFF-8552 |
+| Slimline SATA (7+6 pin) to USB-A cable | sold for laptop drives; plugs into the rear of the drive. At most 4.5 mm thick, USB grip at most 33 mm long |
+| 12-way 0.5 mm flat cable, about 50 mm | joins the main board and the plug board |
+
+## Coordinates
+
+Millimetres. X to the right seen from the front, Y towards the back, Z up.
+X = 0 is the middle, Y = 0 the front face of the case, Z = 0 the underside of the base (feet are extra).
+
+| Thing | X | Y | Z |
+|---|---|---|---|
+| Case, without the cradle | -70 .. 70 | 0 .. 166 | 0 .. 23.6 |
+| Base thickness / walls / deck | | | 2.4 / 2.4 / 21.2 .. 23.6 |
+| Drive body | -64 .. 64 | 6.5 .. 132.6 | 3.2 .. 13.2 |
+| Drive bezel (the drive's own), opening 130 x 12 | -64 .. 64 | 0 .. 6.5 | |
+| Drive's SATA connector, centre | -42.75 | 132.6 | |
+| Drive's rear M2 holes | -11.4, 1.1, 33.4 | 132.6 | 6.4 |
+| Room for the cable's plug | -64 .. -20 | 132.6 .. 163 | 2.4 .. 15 |
+| Room for spare cable, above the drive | -64 .. 64 | 10 .. 98 | 13.6 .. 21.2 |
+| Main board, 96 x 61 x 1.6 | -48 .. 48 | 101 .. 162 | 15.4 .. 17.0 |
+| Main board holes, M2.5 | -44, 44 | 105, 158 | bosses down from the deck |
+| J1 USB-C power in, top side, faces back; opening 13 x 7.35 | 32 | face at 162.4 | centre 18.65 |
+| J2 USB-A to the drive, underside, opens towards -X | body 12.5 .. 26.5 | centre 149 | 8.4 .. 15.4 |
+| J3 flat cable, top side, cable enters from the front | 0 | 146 | |
+| SW1 button, top side | -36 | 108 | |
+| D1..D5 progress lights, top side | -16, -8, 0, 8, 16 | 108 | |
+
+Nothing on the underside of the main board in front of Y = 135 (the drive is there), except solder
+joints up to 1.5 mm. Parts on the top side are at most 3.6 mm tall.
+
+### Cradle and plug board
+
+The player stands on its USB end and leans back 12 degrees. Its shell is 51.2 x 13.9 mm (rounded sides,
+see `hardware/gen/shell.py`) and 91.5 tall. Its USB socket is on the centre line, 0.42 mm in front of
+the middle of its thickness, and recessed 1.5 mm behind an opening of 12.5 x 6.6 mm.
+
+| Thing | Value |
+|---|---|
+| Seat (where the shell's lower edge rests), at the plug's axis | Y 132, Z 40 |
+| Lean | 12 degrees, top towards the back |
+| Front lip above the seat | at most 8 mm, or it covers the Click Wheel |
+| Plug tip above the seat | 7.7 (6.2 in the socket + 1.5 recess) |
+| Plug: length past its board's edge | 9.0, not confirmed: the maker's drawing could not be read |
+| So the plug board's top edge is | 1.3 below the seat, adjustable by +-1 |
+| Plug board | 20 wide x 16 tall x 0.8 thick, plug centred on the top edge |
+| Plug board holes, 2.2 mm | 7.25 either side of the middle, 6 below the top edge |
+| J4 flat cable on the plug board | centred, at its lower edge, cable leaves downwards |
+
+The housing carries the player's weight and any knocks. The plug board only floats in its slot.
+
+## Circuit
+
+| Ref | Part | Job |
+|---|---|---|
+| J1 | GCT USB4105 | power in |
+| U1 | HUSB238_002DD | asks a USB-C charger for 9 V, 1.75 A or more (VSET 6.04k, ISET 7.5k); I2C 0x08 |
+| U2 | TPS62130RGT | 5.1 V, 3 A |
+| U3 | TLV62569PDDC | 3.3 V |
+| U4 | TPS25221DBV, 20k | drive power, 2.7 A limit |
+| U5 | TPS25221DBV, 33k | player power, about 1.65 A limit |
+| U6 | STM32U5A5RJT6Q | runs everything; 16 MHz crystal |
+| U7 | USB2514B-I/M2 | hub; port 1 drive, port 2 player, 3 and 4 off; 24 MHz crystal |
+| U8 | 74AHCT1G125 | lifts the light data to 5 V |
+| U9 | TPD4E05U06DQA | static protection on the plug's lines |
+| D1..D5 | SK6812MINI | progress and status |
+| J3, J4 | Hirose FH34SRJ-12S-0.5SH | flat cable |
+| J5 | Molex 105444-0001 | USB-C plug on the plug board |
+
+Flat cable, both ends: `1 V, 2 V, 3 G, 4 D+, 5 D-, 6 G, 7 G, 8 CC, 9 nc, 10 G, 11 V, 12 V`.
+Turned round, power still meets power and ground still meets ground.
+
+### Processor pins
+
+| Pin | Net | Use |
+|---|---|---|
+| PA0 | VIN_SENSE | ADC1_IN5, input voltage through 100k / 16.9k |
+| PA1 | CC_SENSE | ADC1_IN6, the player's CC line |
+| PA2, PA3 | DBG_TX, DBG_RX | USART2, test pads |
+| PA7 | LED_DATA | SPI1 MOSI |
+| PA11, PA12 | USB_DM, USB_DP | to the hub |
+| PA13, PA14 | SWDIO, SWCLK | |
+| PB6, PB7 | SCL, SDA | HUSB238 |
+| PC0 | DRIVE_EN | high = on |
+| PC1 | DRIVE_FAULT_N | |
+| PC2 | PLAYER_EN | high = on |
+| PC3 | PLAYER_FAULT_N | |
+| PC4 | not on this package | |
+| PC6 | HUB_RESET_N | |
+| PC7 | CC_1A5 | high = offer 1.5 A (18k), floating = 500 mA (36k alone) |
+| PC8 | PG_5V | |
+| PC9 | BUTTON_N | |
+| PH3 | BOOT0 | 10k to ground |
+
+Both power switches are off until the firmware turns them on (pull-downs on the enables).
+
+## On the player's card
+
+| Path | What |
+|---|---|
+| `/Music/<album artist>/<album>/<NN> <title>.flac` | the music; a set of discs uses `<D>-<NN> <title>.flac` |
+| `/.nuno/names.db` | disc names, made by the desktop tool |
+| `/.nuno/rips/<disc id>.txt` | what was copied and how well it went |
+| `/.nuno/dock.ini` | settings |
+| `/.nuno/dock.bin` | new dock firmware, if any |
+
+## What the dock tells the player
+
+The player's USB drive accepts one extra SCSI command: `0xC1`, 512 bytes out, laid out as `RipStatus` in
+`include/nuno/rip_status.h`. The player shows it in place of "Connected". Other drives never get it: the
+dock checks for `nuno` in the drive's INQUIRY answer first.

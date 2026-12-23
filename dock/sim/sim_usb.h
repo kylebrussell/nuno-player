@@ -1,0 +1,42 @@
+#ifndef DOCK_SIM_USB_H
+#define DOCK_SIM_USB_H
+
+#include "bot.h"
+#include "sim_drive.h"
+
+#include "nuno/rip_status.h"
+
+/* USB drives made of software, strict about the order of things, and with faults. */
+
+typedef struct SimUsb {
+    BotDevice bot;            /* give this to the dock */
+
+    SimDrive *cd;             /* it is a CD drive, or: */
+    uint8_t *image;           /* a player with this card in it */
+    uint32_t sectors;
+    bool old_player;          /* does not know the dock's own command */
+    bool ejected, no_card, gone;
+    unsigned busy_ejects;     /* refuse this many ejects first */
+
+    unsigned trouble_every;   /* every so many transfers, one goes wrong */
+
+    /* What happened. */
+    unsigned transfers, resets, protocol_errors, told;
+    RipStatus status;         /* the last one */
+    uint32_t written;         /* sectors */
+    uint32_t gone_after_writes; /* it is pulled out after this many sectors; 0 = never */
+
+    /* Inside. */
+    enum { WANT_COMMAND, WANT_DATA, WANT_STATUS } next;
+    uint8_t command[16];
+    uint32_t tag, size, residue;
+    bool to_drive, stall_in, stall_out, confused;
+    uint8_t failed, sense[3];
+    uint8_t buffer[65536];
+} SimUsb;
+
+void SimUsb_Init(SimUsb *usb);
+/* The bus was cut and joined again. */
+void SimUsb_PlugIn(SimUsb *usb);
+
+#endif /* DOCK_SIM_USB_H */

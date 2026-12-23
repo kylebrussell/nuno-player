@@ -1,0 +1,36 @@
+#ifndef DOCK_FLAC_WRITER_H
+#define DOCK_FLAC_WRITER_H
+
+#include "files.h"
+
+#include "FLAC/stream_encoder.h"
+
+/* Packs a track into a FLAC file. Lossless at any setting: this one is the fastest
+ * that still packs well, since the dock's processor has to keep up with the drive. */
+
+#define FLAC_WRITER_TAGS   24u
+#define FLAC_WRITER_BUFFER 32768u
+
+typedef struct {
+    const DockFiles *files;
+    DockFile *file;
+    FLAC__StreamEncoder *encoder;
+    FLAC__StreamMetadata *metadata[3];
+    uint64_t position;         /* where the buffer starts in the file */
+    uint32_t held;             /* bytes waiting in the buffer */
+    uint32_t cursor;           /* the encoder's place in the buffer */
+    bool failed;
+    uint8_t buffer[FLAC_WRITER_BUFFER];
+} FlacWriter;
+
+/* `tags` are "NAME=value" lines, ended by NULL. */
+bool FlacWriter_Open(FlacWriter *writer, const DockFiles *files, const char *path,
+                     uint64_t samples, const char *const *tags);
+bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples);
+/* False if anything went wrong since it was opened. Always closes the file. */
+bool FlacWriter_Close(FlacWriter *writer);
+
+/* Replaces the value of a tag in a finished file by one of the same length. */
+bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value);
+
+#endif /* DOCK_FLAC_WRITER_H */

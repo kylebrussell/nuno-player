@@ -1,0 +1,157 @@
+#include "fat_files.h"
+
+#include "ff.h"
+#include "diskio.h"
+
+#include <string.h>
+
+struct DockFile {
+    FIL fil;
+    bool open;
+};
+
+static FATFS s_volume;
+static DockFile s_file[2];
+static CardDrive *s_drive;
+
+/* --- What FatFs asks of a disk ---------------------------------------- */
+
+DSTATUS disk_status(BYTE disk) {
+    return disk == 0u && s_drive ? 0u : STA_NOINIT;
+}
+
+DSTATUS disk_initialize(BYTE disk) {
+    return disk_status(disk);
+}
+
+DRESULT disk_read(BYTE disk, BYTE *data, LBA_t sector, UINT count) {
+    return disk_status(disk) ? RES_NOTRDY : CardDrive_Read(s_drive, (uint32_t)sector, count, data) ? RES_OK : RES_ERROR;
+}
+
+DRESULT disk_write(BYTE disk, const BYTE *data, LBA_t sector, UINT count) {
+    return disk_status(disk) ? RES_NOTRDY : CardDrive_Write(s_drive, (uint32_t)sector, count, data) ? RES_OK : RES_ERROR;
+}
+
+DRESULT disk_ioctl(BYTE disk, BYTE command, void *answer) {
+    if (disk_status(disk)) {
+        return RES_NOTRDY;
+    }
+    switch (command) {
+        case CTRL_SYNC:
+            return CardDrive_Flush(s_drive) ? RES_OK : RES_ERROR;
+        case GET_SECTOR_COUNT:
+            *(LBA_t *)answer = s_drive->sectors;
+            return RES_OK;
+        case GET_BLOCK_SIZE:
+            *(DWORD *)answer = 1u;
+            return RES_OK;
+        default:
+            return RES_PARERR;
+    }
+}
+
+/* --- Files ------------------------------------------------------------ */
+
+static DockFile *open_with(const char *path, BYTE mode) {
+    for (unsigned i = 0; i < 2u; i++) {
+        if (!s_file[i].open) {
+            s_file[i].open = f_open(&s_file[i].fil, path, mode) == FR_OK;
+            return s_file[i].open ? &s_file[i] : NULL;
+        }
+    }
+    return NULL;
+}
+
+static DockFile *open_file(void *context, const char *path, bool write) {
+    (void)context;
+    return open_with(path, write ? FA_WRITE | FA_READ | FA_CREATE_ALWAYS : FA_READ);
+}
+
+static DockFile *edit_file(void *context, const char *path) {
+    (void)context;
+    return open_with(path, FA_WRITE | FA_READ | FA_OPEN_EXISTING);
+}
+
+static bool read_file(DockFile *file, void *data, size_t size, size_t *got) {
+    UINT count = 0;
+    bool ok = f_read(&file->fil, data, (UINT)size, &count) == FR_OK;
+    *got = count;
+    return ok;
+}
+
+static bool write_file(DockFile *file, const void *data, size_t size) {
+    UINT count = 0;
+    return f_write(&file->fil, data, (UINT)size, &count) == FR_OK && count == size;
+}
+
+static bool seek_file(DockFile *file, uint64_t position) {
+    return f_lseek(&file->fil, (FSIZE_t)position) == FR_OK && f_tell(&file->fil) == position;
+}
+
+static uint64_t size_of(DockFile *file) {
+    return f_size(&file->fil);
+}
+
+static bool close_file(DockFile *file) {
+    file->open = false;
+    return f_close(&file->fil) == FR_OK;
+}
+
+static bool exists(void *context, const char *path) {
+    (void)context;
+    return f_stat(path, NULL) == FR_OK;
+}
+
+static bool make_folder(void *context, const char *path) {
+    (void)context;
+    FRESULT result = f_mkdir(path);
+    return result == FR_OK || result == FR_EXIST;
+}
+
+static bool rename_file(void *context, const char *from, const char *to) {
+    (void)context;
+    FRESULT result = f_rename(from, to);
+    if (result == FR_EXIST && f_unlink(to) == FR_OK) {
+        result = f_rename(from, to);
+    }
+    return result == FR_OK;
+}
+
+static void remove_file(void *context, const char *path) {
+    (void)context;
+    (void)f_unlink(path);
+}
+
+static uint64_t free_bytes(void *context) {
+    (void)context;
+    DWORD clusters = 0;
+    FATFS *volume = NULL;
+    /* 0 when the card does not answer, so that nothing is started on it. */
+    return f_getfree("", &clusters, &volume) == FR_OK ? (uint64_t)clusters * volume->csize * CARD_SECTOR : 0u;
+}
+
+void FatFiles_Use(CardDrive *drive) {
+    s_drive = drive;
+}
+
+bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
+    s_drive = drive;
+    memset(s_file, 0, sizeof(s_file));
+    if (f_mount(&s_volume, "", 1) != FR_OK) {
+        s_drive = NULL;
+        return false;
+    }
+    *files = (DockFiles){
+        .open = open_file, .read = read_file, .write = write_file, .seek = seek_file, .size = size_of, .close = close_file,
+        .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .remove = remove_file,
+        .free_bytes = free_bytes,
+    };
+    return true;
+}
+
+bool FatFiles_Unmount(void) {
+    bool ok = s_drive && CardDrive_Flush(s_drive);
+    (void)f_unmount("");
+    s_drive = NULL;
+    return ok;
+}

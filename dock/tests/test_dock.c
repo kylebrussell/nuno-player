@@ -1,0 +1,461 @@
+/* The dock as a whole: a CD drive and a player on its hub, and somebody's hands. */
+#include "fat_files.h"
+#include "session.h"
+#include "sim_usb.h"
+#include "test_disc_pcm.h"
+#include "unity.h"
+#include "update.h"
+#include "checksum.h"
+
+#include "ff.h"
+#include "FLAC/stream_decoder.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#define DISC 4000u
+#define CARD (160u * 2048u) /* sectors: 160 MB */
+
+static const uint32_t START[] = { 0, 1500, 1800, DISC };
+static uint8_t *s_pcm, *s_image;
+static uint32_t *s_seen;
+static SimDrive s_drive;
+static SimUsb s_cd, s_player;
+static MmcDrive s_mmc;
+static CardDrive s_card;
+static DockHost s_host;
+static DockSession s_dock;
+static uint8_t s_text[2048];
+
+static uint32_t s_ms;
+static bool s_here, s_power, s_fast, s_weak, s_open;
+static DockButton s_button;
+static DockView s_view;
+static unsigned s_cycles, s_restarts, s_updates;
+static uint32_t s_powered_at, s_leave_at;
+static uint16_t s_press_at; /* permille of a copy */
+
+static uint32_t now_ms(void *c) { (void)c; return s_ms + (uint32_t)(s_drive.busy_us / 1000u); }
+static void pause_ms(void *c, uint32_t ms) { (void)c; s_ms += ms; }
+static DockButton button(void *c) { (void)c; DockButton b = s_button; s_button = BUTTON_NONE; return b; }
+static void show(void *c, const DockView *view) {
+    (void)c;
+    s_view = *view;
+    if (s_press_at && view->mood == MOOD_COPYING && view->permille >= s_press_at) s_button = BUTTON_PRESS, s_press_at = 0;
+}
+static MmcDrive *cd_drive(void *c) { (void)c; return s_cd.gone ? NULL : &s_mmc; }
+static void restart_cd(void *c) { (void)c; s_restarts++; s_drive.gone = false; s_drive.gone_after = 0; SimUsb_PlugIn(&s_cd); }
+static bool here(void *c) {
+    if (s_leave_at && now_ms(c) >= s_leave_at) s_here = false, s_player.gone = true;
+    return s_here && !(s_player.gone && s_power);
+}
+static void power(void *c, bool on) {
+    if (on && !s_power) SimUsb_PlugIn(&s_player), s_cycles++, s_powered_at = now_ms(c), s_open = false;
+    s_power = on;
+}
+static void fast(void *c, bool on) { (void)c; s_fast = on; }
+static CardDrive *card(void *c) {
+    if (!s_here || !s_power || now_ms(c) - s_powered_at < 1500u) return NULL; /* it takes a moment to appear */
+    if (!s_open) s_open = CardDrive_Open(&s_card, &s_player.bot) == CARD_READY;
+    return s_open ? &s_card : NULL;
+}
+static bool weak(void *c) { (void)c; return s_weak; }
+static void update(void *c, const DockFiles *files) { (void)c; s_updates += files->exists(files->context, "/.nuno/dock.bin"); }
+
+static void format(BYTE type) {
+    static uint8_t work[65536];
+    static CardDrive drive;
+    MKFS_PARM how = { .fmt = type };
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+    FatFiles_Use(&drive);
+    TEST_ASSERT_EQUAL(FR_OK, f_mkfs("", &how, work, sizeof(work)));
+    TEST_ASSERT_TRUE(FatFiles_Unmount());
+    s_player.written = 0;
+}
+
+void setUp(void) {
+    static const char *const titles[] = { "One", "Two", "Three" };
+    load_disc(&s_drive, s_pcm, START, 3);
+    s_drive.cd_text = s_text;
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Test Disc", "Someone", titles, NULL, 3);
+    s_drive.empty = true;
+    SimUsb_Init(&s_cd), SimUsb_Init(&s_player);
+    s_cd.cd = &s_drive;
+    memset(s_image, 0, CARD * 512u);
+    s_player.image = s_image, s_player.sectors = CARD;
+    CdDrive_Init(&s_mmc, &s_cd.bot);
+    format(FM_FAT32 | FM_FAT);
+    s_ms = s_powered_at = s_leave_at = 0;
+    s_here = s_power = s_fast = s_weak = s_open = false;
+    s_button = BUTTON_NONE, s_press_at = 0;
+    s_cycles = s_restarts = s_updates = 0;
+    s_host = (DockHost){ .now_ms = now_ms, .wait = pause_ms, .button = button, .show = show, .cd_drive = cd_drive,
+                         .restart_cd_drive = restart_cd, .player_here = here, .player_power = power,
+                         .player_fast_charge = fast, .card = card, .weak_power = weak, .update = update };
+    Dock_Init(&s_dock, &s_host, s_seen);
+}
+void tearDown(void) {
+    TEST_ASSERT_EQUAL(0, s_cd.protocol_errors);
+    TEST_ASSERT_EQUAL(0, s_player.protocol_errors);
+}
+
+static void live(uint32_t ms) {
+    for (uint32_t start = now_ms(NULL); now_ms(NULL) - start < ms;) Dock_Step(&s_dock);
+}
+static void put_disc_in(void) { live(1000), s_drive.open = s_drive.empty = false; }
+
+/* --- Looking at the card afterwards --- */
+
+typedef struct { FIL fil; size_t at; const uint8_t *want; bool same; } Listener;
+
+static FLAC__StreamDecoderReadStatus read_flac(const FLAC__StreamDecoder *d, FLAC__byte out[], size_t *size, void *c) {
+    (void)d;
+    UINT got = 0;
+    if (f_read(&((Listener *)c)->fil, out, (UINT)*size, &got) != FR_OK) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+    *size = got;
+    return got ? FLAC__STREAM_DECODER_READ_STATUS_CONTINUE : FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
+}
+static FLAC__StreamDecoderWriteStatus heard(const FLAC__StreamDecoder *d, const FLAC__Frame *f, const FLAC__int32 *const in[], void *c) {
+    (void)d;
+    Listener *l = c;
+    for (unsigned i = 0; i < f->header.blocksize; i++, l->at += 4) {
+        const uint8_t *w = l->want + l->at;
+        bool end = (size_t)(w - s_pcm) + 24u >= DISC * 2352u; /* the drive cannot reach the last six samples */
+        l->same = l->same && (end || ((int16_t)(w[0] | w[1] << 8) == in[0][i] && (int16_t)(w[2] | w[3] << 8) == in[1][i]));
+    }
+    return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
+}
+static void oops(const FLAC__StreamDecoder *d, FLAC__StreamDecoderErrorStatus s, void *c) { (void)d, (void)s; ((Listener *)c)->same = false; }
+
+static void check_card(void) {
+    static const char *const names[] = { "01 One", "02 Two", "03 Three" };
+    static Listener l;
+    DockFiles files;
+    CardDrive drive;
+    SimUsb_PlugIn(&s_player);
+    s_player.trouble_every = 0;
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+    TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+    for (unsigned i = 0; i < 3; i++) {
+        char path[128];
+        snprintf(path, sizeof(path), "/Music/Someone/Test Disc/%s.flac", names[i]);
+        TEST_ASSERT_EQUAL_MESSAGE(FR_OK, f_open(&l.fil, path, FA_READ), path);
+        l.at = 0, l.want = s_pcm + START[i] * 2352u, l.same = true;
+        FLAC__StreamDecoder *d = FLAC__stream_decoder_new();
+        FLAC__stream_decoder_init_stream(d, read_flac, NULL, NULL, NULL, NULL, heard, NULL, oops, &l);
+        TEST_ASSERT_TRUE(FLAC__stream_decoder_process_until_end_of_stream(d));
+        FLAC__stream_decoder_delete(d);
+        f_close(&l.fil);
+        TEST_ASSERT_TRUE_MESSAGE(l.same, path);
+        TEST_ASSERT_EQUAL_size_t((START[i + 1] - START[i]) * 2352u, l.at);
+    }
+    TEST_ASSERT_TRUE(FatFiles_Unmount());
+}
+
+/* --- Tests --- */
+
+static void test_player_first_then_disc(void) {
+    live(3000);
+    TEST_ASSERT_EQUAL(MOOD_RESTING, s_view.mood);
+    TEST_ASSERT_FALSE(s_power); /* no power on an empty plug */
+    s_here = true;
+    live(5000);
+    TEST_ASSERT_TRUE(s_power && s_fast);
+    TEST_ASSERT_TRUE(s_player.ejected); /* it can be used while it charges */
+    TEST_ASSERT_EQUAL(1, s_cycles);
+    put_disc_in();
+    live(5000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    TEST_ASSERT_EQUAL(2, s_cycles);
+    TEST_ASSERT_TRUE(s_drive.open);
+    TEST_ASSERT_TRUE(s_player.ejected);
+    TEST_ASSERT_TRUE(s_fast);
+    TEST_ASSERT_GREATER_THAN(10, s_player.told);
+    TEST_ASSERT_EQUAL(RIP_STAGE_DONE, s_player.status.stage);
+    TEST_ASSERT_EQUAL_STRING("Test Disc", s_player.status.album);
+    check_card();
+}
+
+static void test_disc_first_then_player(void) {
+    put_disc_in();
+    live(3000);
+    TEST_ASSERT_EQUAL(MOOD_NEEDS_PLAYER, s_view.mood);
+    s_here = true;
+    live(8000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    TEST_ASSERT_EQUAL(1, s_cycles);
+    check_card();
+}
+
+static void test_one_disc_after_another(void) {
+    s_here = true;
+    put_disc_in();
+    live(8000);
+    uint32_t written = s_player.written;
+    put_disc_in(); /* the same one again */
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, s_dock.result);
+    TEST_ASSERT_TRUE(s_drive.open);
+    TEST_ASSERT_LESS_THAN(written + 200u, s_player.written);
+    put_disc_in();
+    live(600);
+    s_button = BUTTON_HOLD; /* insists */
+    live(20000);
+    TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+    check_card();
+}
+
+static void test_taken_away_and_put_back(void) {
+    s_here = true;
+    put_disc_in();
+    s_leave_at = 4500;
+    live(10000);
+    TEST_ASSERT_FALSE(s_power);
+    TEST_ASSERT_EQUAL(MOOD_NEEDS_PLAYER, s_view.mood);
+    s_leave_at = 0;
+    s_here = true;
+    live(15000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+static void test_the_button(void) {
+    s_button = BUTTON_PRESS;
+    live(200);
+    TEST_ASSERT_TRUE(s_drive.open);
+    s_here = true;
+    put_disc_in();
+    s_press_at = 500;
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_STOPPED, s_dock.result);
+    TEST_ASSERT_TRUE(s_drive.open);
+    TEST_ASSERT_FALSE(s_drive.locked);
+    put_disc_in();
+    live(10000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+static void test_bad_cables(void) {
+    for (unsigned every = 7; every < 400; every = every * 3 + 1) {
+        tearDown(), setUp();
+        s_cd.trouble_every = every, s_player.trouble_every = every + 6;
+        s_here = true;
+        put_disc_in();
+        live(20000);
+        TEST_ASSERT_EQUAL_STRING("Done", RipResult_Text(s_dock.result));
+        TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+        TEST_ASSERT_GREATER_THAN(1, s_cd.resets + s_player.resets);
+        check_card();
+    }
+}
+
+static void test_other_things_in_the_way(void) {
+    /* A card that is not formatted. */
+    memset(s_image, 0, 1u << 20);
+    s_here = true;
+    put_disc_in();
+    live(5000);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_EQUAL_STRING("Format the card as FAT32 or exFAT", s_player.status.message);
+    TEST_ASSERT_TRUE(s_player.ejected);
+
+    /* A player without a card, or asleep, is asked again now and then. */
+    tearDown(), setUp();
+    s_player.no_card = true;
+    s_here = true;
+    put_disc_in();
+    live(70000);
+    TEST_ASSERT_EQUAL(MOOD_LOADING, s_view.mood);
+    TEST_ASSERT_EQUAL(3, s_cycles);
+    s_player.no_card = false;
+    live(40000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+
+    /* An older player that does not know our command. */
+    tearDown(), setUp();
+    s_player.old_player = true;
+    s_player.busy_ejects = 3;
+    s_here = true;
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    TEST_ASSERT_TRUE(s_player.ejected);
+    check_card();
+
+    /* The CD drive drops out: it is restarted, and the disc is left for another try. */
+    tearDown(), setUp();
+    s_drive.gone_after = 3000;
+    s_here = true;
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_EQUAL(1, s_restarts);
+    s_button = BUTTON_HOLD;
+    live(15000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+
+    /* A weak charger. */
+    tearDown(), setUp();
+    s_weak = s_here = true;
+    live(4000);
+    TEST_ASSERT_TRUE(s_power);
+    TEST_ASSERT_FALSE(s_fast);
+    TEST_ASSERT_TRUE(s_view.weak_power);
+}
+
+static void test_exfat(void) {
+    format(FM_EXFAT);
+    s_here = true;
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+/* --- New firmware on the card --- */
+
+#define HALF 65536u
+static uint8_t s_flash[2][HALF];
+static uint32_t s_break_at; /* a write that goes wrong */
+static bool erase_half(void *c, uint32_t size) { (void)c; memset(s_flash[1], 0xFF, (size + 8191u) / 8192u * 8192u); return true; }
+static bool write_half(void *c, uint32_t at, const void *block) {
+    (void)c;
+    TEST_ASSERT_EQUAL(0, at % UPDATE_BLOCK);
+    for (unsigned i = 0; i < UPDATE_BLOCK; i++) {
+        TEST_ASSERT_EQUAL_HEX8(0xFF, s_flash[1][at + i]); /* only what is erased can be written */
+        s_flash[1][at + i] = ((const uint8_t *)block)[i];
+    }
+    if (s_break_at && at == s_break_at) s_flash[1][at] ^= 1u;
+    return true;
+}
+static void put_file(const DockFiles *files, const uint8_t *data, size_t size) {
+    files->make_folder(files->context, "/.nuno");
+    DockFile *f = files->open(files->context, UPDATE_PATH, true);
+    TEST_ASSERT_TRUE(f && files->write(f, data, size) && files->close(f));
+}
+static bool there(const DockFiles *files, const char *path) { return files->exists(files->context, path); }
+
+static void test_new_firmware(void) {
+    static uint8_t file[40000 + 16];
+    const UpdateFlash flash = { .running = s_flash[0], .spare = s_flash[1], .capacity = HALF, .erase = erase_half, .write = write_half };
+    const uint32_t size = 40000u - 40000u % 128u, vectors[2] = { 0x20270000u, 0x08001235u };
+    DockFiles files;
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&s_card, &s_player.bot));
+    TEST_ASSERT_TRUE(FatFiles_Mount(&s_card, &files));
+    memset(s_flash, 0x5A, sizeof(s_flash));
+    TEST_ASSERT_EQUAL(UPDATE_NONE, Update_Install(&files, &flash));
+
+    for (uint32_t i = 0; i < size; i++) file[i] = (uint8_t)(i * 7u + i / 256u);
+    memcpy(file, vectors, sizeof(vectors));
+    const uint32_t trailer[4] = { UPDATE_MAGIC, size, 1u, Crc32(0u, file, size) };
+    memcpy(file + size, trailer, sizeof(trailer));
+
+    put_file(&files, file, size + 16u); /* as it should be */
+    TEST_ASSERT_EQUAL(UPDATE_INSTALLED, Update_Install(&files, &flash));
+    TEST_ASSERT_EQUAL_MEMORY(file, s_flash[1], size);
+    TEST_ASSERT_FALSE(there(&files, UPDATE_PATH));
+
+    memcpy(s_flash[0], s_flash[1], HALF); /* now it runs; the same file once more */
+    memset(s_flash[1], 0x5A, HALF);
+    put_file(&files, file, size + 16u);
+    TEST_ASSERT_EQUAL(UPDATE_SAME, Update_Install(&files, &flash));
+    TEST_ASSERT_FALSE(there(&files, UPDATE_PATH));
+    TEST_ASSERT_EQUAL_HEX8(0x5A, s_flash[1][0]);
+
+    memset(s_flash[0], 0x5A, HALF);
+    s_break_at = 1280u; /* the flash did not take it: keep the file, change nothing */
+    put_file(&files, file, size + 16u);
+    TEST_ASSERT_EQUAL(UPDATE_FAILED, Update_Install(&files, &flash));
+    TEST_ASSERT_TRUE(there(&files, UPDATE_PATH));
+    s_break_at = 0u;
+
+    memset(s_flash[1], 0x5A, HALF); /* damaged, cut short, for something else, or no program: not even erased */
+    for (unsigned bad = 0; bad < 5u; bad++) {
+        static uint8_t wrong[sizeof(file)];
+        size_t length = size + 16u;
+        memcpy(wrong, file, sizeof(file));
+        if (bad == 0u) wrong[20000] ^= 4u;
+        if (bad == 1u) length -= 128u;
+        if (bad == 2u) wrong[size] = 'X';
+        if (bad == 3u) wrong[5] = 0xFFu; /* starts outside itself */
+        if (bad == 3u) { uint32_t sum = Crc32(0u, wrong, size); memcpy(wrong + size + 12u, &sum, 4u); }
+        if (bad == 4u) length = 10u;
+        put_file(&files, wrong, length);
+        TEST_ASSERT_EQUAL(UPDATE_BAD_FILE, Update_Install(&files, &flash));
+        TEST_ASSERT_FALSE(there(&files, UPDATE_PATH));
+        TEST_ASSERT_TRUE(there(&files, UPDATE_PATH ".bad"));
+        TEST_ASSERT_EQUAL_HEX8(0x5A, s_flash[1][0]);
+    }
+    TEST_ASSERT_TRUE(FatFiles_Unmount());
+}
+
+/* What pack_firmware.py made from the real build, if it is given. */
+static void test_the_built_firmware(void) {
+    const char *path = getenv("DOCK_BIN");
+    if (!path) TEST_IGNORE_MESSAGE("no DOCK_BIN");
+    static _Alignas(4) uint8_t file[2u << 20];
+    FILE *f = fopen(path, "rb");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t size = fread(file, 1, sizeof(file), f);
+    fclose(f);
+    const uint32_t *trailer = (const void *)(file + size - 16u);
+    TEST_ASSERT_EQUAL_HEX32(UPDATE_MAGIC, trailer[0]);
+    TEST_ASSERT_EQUAL(size - 16u, trailer[1]);
+    TEST_ASSERT_EQUAL_HEX32(Crc32(0u, file, size - 16u), trailer[3]);
+    TEST_ASSERT_EQUAL(0, (size - 16u) % UPDATE_BLOCK);
+}
+
+static void test_lights(void) {
+    static const DockMood moods[] = { MOOD_RESTING, MOOD_LOADING, MOOD_NEEDS_PLAYER, MOOD_COPYING, MOOD_REPAIRING, MOOD_DONE, MOOD_FAILED };
+    Light lights[LIGHTS];
+    for (unsigned m = 0; m < sizeof(moods) / sizeof(moods[0]); m++) {
+        unsigned most = 0;
+        for (uint32_t ms = 0; ms < 100000; ms += 7) {
+            DockView view = { .mood = moods[m], .permille = (uint16_t)(ms % 1001u) };
+            Lights_Draw(&view, ms, lights);
+            unsigned sum = 0;
+            for (unsigned i = 0; i < LIGHTS; i++) sum += lights[i].red + lights[i].green + lights[i].blue;
+            most = sum > most ? sum : most;
+        }
+        TEST_ASSERT_LESS_THAN(5 * 240, most); /* about 5 x 19 mA at most */
+        TEST_ASSERT_TRUE(moods[m] == MOOD_RESTING ? most == 0 : most > 30);
+    }
+    DockView view = { .mood = MOOD_COPYING, .permille = 600 };
+    Lights_Draw(&view, 1200, lights);
+    TEST_ASSERT_EQUAL(lights[0].red, lights[2].red);
+    TEST_ASSERT_GREATER_THAN(lights[3].red, lights[2].red);
+    TEST_ASSERT_EQUAL(0, lights[4].red);
+}
+
+int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    s_pcm = make_pcm(DISC);
+    s_image = malloc(CARD * 512u);
+    s_seen = malloc(READER_WINDOW * 4u);
+    UNITY_BEGIN();
+    RUN_TEST(test_player_first_then_disc);
+    RUN_TEST(test_disc_first_then_player);
+    RUN_TEST(test_one_disc_after_another);
+    RUN_TEST(test_taken_away_and_put_back);
+    RUN_TEST(test_the_button);
+    RUN_TEST(test_bad_cables);
+    RUN_TEST(test_other_things_in_the_way);
+    RUN_TEST(test_exfat);
+    RUN_TEST(test_new_firmware);
+    RUN_TEST(test_the_built_firmware);
+    RUN_TEST(test_lights);
+    int result = UNITY_END();
+    const char *keep = getenv("KEEP_CARD"); /* to let another system check the volume */
+    if (keep) {
+        setUp();
+        if (strstr(keep, "exfat")) format(FM_EXFAT);
+        s_here = true, put_disc_in(), live(8000);
+        FILE *file = fopen(keep, "wb");
+        fwrite(s_image, 1, CARD * 512u, file), fclose(file);
+    }
+    free(s_pcm), free(s_image), free(s_seen);
+    return result;
+}
