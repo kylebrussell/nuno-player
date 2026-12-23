@@ -12,23 +12,28 @@
  *
  *   PRODUCER  - fill_buffer(), reached from the audio-task / DMA-complete
  *               path (in the sim: whoever calls AudioBuffer_Done()). It is the
- *               SOLE writer of data[], valid_frames[], end_of_stream and the
- *               buffer state. It only ever writes the *inactive* index.
+ *               SOLE writer of the blocks' data, end_of_stream and the buffer
+ *               state. It only ever writes blocks the consumer has given back.
  *   CONSUMER  - the audio output callback / future DMA ISR. In the sim this is
  *               the SDL audio thread, which calls AudioBuffer_GetBuffer() to
  *               read the *active* index, then AudioBuffer_Done() to advance.
  *
  * Synchronisation is lock-free (no blocking in the consumer path). The shared
  * scalars that cross the producer/consumer boundary - 'active', the per-index
- * 'valid_frames', 'end_of_stream' and 'state' - are C11 atomics. The publishing
- * store of 'active' in AudioBuffer_Done() uses release ordering and the
- * matching load in AudioBuffer_GetBuffer() uses acquire ordering, so a buffer's
- * data[] writes are guaranteed visible before the index that exposes them.
+ * 'valid_frames', 'end_of_stream' and 'state' - are C11 atomics. A block changes
+ * hands through its 'valid_frames': the consumer sets it to zero when it gives
+ * the block back, and the producer stores the new count (release ordering) once
+ * the data is written; AudioBuffer_Done() does not move on to a block (acquire
+ * ordering) before that. If the producer is late, Done() returns false, the
+ * consumer plays silence and asks again.
  *
- * Single-writer-per-index is the load-bearing invariant: the producer fills the
- * just-consumed (inactive) buffer while the consumer drains the other, so the
- * raw data[] arrays never need per-sample atomics. Preserve that if you add a
- * second producer.
+ * Single-writer-per-index is the load-bearing invariant: the producer fills
+ * just-consumed (inactive) blocks while the consumer drains another, so the
+ * sample data never needs per-sample atomics. Preserve that if you add a second
+ * producer.
+ *
+ * There are two blocks at up to 48 kHz and more above, so that the time in hand
+ * does not shrink (see audio_buffer.c).
  *
  * The volume target (AudioBuffer_SetVolume) may be set from a control thread
  * different from the producer; it is an atomic scalar read by the producer.
@@ -40,7 +45,7 @@ typedef struct FormatDecoder FormatDecoder;
 #define AUDIO_OUT_CHANNELS 2U
 #define AUDIO_BUFFER_SIZE 4096U
 #define AUDIO_BUFFER_FRAMES (AUDIO_BUFFER_SIZE / AUDIO_OUT_CHANNELS)
-#define AUDIO_BUFFER_BYTES (AUDIO_BUFFER_SIZE * sizeof(uint16_t))
+#define AUDIO_BUFFER_BYTES (AUDIO_BUFFER_SIZE * sizeof(int32_t))
 #define AUDIO_BUFFER_LOW_WATER_MARK (AUDIO_BUFFER_FRAMES / 4U)
 
 typedef enum {
@@ -68,8 +73,12 @@ bool AudioBuffer_Init(void);
 void AudioBuffer_Cleanup(void);
 
 bool AudioBuffer_StartPlayback(void);
-uint16_t *AudioBuffer_GetBuffer(void);
 
+/* The active block: interleaved stereo, left-justified in 32 bits. */
+int32_t *AudioBuffer_GetBuffer(void);
+
+/* Move on to the next block. False at the end of the stream, or if the next
+ * block is not ready yet: play silence and try again. */
 bool AudioBuffer_Done(void);
 void AudioBuffer_HalfDone(void);
 bool AudioBuffer_ProcessComplete(void);
@@ -171,9 +180,9 @@ uint32_t AudioBuffer_GetTrackSeconds(void);
  * Software master volume
  *
  * Gain is applied by the producer (fill_buffer) as float frames are converted
- * to interleaved S16. The target is set as a 0..100 percentage and mapped
+ * to 32-bit samples. The target is set as a 0..100 percentage and mapped
  * through a mild perceptual (quadratic) curve: gain = (percent/100)^2. 100%
- * is bit-exact passthrough so the default does not regress output. The target
+ * is bit-exact passthrough for sources of up to 24 bits. The target
  * is an atomic scalar so it may be set from a thread other than the producer;
  * the producer ramps the applied gain toward the target across each block to
  * avoid zipper noise on abrupt changes.
@@ -214,20 +223,20 @@ bool AudioBuffer_ConsumeTrackChanged(void);
  * Crossfade is an opt-in extension of the gapless machinery. When enabled and
  * the active decoder hits EOF, instead of an instant decoder swap the producer
  * overlap-mixes the TAIL of the outgoing track (the last `fade` frames it
- * already emitted, kept in a small producer-local ring) with the HEAD of the
+ * already emitted, kept in a producer-local ring) with the HEAD of the
  * incoming track decoded from the next-track provider. The outgoing tail is
  * faded out and the incoming head faded in over the fade window using an
  * equal-power (cos/sin) curve, which keeps the summed energy roughly constant
  * and avoids the mid-fade loudness dip a linear fade produces.
  *
  * Set the fade length in frames (at the output sample rate). 0 disables
- * crossfade and restores the exact hard-cut gapless behaviour. The value is an
- * atomic scalar so it may be set from a thread other than the producer; the
- * producer snapshots it when a transition begins. The mixing, the second
- * decoder and the tail ring are all producer-local, so no extra locking is
- * needed beyond the existing single-writer-per-index invariant.
+ * crossfade and restores the exact hard-cut gapless behaviour. The ring takes
+ * four bytes per frame from the heap for as long as a length is set; if there is
+ * no room for it, crossfade is switched off and false is returned. Like
+ * AudioBuffer_SetDecoder(), this must not run at the same time as the producer:
+ * hold AudioTask_Lock().
  * -------------------------------------------------------------------------- */
-void AudioBuffer_SetCrossfadeFrames(uint32_t frames);
+bool AudioBuffer_SetCrossfadeFrames(uint32_t frames);
 uint32_t AudioBuffer_GetCrossfadeFrames(void);
 
 #endif /* NUNO_AUDIO_BUFFER_H */

@@ -30,7 +30,9 @@ enum AudioFormatType {
     AUDIO_FORMAT_FLAC,
     AUDIO_FORMAT_WAV,
     AUDIO_FORMAT_AAC,
-    AUDIO_FORMAT_OGG
+    AUDIO_FORMAT_OGG,
+    AUDIO_FORMAT_AIFF,
+    AUDIO_FORMAT_ALAC
 };
 
 /**
@@ -137,7 +139,8 @@ FormatDecoder* format_decoder_create(void);
 bool format_decoder_open(FormatDecoder* decoder, const char* filepath);
 
 /**
- * Reads decoded audio frames
+ * Reads decoded audio frames. Full scale is -1..1, but lossy formats and a gain
+ * can go beyond it.
  * @param decoder The decoder instance
  * @param buffer Output buffer for decoded audio
  * @param frames Number of frames to read
@@ -155,9 +158,24 @@ void format_decoder_seek(FormatDecoder* decoder, size_t frame_position);
 /**
  * @brief Get the position of the next frame to be read
  * @param decoder Pointer to the decoder instance
- * @return Frames from the start of the track
+ * @return Frames from the start of the track, at the output rate
  */
 size_t format_decoder_get_position(const FormatDecoder* decoder);
+
+/**
+ * @brief Get the length of the track
+ * @param decoder Pointer to the decoder instance
+ * @return Frames at the output rate, 0 if unknown. Estimated for MP3 files
+ *         whose encoder did not write it down.
+ */
+uint64_t format_decoder_get_length(const FormatDecoder* decoder);
+
+/**
+ * @brief Set the gain that format_decoder_read() applies, e.g. ReplayGain
+ * @param decoder Pointer to the decoder instance
+ * @param linear Factor for every sample; 1.0 leaves them untouched
+ */
+void format_decoder_set_gain(FormatDecoder* decoder, float linear);
 
 /**
  * Closes the currently opened audio file
@@ -179,7 +197,8 @@ void format_decoder_destroy(FormatDecoder* decoder);
 uint32_t format_decoder_get_channels(const FormatDecoder* decoder);
 
 /**
- * Gets the sample rate of the audio file
+ * Gets the rate that the audio is delivered at: the file's own, or a multiple
+ * of it if the DAC cannot run that slowly (22.05 kHz becomes 44.1 kHz)
  * @param decoder The decoder instance
  * @return Sample rate in Hz, 0 if no file is loaded
  */
