@@ -41,7 +41,7 @@ The player shows how far the copy is:
 | Press | open the tray, or stop copying |
 | Hold | copy the disc again, even if it's on the player |
 
-Lifting the player off in the middle does no harm. Put the player and the disc back, and the dock carries on with the song it was at.
+Wait for green before lifting the player off. If the player comes loose, put it and the disc back. The dock checks the saved tracks and carries on from the interrupted song. If the player reports a save or eject error, leave it docked and hold the button to retry.
 
 ## How good are the copies?
 
@@ -50,9 +50,12 @@ The dock writes FLAC, which keeps every bit of the CD. The hard part is getting 
 - Every sector is read twice, in separate passes, and has to come out the same. The drive's own error flags count too.
 - Places that differ or are flagged get read again, up to 20 times, until enough readings agree.
 - Each drive model starts reading a little early or late. The dock corrects that for the drives it knows, so the copy is exact to the sample.
-- What still can't be read is marked. The player, the log and the software on your computer all tell you which song has a problem, and how much of it.
+- The dock fills small gaps it can't read with silence. The player warns about damage, and the log and desktop software show which songs are affected. The warning stays with a song when you resume a copy.
+- If the drive refuses audio commands or an entire song is unreadable, the dock stops and keeps any previous copy of that song. Try cleaning the disc or using another drive.
 
 Each song gets its names, its number and its loudness, so Sound Check works. The log of every disc is in `.nuno/rips` on the card, with checksums.
+
+If another disc already uses one of the filenames, the dock tries a numbered album folder. A copy that has already saved songs in a folder stops if another file blocks the next song. Move the conflicting file with a computer before trying again.
 
 It doesn't compare your copy with other people's through AccurateRip. That service [needs an agreement first](http://www.accuraterip.com/3rdparty-access.htm). The log has the checksums it uses, in case you get one.
 
@@ -101,7 +104,7 @@ mkdir -p /tmp/card && ./build-dock/nuno-rip --scratch 60 40 demo /tmp/card
 ./build-dock/nuno-rip --pace 20 --status /tmp/rip.status --tracks 5 --cd-text "Some Artist" "Some Album" demo /tmp/card
 ```
 
-The firmware needs the same tools as the [player's](../README.md#firmware):
+The firmware needs the same tools as the [player's](../README.md#firmware).
 
 ```bash
 git submodule update --init --depth 1 external/stm32u5xx_hal_driver external/cmsis_device_u5 external/cmsis_core external/FreeRTOS external/fatfs external/tinyusb
@@ -109,7 +112,9 @@ cmake -S dock -B build-dock-fw -G Ninja -DBUILD_SIM=OFF
 cmake --build build-dock-fw
 ```
 
-Flash `nuno-dock.elf` through J6 the first time. After that the player can carry updates: run `python3 dock/tools/nuno_discs.py firmware build-dock-fw/dock.bin`, then put the player on the dock. The dock checks the file, keeps its old firmware, and goes back to it if the new one fails to start three times.
+With TinyUSB checked out, the simulator tests also check the dock's USB host FIFO layout. To test the actual firmware image, run `DOCK_BIN="$PWD/build-dock-fw/dock.bin" ctest --test-dir build-dock --output-on-failure`.
+
+Flash `nuno-dock.elf` through J6 the first time. For later updates, run `python3 dock/tools/nuno_discs.py firmware build-dock-fw/dock.bin`, then put the player on the dock. The dock checks the file and its starting addresses before erasing the spare half of flash. It keeps the old firmware and switches back after three unsuccessful starts that reach the trial check. A power cut clears the counter. A failure before that check may require reflashing through J6.
 
 ## What isn't certain
 

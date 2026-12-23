@@ -7,7 +7,9 @@
 #define TRAILER   16u
 #define SMALLEST  1024u
 #define RAM_START 0x20000000u
-#define RAM_END   0x20280000u
+/* STM32U5A5xx_FLASH.ld places _estack just beyond the 2496 KiB of contiguous
+ * SRAM. SRAM4 lives separately at 0x28000000. */
+#define RAM_END   (RAM_START + 2496u * 1024u)
 #define ROM_START 0x08000000u
 
 typedef struct {

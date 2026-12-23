@@ -6,6 +6,7 @@
 #include "unity.h"
 #include "update.h"
 #include "checksum.h"
+#include "../firmware/cradle.h"
 
 #include "ff.h"
 #include "FLAC/stream_decoder.h"
@@ -41,6 +42,7 @@ static DockButton button(void *c) { (void)c; DockButton b = s_button; s_button =
 static void show(void *c, const DockView *view) {
     (void)c;
     s_view = *view;
+    if (view->mood == MOOD_COPYING || view->mood == MOOD_REPAIRING) TEST_ASSERT_FALSE(s_fast);
     if (s_press_at && view->mood == MOOD_COPYING && view->permille >= s_press_at) s_button = BUTTON_PRESS, s_press_at = 0;
 }
 static MmcDrive *cd_drive(void *c) { (void)c; return s_cd.gone ? NULL : &s_mmc; }
@@ -171,6 +173,7 @@ static void test_player_first_then_disc(void) {
     TEST_ASSERT_TRUE(s_player.ejected);
     TEST_ASSERT_TRUE(s_fast);
     TEST_ASSERT_GREATER_THAN(10, s_player.told);
+    TEST_ASSERT_EQUAL(RIP_STAGE_FINISHING, s_player.stage_at_eject);
     TEST_ASSERT_EQUAL(RIP_STAGE_DONE, s_player.status.stage);
     TEST_ASSERT_EQUAL_STRING("Test Disc", s_player.status.album);
     check_card();
@@ -195,6 +198,8 @@ static void test_one_disc_after_another(void) {
     put_disc_in(); /* the same one again */
     live(8000);
     TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, s_dock.result);
+    TEST_ASSERT_EQUAL(RIP_STAGE_FINISHING, s_player.stage_at_eject);
+    TEST_ASSERT_EQUAL(RIP_STAGE_ALREADY, s_player.status.stage);
     TEST_ASSERT_TRUE(s_drive.open);
     TEST_ASSERT_LESS_THAN(written + 200u, s_player.written);
     put_disc_in();
@@ -203,6 +208,29 @@ static void test_one_disc_after_another(void) {
     live(20000);
     TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
     check_card();
+}
+
+static void test_case_only_rerip_on_fat(void) {
+    static const char *const upper[] = { "ONE", "TWO", "THREE" };
+    for (unsigned exfat = 0; exfat <= 1; exfat++) {
+        if (exfat) {
+            tearDown();
+            setUp();
+            format(FM_EXFAT);
+        }
+        s_here = true;
+        put_disc_in();
+        live(8000);
+        TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+        s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Test Disc", "Someone", upper, NULL, 3);
+        put_disc_in();
+        live(600);
+        s_button = BUTTON_HOLD;
+        live(20000);
+        TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+        TEST_ASSERT_EQUAL_STRING("/Music/Someone/Test Disc/02 TWO.flac", s_dock.ripper.track[1].path);
+        check_card(); /* open each file under its original spelling and decode it */
+    }
 }
 
 static void test_taken_away_and_put_back(void) {
@@ -217,6 +245,113 @@ static void test_taken_away_and_put_back(void) {
     live(15000);
     TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
     check_card();
+}
+
+static void test_cradle_power_during_blocked_read(void) {
+    Cradle cradle = {0};
+    /* The session cannot withdraw its request while it waits for the CD. */
+    for (unsigned i = 0; i < 14; i++) Cradle_Sample(&cradle, 410u);
+    TEST_ASSERT_FALSE(Cradle_Power(&cradle, true, false));
+    Cradle_Sample(&cradle, 410u);
+    TEST_ASSERT_TRUE(Cradle_Power(&cradle, true, false));
+    TEST_ASSERT_FALSE(Cradle_Power(&cradle, false, false));
+    TEST_ASSERT_FALSE(Cradle_Power(&cradle, true, true));
+    Cradle_Sample(&cradle, 3300u);
+    Cradle_Sample(&cradle, 3300u);
+    TEST_ASSERT_TRUE(Cradle_Power(&cradle, true, false));
+    Cradle_Sample(&cradle, 3300u);
+    TEST_ASSERT_FALSE(Cradle_Power(&cradle, true, false));
+}
+
+static void test_taken_away_during_power_cycle(void) {
+    s_here = true;
+    live(3000);
+    TEST_ASSERT_TRUE(s_dock.given_back);
+    put_disc_in();
+    s_leave_at = now_ms(NULL) + 600u; /* after the disc check, before power comes back */
+    live(2000);
+    TEST_ASSERT_EQUAL(1, s_cycles);
+    TEST_ASSERT_FALSE(s_power);
+    TEST_ASSERT_FALSE(s_fast);
+    TEST_ASSERT_EQUAL(MOOD_NEEDS_PLAYER, s_view.mood);
+}
+
+static void test_charge_follows_supply(void) {
+    Cradle cradle = {0};
+    s_here = true;
+    /* No high offer until the supply is confirmed, even at cold start. */
+    for (unsigned i = 0; i < 4; i++) {
+        s_weak = !atomic_load(&cradle.enough_power);
+        live(500);
+        TEST_ASSERT_FALSE(s_fast);
+        Cradle_Supply(&cradle, true);
+    }
+    s_weak = !atomic_load(&cradle.enough_power);
+    live(500);
+    TEST_ASSERT_TRUE(s_fast);
+    Cradle_Supply(&cradle, false);
+    s_weak = !atomic_load(&cradle.enough_power);
+    live(100);
+    TEST_ASSERT_FALSE(s_fast);
+    TEST_ASSERT_TRUE(s_view.weak_power);
+    TEST_ASSERT_EQUAL(1, s_cycles);
+}
+
+static void test_drive_cannot_read_audio(void) {
+    s_here = true;
+    s_drive.refuse_audio = true;
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_UNREADABLE, s_dock.result);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_player.status.stage);
+    TEST_ASSERT_FALSE(s_drive.open);
+    TEST_ASSERT_TRUE(s_player.ejected);
+    s_drive.refuse_audio = false;
+    s_button = BUTTON_PRESS;
+    live(1000);
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+    check_card();
+}
+
+static void test_final_flush_failed(void) {
+    s_here = true;
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+    /* The same disc needs no writes, so its only flush is the last one. */
+    put_disc_in();
+    s_player.fail_flushes = 3;
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, s_dock.result);
+    TEST_ASSERT_EQUAL(RIP_STAGE_FINISHING, s_player.stage_at_eject);
+    TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_player.status.stage);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_TRUE(s_dock.given_back && s_player.ejected);
+    TEST_ASSERT_FALSE(s_drive.open);
+}
+
+static void test_player_refuses_eject(void) {
+    s_here = true;
+    s_player.busy_ejects = 100;
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, s_dock.result);
+    TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_player.status.stage);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_FALSE(s_dock.given_back);
+    TEST_ASSERT_FALSE(s_player.ejected);
+    TEST_ASSERT_FALSE(s_drive.open);
+    s_player.busy_ejects = 0;
+    live(1000);
+    TEST_ASSERT_TRUE(s_dock.given_back && s_player.ejected);
+    TEST_ASSERT_FALSE(s_drive.open);
+    s_button = BUTTON_HOLD;
+    live(15000);
+    TEST_ASSERT_EQUAL(RIP_STAGE_DONE, s_player.status.stage);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
 }
 
 static void test_the_button(void) {
@@ -373,6 +508,19 @@ static void test_new_firmware(void) {
     s_break_at = 0u;
 
     memset(s_flash[1], 0x5A, HALF); /* damaged, cut short, for something else, or no program: not even erased */
+    /* _estack = 0x20270000 above was accepted. A stack outside contiguous
+     * RAM must fail even if the checksum is valid. */
+    const uint32_t bad_stacks[] = { 0x20000000u, 0x2026FFFFu, 0x20270004u, 0x20280000u, 0x28000000u };
+    for (unsigned i = 0; i < sizeof(bad_stacks) / sizeof(bad_stacks[0]); i++) {
+        memcpy(file, &bad_stacks[i], 4u);
+        uint32_t sum = Crc32(0u, file, size);
+        memcpy(file + size + 12u, &sum, 4u);
+        put_file(&files, file, size + 16u);
+        TEST_ASSERT_EQUAL(UPDATE_BAD_FILE, Update_Install(&files, &flash));
+        TEST_ASSERT_EQUAL_HEX8(0x5A, s_flash[1][0]);
+    }
+    memcpy(file, vectors, sizeof(vectors));
+    memcpy(file + size, trailer, sizeof(trailer));
     for (unsigned bad = 0; bad < 5u; bad++) {
         static uint8_t wrong[sizeof(file)];
         size_t length = size + 16u;
@@ -401,6 +549,10 @@ static void test_the_built_firmware(void) {
     TEST_ASSERT_NOT_NULL(f);
     size_t size = fread(file, 1, sizeof(file), f);
     fclose(f);
+    TEST_ASSERT_TRUE(size >= 16u + 8u);
+    uint32_t initial_stack;
+    memcpy(&initial_stack, file, sizeof(initial_stack));
+    TEST_ASSERT_EQUAL_HEX32(0x20270000u, initial_stack);
     const uint32_t *trailer = (const void *)(file + size - 16u);
     TEST_ASSERT_EQUAL_HEX32(UPDATE_MAGIC, trailer[0]);
     TEST_ASSERT_EQUAL(size - 16u, trailer[1]);
@@ -439,7 +591,14 @@ int main(void) {
     RUN_TEST(test_player_first_then_disc);
     RUN_TEST(test_disc_first_then_player);
     RUN_TEST(test_one_disc_after_another);
+    RUN_TEST(test_case_only_rerip_on_fat);
     RUN_TEST(test_taken_away_and_put_back);
+    RUN_TEST(test_cradle_power_during_blocked_read);
+    RUN_TEST(test_taken_away_during_power_cycle);
+    RUN_TEST(test_charge_follows_supply);
+    RUN_TEST(test_drive_cannot_read_audio);
+    RUN_TEST(test_final_flush_failed);
+    RUN_TEST(test_player_refuses_eject);
     RUN_TEST(test_the_button);
     RUN_TEST(test_bad_cables);
     RUN_TEST(test_other_things_in_the_way);

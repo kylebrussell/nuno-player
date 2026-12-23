@@ -42,6 +42,7 @@ typedef struct {
     bool handled;              /* the disc in the tray has had its turn */
     bool again;                /* copy it even if it is there already */
     bool player;               /* in the cradle, with power */
+    bool fast;                 /* currently offering 1.5 A */
     bool given_back;           /* the player has its card again */
     bool looked;               /* for an update, since the player was put here */
     uint32_t asked_at;         /* when the player was last asked for its card */

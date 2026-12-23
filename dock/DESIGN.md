@@ -127,8 +127,18 @@ Both power switches are off until the firmware turns them on (pull-downs on the 
 | `/.nuno/dock.ini` | settings |
 | `/.nuno/dock.bin` | new dock firmware, if any |
 
+The dock checks the disc ID and track number in a FLAC before reusing or replacing it.
+During a forced copy, a `previous` log entry keeps the old filename until the new track is saved.
+Only `track` entries are complete. Each `spot` line records a damaged range in sectors relative to
+the start of that track. The total of doubtful sectors includes those lost entirely.
+
 ## What the dock tells the player
 
 The player's USB drive accepts one extra SCSI command: `0xC1`, 512 bytes out, laid out as `RipStatus` in
 `include/nuno/rip_status.h`. The player shows it in place of "Connected". Other drives never get it: the
 dock checks for `nuno` in the drive's INQUIRY answer first.
+
+The dock reports “Finishing” while it flushes and ejects the card. It sends the result over the
+same USB connection after eject. The player clears that result when a new host configures the drive.
+On a transfer timeout, the dock resets the USB host and hub before returning the buffer to the caller.
+Both devices then enumerate again.

@@ -1,5 +1,6 @@
 #include "front.h"
 
+#include "cradle.h"
 #include "pins.h"
 
 #include "nuno/board_config.h" /* the watchdog, shared with the player */
@@ -91,7 +92,7 @@ static uint32_t read_millivolts(uint32_t channel) {
 #define ENOUGH_MW         13000u      /* a drive spinning up, a player charging slowly, and this board */
 
 static I2C_HandleTypeDef s_i2c;
-static atomic_bool s_weak;
+static Cradle s_cradle;
 
 static bool start_i2c(void) {
     __HAL_RCC_I2C1_CLK_ENABLE();
@@ -124,17 +125,15 @@ static uint32_t offered_milliwatts(void) {
 }
 
 static void check_power(void) {
-    static uint8_t poor;
     uint32_t offered = offered_milliwatts();
     uint32_t input = read_millivolts(ADC_CHANNEL_5) * 1169u / 169u; /* 100k over 16.9k */
     /* An unknown chip may still have got 9 V. If the 5 V rail sags, believe that. */
     bool enough = (offered != 0u ? offered >= ENOUGH_MW : input > 8000u) && !is_low(PIN_PG_5V);
-    poor = enough ? 0u : poor < 4u ? (uint8_t)(poor + 1u) : poor;
-    atomic_store(&s_weak, poor >= 4u);
+    Cradle_Supply(&s_cradle, enough);
 }
 
 bool Front_WeakPower(void) {
-    return atomic_load(&s_weak);
+    return !atomic_load(&s_cradle.enough_power);
 }
 
 /* --- The two switched outputs ----------------------------------------- */
@@ -151,9 +150,26 @@ typedef struct {
 } Outlet;
 
 static Outlet s_drive, s_player;
+static bool s_fast_wanted, s_fast_offered; /* guarded by the same critical section as apply() */
+
+/* Through a resistor each: 36k alone offers the USB default, with 18k beside it 1.5 A. */
+static void advertise_fast(bool on) {
+    HAL_GPIO_WritePin(PIN_CC_1A5, GPIO_PIN_SET);
+    Pin_Setup(PIN_CC_1A5, on ? GPIO_MODE_OUTPUT_PP : GPIO_MODE_ANALOG, GPIO_NOPULL, GPIO_SPEED_FREQ_LOW, 0u);
+    s_fast_offered = on;
+}
 
 static void apply(Outlet *outlet) {
-    bool on = atomic_load(&outlet->wanted) && !atomic_load(&outlet->resting);
+    /* Gate both the session's requests and the front task's periodic writes.
+     * A CD read may keep the session busy long after the player has left. */
+    bool wanted = atomic_load(&outlet->wanted), resting = atomic_load(&outlet->resting);
+    bool on = outlet == &s_player ? Cradle_Power(&s_cradle, wanted, resting) : wanted && !resting;
+    if (outlet == &s_player) {
+        bool fast = on && s_fast_wanted && !Front_WeakPower();
+        if (fast != s_fast_offered) {
+            advertise_fast(fast);
+        }
+    }
     HAL_GPIO_WritePin(outlet->port, (uint16_t)outlet->pin, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
@@ -189,37 +205,17 @@ bool Front_DrivePowered(void) {
     return atomic_load(&s_drive.wanted) && !atomic_load(&s_drive.resting);
 }
 
-/* Through a resistor each: 36k alone offers the USB default, with 18k beside it 1.5 A. */
 void Front_PlayerFastCharge(bool on) {
-    HAL_GPIO_WritePin(PIN_CC_1A5, GPIO_PIN_SET);
-    Pin_Setup(PIN_CC_1A5, on ? GPIO_MODE_OUTPUT_PP : GPIO_MODE_ANALOG, GPIO_NOPULL, GPIO_SPEED_FREQ_LOW, 0u);
+    taskENTER_CRITICAL();
+    s_fast_wanted = on;
+    apply(&s_player);
+    taskEXIT_CRITICAL();
 }
 
 /* --- Cradle ----------------------------------------------------------- */
 
-/* The player's 5.1k pulls the line to 0.41 V, or 0.98 V with the higher offer. Empty,
- * it is at 3.3 V. */
-#define HERE_FROM_MV  200u
-#define HERE_TO_MV    1600u
-#define ARRIVE_STEPS  15u  /* let the plug go home first */
-#define LEAVE_STEPS   3u
-
-static atomic_bool s_here;
-
-static void check_cradle(void) {
-    static uint8_t steps;
-    uint32_t mv = read_millivolts(ADC_CHANNEL_6);
-    bool seen = mv >= HERE_FROM_MV && mv <= HERE_TO_MV;
-    if (seen == atomic_load(&s_here)) {
-        steps = 0u;
-    } else if (++steps >= (seen ? ARRIVE_STEPS : LEAVE_STEPS)) {
-        steps = 0u;
-        atomic_store(&s_here, seen);
-    }
-}
-
 bool Front_PlayerHere(void) {
-    return atomic_load(&s_here) && !atomic_load(&s_player.resting);
+    return atomic_load(&s_cradle.attached) && !atomic_load(&s_player.resting);
 }
 
 /* --- Button ----------------------------------------------------------- */
@@ -336,7 +332,7 @@ static void front_task(void *parameters) {
             Board_FeedWatchdog();
         }
         check_button();
-        check_cradle();
+        Cradle_Sample(&s_cradle, read_millivolts(ADC_CHANNEL_6));
         watch(&s_drive);
         watch(&s_player);
         if (step % POWER_EVERY == 0u) {
@@ -358,7 +354,7 @@ bool Front_Start(void) {
     output(PIN_DRIVE_EN);
     output(PIN_PLAYER_EN);
     output(PIN_HUB_RESET_N);
-    Front_PlayerFastCharge(false);
+    advertise_fast(false);
     Pin_Setup(PIN_DRIVE_FAULT_N, GPIO_MODE_INPUT, GPIO_NOPULL, GPIO_SPEED_FREQ_LOW, 0u);
     Pin_Setup(PIN_PLAYER_FAULT_N, GPIO_MODE_INPUT, GPIO_NOPULL, GPIO_SPEED_FREQ_LOW, 0u);
     Pin_Setup(PIN_PG_5V, GPIO_MODE_INPUT, GPIO_NOPULL, GPIO_SPEED_FREQ_LOW, 0u);
