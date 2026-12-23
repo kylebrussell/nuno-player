@@ -77,3 +77,10 @@ foreach(_test test_disc test_dock test_reader test_ripper)
   add_test(NAME ${_test} COMMAND ${_test})
 endforeach()
 add_test(NAME test_ripper_faults COMMAND test_ripper faults)
+
+find_package(Python3 3.9 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME test_nuno_discs COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nuno_discs.py")
+  set_tests_properties(test_nuno_discs PROPERTIES
+    ENVIRONMENT "NUNO_RIP=$<TARGET_FILE:nuno-rip>;TEST_DISC=$<TARGET_FILE:test_disc>")
+endif()
