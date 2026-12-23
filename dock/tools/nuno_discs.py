@@ -99,7 +99,7 @@ class Desk:
             "id": disc.id, "artist": disc.artist, "album": disc.album, "named": disc.named, "complete": disc.complete,
             "cover": f"{cover.stat().st_mtime_ns:x}" if cover else None, "drive": disc.drive, "check": disc.check,
             "offset": disc.offset, "songs": len(disc.tracks), "seconds": sum(t[1] for t in disc.tracks) // 75,
-            "reread": sum(t[2] for t in disc.tracks), "doubtful": sum(t[3] + t[4] for t in disc.tracks),
+            "reread": sum(t[2] for t in disc.tracks), "doubtful": sum(t[3] for t in disc.tracks),  # includes lost sectors
             "looked": found is not None, "trouble": found if isinstance(found, str) else None,
             "found": [self.offer(c) for c in found] if isinstance(found, list) else []}
 
@@ -116,7 +116,7 @@ class Desk:
             names = disc.names()
             return {**self.describe(disc), "year": names.year, "genre": names.genre, "disc": names.disc, "discs": names.discs,
                     "tracks": [{"number": t[0], "title": title, "artist": artist, "seconds": t[1] // 75, "reread": t[2],
-                                "doubtful": t[3] + t[4]} for t, title, artist in zip(disc.tracks, names.titles, names.artists)]}
+                                "doubtful": t[3]} for t, title, artist in zip(disc.tracks, names.titles, names.artists)]}
 
     def look(self, disc_id, again=False) -> dict:
         disc = self.card().disc(disc_id)

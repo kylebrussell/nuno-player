@@ -137,6 +137,25 @@ class Files(Tested):
 
 
 class Discs(Tested):
+    def test_a_period_can_start_a_disc_id(self):
+        self.rip("--tracks", "3", "--seconds", "12")
+        logs = self.root / disc_card.LOGS
+        (logs / "._junk.txt").write_bytes(b"not a rip log")
+        discs = Card(self.root).discs()
+        self.assertEqual(len(discs), 1)
+        self.assertTrue(discs[0].id.startswith("."))
+        self.assertTrue(discs[0].complete)
+
+    def test_missing_sectors_are_already_in_the_damage_total(self):
+        self.rip("--tracks", "2", "--hole", "2", "75")
+        disc = self.disc()
+        doubtful, lost = disc.tracks[0][3:5]
+        self.assertGreater(lost, 0)
+        self.assertEqual(doubtful, lost)
+        desk = nuno_discs.Desk(self.root)
+        self.assertEqual(desk.state()["discs"][0]["doubtful"], doubtful)
+        self.assertEqual([t["doubtful"] for t in desk.open(disc.id)["tracks"]], [doubtful, 0])
+
     def test_reads_what_the_dock_wrote(self):
         self.rip("--tracks", "5", "--cd-text", "The Paper Lanterns", "Night Drive", "--scratch", "5", "6")
         disc = self.disc()
@@ -184,6 +203,37 @@ class Discs(Tested):
             disc.rename(same(len(disc.tracks)))
         self.assertEqual(sorted(p.name for p in (self.root / "Music/Same").iterdir()), ["Same", "Same (2)"])
         self.assertEqual(len({d.folder for d in Card(self.root).discs()}), 2)
+
+    def test_editing_titles_keeps_other_music_in_the_same_folder(self):
+        self.rip("--tracks", "2", "--cd-text", "A", "B")
+        disc = self.disc()
+        disc.set_cover(JPEG)
+        other = disc.place(disc.folder) / "02 New.flac"
+        other.write_bytes(b"somebody else's music")
+        other_cover = disc.place("/Music/A/B (2)/cover.jpg")
+        other_cover.parent.mkdir()
+        other_cover.write_bytes(b"somebody else's cover")
+        disc.rename(Names("A", "B", ["Harbour Lights", "New"]))
+        self.assertEqual(other.read_bytes(), b"somebody else's music")
+        self.assertEqual(other_cover.read_bytes(), b"somebody else's cover")
+        saved = self.disc()
+        self.assertEqual(saved.folder, "/Music/A/B (3)")
+        self.assertEqual(saved.cover().read_bytes(), JPEG)
+        self.assertEqual(saved.names().titles, ["Harbour Lights", "New"])
+
+    def test_no_free_folder_leaves_tags_and_log_untouched(self):
+        self.rip("--tracks", "2", "--cd-text", "A", "B")
+        disc = self.disc()
+        names = Names("A", "B", ["Changed", "New"])
+        originals = [disc.log] + [disc.place(t[5]) for t in disc.tracks]
+        before = [p.read_bytes() for p in originals]
+        for copy in range(1, 100):
+            target = disc.place(names.folder(copy)) / "02 New.flac"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"other")
+        self.assertRaises(CardError, disc.rename, names)
+        self.assertEqual([p.read_bytes() for p in originals], before)
+        self.assertEqual(target.read_bytes(), b"other")
 
     def test_interrupted_renaming_loses_nothing(self):
         real = os.replace

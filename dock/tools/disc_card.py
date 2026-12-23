@@ -263,19 +263,24 @@ class Disc:
             raise CardError("Some of its songs are gone from the card. Put the disc in again first.")
         titles = [t or f"Track {track[0]}" for t, track in zip(names.titles, self.tracks)]
         old = self.folder
-        mine = {self.place(t[5]) for t in self.tracks}
+        cover = self.cover()
         for copy in range(1, 100):
             folder = names.folder(copy)
             targets = [self.place(f"{folder}/{names.file(t[0], title)}") for t, title in zip(self.tracks, titles)]
-            if folder == old or not any(p.exists() and not any(_same(p, m) for m in mine) for p in targets):
-                break
+            # Even the current folder may contain music from another disc.
+            if any(_occupied(p, self.place(t[5])) for p, t in zip(targets, self.tracks)):
+                continue
+            if cover and _occupied(self.place(folder) / cover.name, cover):
+                continue
+            break
+        else:
+            raise CardError("All 99 folders with that album name are in use. Choose another name.")
         self.place(folder).mkdir(parents=True, exist_ok=True)
         for i, (track, title) in enumerate(zip(self.tracks, titles)):
             write_tags(self.place(track[5]), {
                 "TITLE": title, "ARTIST": names.artists[i] or names.artist, "ALBUM": names.album,
                 "ALBUMARTIST": names.artist, "DATE": names.year, "GENRE": names.genre,
                 "DISCNUMBER": str(names.disc or ""), "DISCTOTAL": str(names.discs or "")})
-        cover = self.cover()
         for track, target in zip(self.tracks, targets):
             before = self.place(track[5])
             if before != target:
@@ -309,8 +314,9 @@ class Disc:
             old.unlink()
 
 
-def _same(a: Path, b: Path) -> bool:
-    return b.exists() and os.path.samefile(a, b)
+def _occupied(target: Path, source: Path) -> bool:
+    """A case-only edit on a FAT card can point back to the original file."""
+    return target.exists() and not target.samefile(source)
 
 
 def _remove_if_empty(folder: Path):
@@ -329,7 +335,7 @@ class Card:
     def discs(self) -> list:
         found = []
         for log in sorted((self.root / LOGS).glob("*.txt")):
-            if log.name.startswith("."):
+            if not log.is_file():  # a valid MusicBrainz disc ID can start with a period
                 continue
             try:
                 found.append(Disc(self.root, log))
