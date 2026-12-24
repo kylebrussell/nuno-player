@@ -1265,6 +1265,45 @@ static void start_copy(bool forced) {
     }
 }
 
+/* With one less, the last tag becomes spare bytes that belong to none, as another program could leave them. */
+static void change_number_of_tags(const char *path, int by) {
+    uint8_t head[1024];
+    char full[2048];
+    snprintf(full, sizeof(full), "%s%s", s_card.root, path);
+    FILE *file = fopen(full, "r+b");
+    TEST_ASSERT_NOT_NULL_MESSAGE(file, full);
+    TEST_ASSERT_EQUAL_size_t(sizeof(head), fread(head, 1, sizeof(head), file));
+    TEST_ASSERT_EQUAL(4, head[42] & 0x7F); /* the tags come right after the stream information */
+    unsigned number = 46u + 4u + head[46];
+    TEST_ASSERT_EQUAL(12, head[number] + (by > 0));
+    fseek(file, (long)number, SEEK_SET);
+    fputc(head[number] + by, file);
+    fclose(file);
+}
+
+/* Some programs add a second block of tags, though there may only be one. */
+static void double_the_tags(const char *path) {
+    static uint8_t data[8u << 20];
+    char full[2048];
+    snprintf(full, sizeof(full), "%s%s", s_card.root, path);
+    FILE *file = fopen(full, "rb");
+    TEST_ASSERT_NOT_NULL_MESSAGE(file, full);
+    size_t size = fread(data, 1, sizeof(data), file);
+    fclose(file);
+    TEST_ASSERT_EQUAL(4, data[42]);
+    size_t block = 4u + ((size_t)data[43] << 16 | (size_t)data[44] << 8 | data[45]);
+    file = fopen(full, "wb");
+    fwrite(data, 1, 42u + block, file);
+    fwrite(data + 42u, 1, size - 42u, file);
+    TEST_ASSERT_EQUAL(0, fclose(file));
+}
+
+static void check_log_is_complete(void) {
+    char log[8192];
+    read_log_of_disc(log);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(log, "\ncomplete\n"), log);
+}
+
 /* Then the folder has the whole album without us, so there is nothing to do. Somebody who insisted on
  * a new copy, or does now, gets one in a folder of its own. Theirs is left alone either way. */
 static void check_beside_theirs(const char *album, bool insisted, const char *where) {
@@ -1373,6 +1412,153 @@ static void test_supplied_song_after_final_log_cut(void) {
     check_disc("/Music/Someone/Test Disc (2)");
 }
 
+/* Another program has been at a song of ours. That is no reason to stop, let alone to blame the card. */
+static void album_tags_of(const char *path, char out[64]) {
+    Heard heard = listen(path);
+    const char *gain = strstr(heard.tags, "REPLAYGAIN_ALBUM_GAIN="), *peak = strstr(heard.tags, "REPLAYGAIN_ALBUM_PEAK=");
+    TEST_ASSERT_TRUE(gain && peak);
+    snprintf(out, 64, "%.9s %.8s", gain + 22, peak + 22);
+    free(heard.pcm);
+}
+
+static unsigned s_edits;
+static DockFile *cut_before_an_edit(void *context, const char *path) {
+    if (strstr(path, ".flac") && s_ripper.status.stage == RIP_STAGE_FINISHING && s_edits-- == 0u) {
+        s_card.broken = true;
+        return NULL;
+    }
+    return PosixFiles(&s_card).edit(context, path);
+}
+
+static void test_tags_that_another_program_left(void) {
+    setUp();
+    stop_in_song(3, false);
+    change_number_of_tags(FIRST_SONG, -1);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_log_is_complete();
+    change_number_of_tags(FIRST_SONG, 1); /* the decoder doesn't like them either */
+    check_disc("/Music/Someone/Test Disc");
+
+    /* The same for a song that has to move, as the disc can't be read there any more. */
+    change_number_of_tags(FIRST_SONG, -1);
+    names_during_cut("New Disc", "One");
+    ruin(0, 0);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(true));
+    check_disc("/Music/Someone/New Disc");
+    check_log_is_complete();
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+
+    double_the_tags("/Music/Someone/New Disc/01 One.flac");
+    names_during_cut("Test Disc", "One");
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(true));
+    check_disc("/Music/Someone/Test Disc");
+    check_log_is_complete();
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+
+    /* The copy went on with it, so it is still ours after a cut in the last step. */
+    setUp();
+    stop_in_song(3, false);
+    change_number_of_tags(FIRST_SONG, -1);
+    s_edits = 3;
+    s_host.files.edit = cut_before_an_edit;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    restore_cut_card();
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_log_is_complete();
+
+    /* But a whole album that has changed since the cut is left alone. */
+    setUp();
+    s_edits = 3;
+    s_host.files.edit = cut_before_an_edit;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    restore_cut_card();
+    change_number_of_tags(FIRST_SONG, -1);
+    char before[64], after[64];
+    album_tags_of("/Music/Someone/Test Disc/04 Four.flac", before);
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    album_tags_of("/Music/Someone/Test Disc/04 Four.flac", after);
+    TEST_ASSERT_EQUAL_STRING(before, after);
+}
+
+static bool cut_after_song_three(void *context, const char *from, const char *to, bool replace) {
+    bool ok = PosixFiles(&s_card).rename(context, from, to, replace);
+    s_card.broken = s_card.broken || strstr(to, "/03 ") != NULL;
+    return ok;
+}
+
+/* Song three can't be read at first, and the copy is cut while it writes the album's gain, which goes by the
+ * other three. With the disc clean again, all four count. All this time the album is ours. */
+static void test_our_own_album_after_a_cut_while_tagging(void) {
+    static const char *const songs[] = { "/01 One.flac", "/02 Two.flac", "/03 Three.flac", "/04 Four.flac" };
+    int16_t *pcm = (int16_t *)(void *)(s_pcm + START[2] * 2352u);
+    size_t samples = (START[3] - START[2]) * 1176u;
+    char before[64], after[64], path[128];
+    int16_t *quiet = malloc(samples * 2u);
+    memcpy(quiet, pcm, samples * 2u);
+    for (size_t i = 0; i < samples; i++) pcm[i] = (int16_t)(pcm[i] < -16383 ? -32767 : pcm[i] > 16383 ? 32767 : 2 * pcm[i]);
+    for (unsigned edits = 0; edits <= 6; edits++) { /* two for each song */
+        for (unsigned twice = 0; twice < 2; twice++) {
+            setUp();
+            ruin(0, 2);
+            s_edits = edits;
+            s_host.files.edit = cut_before_an_edit;
+            TEST_ASSERT_EQUAL(edits < 6 ? RIP_CARD_FAILED : RIP_PARTLY, rip(false));
+            if (edits < 6) restore_cut_card();
+            else s_host.files = PosixFiles(&s_card);
+            album_tags_of(FIRST_SONG, before);
+            s_drive.scratches = 0;
+            if (twice) {
+                s_host.files.rename = cut_after_song_three;
+                TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+                restore_cut_card();
+            }
+            TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+            check_log_is_complete();
+            check_disc("/Music/Someone/Test Disc");
+            album_tags_of(FIRST_SONG, after);
+            if (edits >= 2) TEST_ASSERT_TRUE_MESSAGE(strcmp(before, after) != 0 && strcmp(before + 10, after + 10) != 0, after);
+            for (unsigned i = 1; i < 4; i++) {
+                snprintf(path, sizeof(path), "/Music/Someone/Test Disc%s", songs[i]);
+                album_tags_of(path, before);
+                TEST_ASSERT_EQUAL_STRING(after, before);
+            }
+        }
+    }
+    memcpy(pcm, quiet, samples * 2u);
+    free(quiet);
+}
+
+/* The copy is cut right before song one gets its name, so what is there later can't be ours. The log
+ * has to say so, because the next disc takes the temporary file away. */
+static void test_the_first_song_never_got_its_name(void) {
+    make_the_other_players_album("Test Disc");
+    for (unsigned kind = 0; kind < 4; kind++) {
+        bool forced = kind & 1u, other = kind & 2u;
+        setUp();
+        s_steps = 0;
+        s_cut_before = 2; /* the log, and then the song */
+        s_host.files.rename = rename_until_cut;
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+        restore_cut_card();
+        TEST_ASSERT_TRUE(s_host.files.exists(&s_card, LOG_FOLDER "/copying.tmp"));
+        TEST_ASSERT_FALSE(s_host.files.exists(&s_card, FIRST_SONG));
+        if (other) {
+            other_disc(true);
+            names_during_cut("Other", "This");
+            TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+            other_disc(false);
+            names_during_cut("Test Disc", "One");
+        }
+        copy_theirs_over("Test Disc", "01*");
+        TEST_ASSERT_EQUAL(RIP_DONE, rip(forced));
+        run_shell("cmp their_album/01* card_copied/Music/Someone/'Test Disc'/01*");
+        TEST_ASSERT_EQUAL(1, files_in("/Music/Someone/Test Disc"));
+        check_disc("/Music/Someone/Test Disc (2)");
+        TEST_ASSERT_EQUAL(other ? 3 : 2, files_in("/Music/Someone"));
+        check_log_is_complete();
+    }
+}
+
 static void test_force_before_first_checkpointed_song(void) {
     make_the_other_players_album("Test Disc");
     copy_theirs_over("Test Disc", "*");
@@ -1466,6 +1652,27 @@ static void test_the_album_is_copied_over_with_an_older_log(void) {
 }
 
 /* They have the song that we couldn't read, or the whole album on a card we have never seen. */
+/* The song that they added is in the way in the old folder, but the fresh copy doesn't go there. */
+static void test_a_stopped_fresh_copy_of_an_album_that_somebody_completed(void) {
+    make_the_other_players_album("Test Disc");
+    for (unsigned insist = 0; insist < 2; insist++) {
+        setUp();
+        ruin(0, 2);
+        TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+        copy_theirs_over("Test Disc", "03*");
+        ruin(1, 0); /* so the old copy of this one is kept */
+        stop_in_song(2, true);
+        TEST_ASSERT_EQUAL(RIP_PARTLY, rip(insist));
+        TEST_ASSERT_EQUAL(3, files_in("/Music/Someone/Test Disc (2)"));
+        s_drive.scratches = 0;
+        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        check_disc("/Music/Someone/Test Disc (2)");
+        check_log_is_complete();
+        TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
+        TEST_ASSERT_EQUAL(1, files_in("/Music/Someone/Test Disc"));
+        run_shell("cmp their_album/03* card_copied/Music/Someone/'Test Disc'/03*");
+    }
+}
 static void test_songs_that_somebody_added(void) {
     make_the_other_players_album("Test Disc");
     ruin(0, 1), ruin(1, 2);
@@ -2245,7 +2452,11 @@ int main(int count, char **arguments) {
         RUN_TEST(test_a_leftover_with_a_damaged_log);
         RUN_TEST(test_a_damaged_spot_in_the_log);
         RUN_TEST(test_the_end_of_a_line_that_is_too_long);
+    } else if (strcmp(s_part, "ours") == 0) {
+        RUN_TEST(test_tags_that_another_program_left);
+        RUN_TEST(test_our_own_album_after_a_cut_while_tagging);
     } else if (strcmp(s_part, "copied") == 0) {
+        RUN_TEST(test_the_first_song_never_got_its_name);
         RUN_TEST(test_failed_lookup_then_pending_song_supplied);
         RUN_TEST(test_an_unrelated_file_reuses_the_pending_file_id);
         RUN_TEST(test_manual_song_after_move_rollback);
@@ -2257,6 +2468,7 @@ int main(int count, char **arguments) {
         RUN_TEST(test_one_song_is_copied_over_a_stopped_copy);
         RUN_TEST(test_the_album_is_copied_over_with_an_older_log);
         RUN_TEST(test_songs_that_somebody_added);
+        RUN_TEST(test_a_stopped_fresh_copy_of_an_album_that_somebody_completed);
         RUN_TEST(test_the_album_is_copied_over_old_names);
         RUN_TEST(test_the_album_is_copied_over_before_a_kept_song_moves);
         RUN_TEST(test_the_album_is_copied_over_with_an_original_left);
