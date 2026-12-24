@@ -61,5 +61,8 @@ _fatfs_replace([=[
 		if ((dp->obj.stat & 4) || (dp->obj.sclust != 0 && dp->dptr >= dp->obj.objsize)) {	/* Has the directory been stretched, now or before a cut? */
 ]=])
 
+# What the dock needs to finish a rename that was cut short. The player only reads.
+string(APPEND _fatfs "\n#if !FF_FS_READONLY\n#include \"two_names.inc\"\n#endif\n")
+
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fatfs/ff.c" CONTENT "${_fatfs}" @ONLY)
 unset(_fatfs)
