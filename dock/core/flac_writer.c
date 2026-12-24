@@ -1,7 +1,9 @@
 #include "flac_writer.h"
 
 #include "checksum.h"
+#include "usb_drives.h"
 #include "FLAC/metadata.h"
+#include "private/crc.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -150,83 +152,114 @@ static bool read_exact(const DockFiles *files, DockFile *file, void *data, size_
     return files->read(file, data, size, &got) && got == size;
 }
 
-/* The vendor and each tag have a four-byte length. Keep the length and
- * name even for the two values the dock fills in at the end of a disc. */
-static bool crc_field(const DockFiles *files, DockFile *file, uint32_t *left, bool tag, FlacMetadataCrc *crc) {
+/* PatchTag edits the first match that fits in its buffer. Any later
+ * occurrences are fixed metadata, even when their spelling differs. */
+typedef struct {
+    uint64_t end; /* offset just past the comment block */
+    bool gain, peak;
+} AlbumFields;
+
+static MetadataResult crc_field(const DockFiles *files, DockFile *file, uint32_t *left, AlbumFields *seen, FlacMetadataCrc *crc) {
     uint8_t length[4];
-    if (*left < 4u || !read_exact(files, file, length, 4u)) return false;
+    if (*left < 4u) return METADATA_STRANGE;
+    if (!read_exact(files, file, length, 4u)) return METADATA_FAILED;
     uint32_t size = le32(length);
-    if (size > *left - 4u) return false;
+    if (size > *left - 4u) return METADATA_STRANGE;
     *left -= 4u + size;
     crc->fixed = Crc32(crc->fixed, length, 4u);
     uint32_t *value = &crc->fixed;
     for (uint32_t at = 0; at < size;) {
         char part[128];
         size_t n = size - at < sizeof(part) ? size - at : sizeof(part);
-        if (!read_exact(files, file, part, n)) return false;
+        if (!read_exact(files, file, part, n)) return METADATA_FAILED;
         const size_t key = sizeof("REPLAYGAIN_ALBUM_GAIN=") - 1u;
         size_t skip = 0;
-        if (tag && !at && n >= key) {
-            if (!strncasecmp(part, "REPLAYGAIN_ALBUM_GAIN=", key)) value = &crc->gain;
-            if (!strncasecmp(part, "REPLAYGAIN_ALBUM_PEAK=", key)) value = &crc->peak;
+        if (seen && !at && size <= TAG_ROOM && n >= key) {
+            if (!seen->gain && !strncasecmp(part, "REPLAYGAIN_ALBUM_GAIN=", key)) {
+                seen->gain = true;
+                value = &crc->gain;
+            } else if (!seen->peak && !strncasecmp(part, "REPLAYGAIN_ALBUM_PEAK=", key)) {
+                seen->peak = true;
+                value = &crc->peak;
+            }
             if (value != &crc->fixed) {
                 crc->fixed = Crc32(crc->fixed, part, key);
                 skip = key;
+                /* A song we keep in place can have its tags anywhere. */
+                size_t width = value == &crc->gain ? 9u : 8u;
+                uint64_t offset = seen->end - *left - size + key;
+                unsigned first = CARD_SECTOR - offset % CARD_SECTOR;
+                if (size == key + width && first < width) {
+                    FlacTagSplit *split = value == &crc->gain ? &crc->gain_split : &crc->peak_split;
+                    split->first = first;
+                    split->head = Crc32(0, part + key, first);
+                    split->tail = Crc32(0, part + key + first, width - first);
+                }
             }
         }
         *value = Crc32(*value, part + skip, n - skip);
         at += n;
     }
-    return true;
+    return METADATA_KNOWN;
 }
 
-static bool metadata_crc(const DockFiles *files, DockFile *file, FlacMetadataCrc *crc) {
+/* Every size is checked before anything is read, so a read only fails if the card does. */
+static MetadataResult metadata_crc(const DockFiles *files, DockFile *file, FlacMetadataCrc *crc) {
     uint8_t head[4], length[8];
-    if (!read_exact(files, file, head, 4u) || memcmp(head, "fLaC", 4u)) return false;
     uint64_t end = files->size(file);
+    if (end < 4u) return METADATA_STRANGE;
+    if (!read_exact(files, file, head, 4u)) return METADATA_FAILED;
+    if (memcmp(head, "fLaC", 4u)) return METADATA_STRANGE;
     for (unsigned i = 0; i < 8u; i++) length[i] = (uint8_t)(end >> (8u * i));
     crc->fixed = Crc32(0, length, sizeof(length));
     bool comments = false;
     for (uint64_t at = 4u; at + 4u <= end;) {
-        if (!read_exact(files, file, head, 4u)) return false;
+        if (!read_exact(files, file, head, 4u)) return METADATA_FAILED;
         bool last = (head[0] & 0x80u) != 0u;
         uint8_t type = head[0] & 0x7Fu;
         uint32_t bytes = (uint32_t)head[1] << 16 | (uint32_t)head[2] << 8 | head[3];
         uint64_t next = at + 4u + bytes;
-        if (next >= end || type == 127u) return false;
+        if (next >= end || type == 127u) return METADATA_STRANGE;
         if (at == 4u) {
             uint8_t info[FLAC__STREAM_METADATA_STREAMINFO_LENGTH];
-            if (type != FLAC__METADATA_TYPE_STREAMINFO || bytes != sizeof(info) ||
-                !read_exact(files, file, info, bytes)) return false;
+            if (type != FLAC__METADATA_TYPE_STREAMINFO || bytes != sizeof(info)) return METADATA_STRANGE;
+            if (!read_exact(files, file, info, bytes)) return METADATA_FAILED;
             crc->fixed = Crc32(crc->fixed, info, bytes);
         } else if (type == FLAC__METADATA_TYPE_VORBIS_COMMENT) {
             uint8_t count[4];
-            if (comments || !crc_field(files, file, &bytes, false, crc) ||
-                bytes < 4u || !read_exact(files, file, count, 4u)) return false;
+            if (comments) return METADATA_STRANGE;
             comments = true;
+            MetadataResult result = crc_field(files, file, &bytes, NULL, crc);
+            if (result != METADATA_KNOWN) return result;
+            if (bytes < 4u) return METADATA_STRANGE;
+            if (!read_exact(files, file, count, 4u)) return METADATA_FAILED;
             bytes -= 4u;
             crc->fixed = Crc32(crc->fixed, count, 4u);
+            AlbumFields seen = { .end = next };
             for (uint32_t n = le32(count); n; n--) {
-                if (!crc_field(files, file, &bytes, true, crc)) return false;
+                result = crc_field(files, file, &bytes, &seen, crc);
+                if (result != METADATA_KNOWN) return result;
             }
-            if (bytes) return false;
-        } else if (type == FLAC__METADATA_TYPE_STREAMINFO || (!last && !files->seek(file, next))) {
-            return false;
+            if (bytes) return METADATA_STRANGE;
+        } else if (type == FLAC__METADATA_TYPE_STREAMINFO) {
+            return METADATA_STRANGE;
+        } else if (!last && !files->seek(file, next)) {
+            return METADATA_FAILED;
         }
-        if (last) return true;
+        if (last) return METADATA_KNOWN;
         at = next;
     }
-    return false;
+    return METADATA_STRANGE;
 }
 
-bool FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc) {
+MetadataResult FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc) {
     DockFile *file = files->open(files->context, path, false);
-    if (!file) return false;
+    if (!file) return METADATA_FAILED;
     FlacMetadataCrc sum = {0};
-    bool ok = metadata_crc(files, file, &sum);
-    if (!files->close(file) || !ok) return false;
-    *crc = sum;
-    return true;
+    MetadataResult result = metadata_crc(files, file, &sum);
+    if (!files->close(file)) return METADATA_FAILED;
+    if (result == METADATA_KNOWN) *crc = sum;
+    return result;
 }
 
 /* A zero offset means no such tag. False means the card could not be read. */
@@ -345,7 +378,8 @@ static bool write_le32(const DockFiles *files, DockFile *file, uint32_t n) {
 
 static bool naming_field(const char *prefix, size_t size) {
     static const char *const keys[] = {
-        "TITLE=", "ARTIST=", "ALBUM=", "ALBUMARTIST=", "DISCNUMBER=", "DISCTOTAL=", "DATE=", "GENRE="
+        "TITLE=", "ARTIST=", "ALBUM=", "ALBUMARTIST=", "DISCNUMBER=", "DISCTOTAL=", "DATE=", "GENRE=",
+        "REPLAYGAIN_ALBUM_GAIN=", "REPLAYGAIN_ALBUM_PEAK="
     };
     for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         size_t n = strlen(keys[i]);
@@ -354,8 +388,29 @@ static bool naming_field(const char *prefix, size_t size) {
     return false;
 }
 
+/* A bad comment length can put the end of the block in the middle of the
+ * music. Follow the rest of the metadata and require the first frame there,
+ * with its sync code, frame or sample number zero and a valid header CRC. */
+static bool first_frame_after(const DockFiles *files, DockFile *in, uint64_t at, uint64_t size, bool last) {
+    uint8_t head[10]; /* through the CRC even with explicit block size and rate */
+    while (!last) {
+        if (size - at < 4u || !files->seek(in, at) || !read_exact(files, in, head, 4u)) return false;
+        uint8_t type = head[0] & 0x7Fu;
+        if (type == FLAC__METADATA_TYPE_STREAMINFO || type == 127u) return false;
+        last = (head[0] & 0x80u) != 0u;
+        at += 4u + ((uint32_t)head[1] << 16 | (uint32_t)head[2] << 8 | head[3]);
+        if (at > size) return false;
+    }
+    if (size - at < sizeof(head) || !files->seek(in, at) || !read_exact(files, in, head, sizeof(head))) return false;
+    unsigned block = head[2] >> 4, rate = head[2] & 15u;
+    if (head[0] != 0xFFu || (head[1] & 0xFEu) != 0xF8u || !block || rate == 15u ||
+        (head[3] >> 4) > 10u || (head[3] & 1u) || head[4] != 0u) return false;
+    unsigned n = 5u + (block == 6u ? 1u : block == 7u ? 2u : 0u) + (rate == 12u ? 1u : rate > 12u ? 2u : 0u);
+    return FLAC__crc8(head, n) == head[n];
+}
+
 /* A forced copy can adopt a different album name. If one old song has to
- * come along, replace only the naming fields in its Vorbis comment. Copy
+ * come along, replace the naming and album gain fields in its Vorbis comment. Copy
  * pictures, seek points, audio frames and unrelated tags byte for byte. */
 static bool copy_named(FlacWriter *writer, DockFile *in, const char *const *names) {
     const DockFiles *files = writer->files;
@@ -367,26 +422,43 @@ static bool copy_named(FlacWriter *writer, DockFile *in, const char *const *name
         uint32_t bytes = (uint32_t)head[1] << 16 | (uint32_t)head[2] << 8 | head[3];
         uint64_t block = at + 4u;
         at = block + bytes;
-        if (at > size || !files->write(out, head, 4u)) return false;
+        if (at > size) return false;
         if ((head[0] & 0x7Fu) != FLAC__METADATA_TYPE_VORBIS_COMMENT) {
-            if ((head[0] & 0x80u) || !copy_bytes(writer, in, bytes)) return false;
+            if ((head[0] & 0x80u) || !files->write(out, head, 4u) || !copy_bytes(writer, in, bytes)) return false;
             continue;
         }
         if (bytes < 8u || !read_exact(files, in, length, 4u)) return false;
         uint32_t vendor = le32(length);
-        if (vendor > bytes - 8u || !files->write(out, length, 4u) || !copy_bytes(writer, in, vendor) ||
+        if (vendor > bytes - 8u) return false;
+        uint64_t pos = block + 8u + vendor;
+        /* An editor can put other blocks before the comments, or use a long
+         * vendor string. Keep the first two fields (album gain and peak) in
+         * one sector. Only the output block moves past the padding. */
+        size_t room = CARD_SECTOR - pos % CARD_SECTOR;
+        if (names[0] && names[1] && room < 8u + strlen(names[0]) + strlen(names[1])) {
+            size_t pad = room < 4u ? 4u : room;
+            memset(writer->buffer, 0, pad);
+            writer->buffer[0] = FLAC__METADATA_TYPE_PADDING;
+            writer->buffer[2] = (uint8_t)((pad - 4u) >> 8);
+            writer->buffer[3] = (uint8_t)(pad - 4u);
+            if (!files->write(out, writer->buffer, pad)) return false;
+            block += pad;
+        }
+        if (!files->write(out, head, 4u) || !files->write(out, length, 4u) || !copy_bytes(writer, in, vendor) ||
             !read_exact(files, in, length, 4u) || !files->write(out, length, 4u)) return false;
         uint32_t old = le32(length), count = 0u;
-        uint64_t pos = block + 8u + vendor;
         for (; *names; names++, count++) {
             size_t n = strlen(*names);
             if (!write_le32(files, out, (uint32_t)n) || !files->write(out, *names, n)) return false;
         }
-        for (uint32_t i = 0; i < old; i++) {
+        /* Like find_tag, look past a short count. Even the disc ID can be
+         * there. Keep complete fields before any spare bytes at the end. */
+        for (uint32_t i = 0; i < old || pos + 4u <= at; i++) {
             if (pos + 4u > at || !read_exact(files, in, length, 4u)) return false;
             uint32_t n = le32(length);
+            if (i >= old && (!n || n > at - pos - 4u)) break;
             pos += 4u + (uint64_t)n;
-            char prefix[16];
+            char prefix[24];
             size_t want = n < sizeof(prefix) ? n : sizeof(prefix);
             if (pos > at || !read_exact(files, in, prefix, want)) return false;
             if (naming_field(prefix, want)) {
@@ -399,7 +471,8 @@ static bool copy_named(FlacWriter *writer, DockFile *in, const char *const *name
         }
         /* The block length is big-endian, the comment count little-endian. */
         uint64_t new_size = files->size(out) - block;
-        if (pos != at || new_size > 0xFFFFFFu || !copy_bytes(writer, in, size - at)) return false;
+        if (new_size > 0xFFFFFFu || !first_frame_after(files, in, at, size, (head[0] & 0x80u) != 0u) ||
+            !files->seek(in, at) || !copy_bytes(writer, in, size - at)) return false;
         head[1] = (uint8_t)(new_size >> 16);
         head[2] = (uint8_t)(new_size >> 8);
         head[3] = (uint8_t)new_size;

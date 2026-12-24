@@ -219,6 +219,24 @@ static void check_card(const char *when, unsigned albums) { /* each has every so
     TEST_ASSERT_EQUAL_MESSAGE(albums, s_albums, when);
 }
 
+/* An album of ours that is all there, but not in the log, would stay without its names and covers. */
+static void check_log(const char *when) {
+    static CardDrive card;
+    static FIL file;
+    DockFiles files;
+    char path[64], log[4096];
+    UINT size = 0;
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&card, &s_player.bot));
+    TEST_ASSERT_TRUE(FatFiles_Mount(&card, &files));
+    snprintf(path, sizeof(path), LOG_FOLDER "/%s.txt", s_ripper.ids.musicbrainz);
+    TEST_ASSERT_EQUAL_MESSAGE(FR_OK, f_open(&file, path, FA_READ), when);
+    TEST_ASSERT_EQUAL_MESSAGE(FR_OK, f_read(&file, log, sizeof(log) - 1u, &size), when);
+    f_close(&file);
+    TEST_ASSERT_TRUE(FatFiles_Unmount());
+    log[size] = '\0';
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(log, "\ncomplete\n"), when);
+}
+
 /* --- Tests ------------------------------------------------------------ */
 
 static void plug_in(void) {
@@ -407,6 +425,7 @@ static void cut_everywhere(bool forced, const char *album, const char *const *ti
         }
         if (then == FINE || (then == ONLY_A_HICCUP && result == RIP_CARD_FAILED)) {
             TEST_ASSERT_TRUE_MESSAGE(next == RIP_DONE || next == RIP_ALREADY_THERE, when);
+            check_log(when);
         }
         check_card(when, albums);
         cuts++;
@@ -418,6 +437,15 @@ static void cut_everywhere(bool forced, const char *album, const char *const *ti
 }
 
 static void test_a_first_copy(void) { cut_everywhere(false, "Test Disc", ONE, FINE); }
+/* With names as long as these, the album's gain would begin in one sector of a song and end in the next
+ * if it came after them. A cut between the two would leave half of each value. */
+static void test_long_names(void) {
+    static const char title[] = "A Song With a Title So Long That Nobody Who Asks for It at a Concert Ever Got to the End of It Before the Next %s";
+    static const char album[] = "An Album With a Title So Long That the Sleeve Needed a Second Sleeve Around It Just to Have Room for the Whole of the Name";
+    static char one[128], two[128];
+    snprintf(one, sizeof(one), title, "1"), snprintf(two, sizeof(two), title, "2");
+    cut_everywhere(false, album, (const char *const[]){ one, two }, FINE);
+}
 static void test_a_forced_copy_with_new_names(void) { cut_everywhere(true, "New Disc", UNO, FINE); }
 /* The old songs are the only others there are, so none may go before its successor is safe. */
 static void test_a_forced_copy_of_a_disc_that_is_then_scratched(void) { cut_everywhere(true, "Test Disc", ONE, SCRATCHED); }
@@ -461,6 +489,7 @@ int main(int count, char **arguments) {
     s_seen = malloc(READER_WINDOW * 4u);
     UNITY_BEGIN();
     RUN_TEST(test_a_first_copy);
+    RUN_TEST(test_long_names);
     RUN_TEST(test_a_forced_copy_with_new_names);
     RUN_TEST(test_a_forced_copy_of_a_disc_that_is_then_scratched);
     RUN_TEST(test_another_disc_goes_in_first);
