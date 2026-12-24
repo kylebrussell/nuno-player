@@ -45,7 +45,7 @@ static void clean_sector(const SimDrive *drive, uint32_t sector, uint8_t *out) {
     }
 }
 
-static MmcResult read_cd(SimDrive *drive, const uint8_t *cdb, uint8_t *data, uint32_t size) {
+static MmcResult read_cd(SimDrive *drive, const uint8_t *cdb, uint8_t *data, uint32_t size, uint32_t timeout_ms) {
     uint32_t sector = be32(cdb + 2), count = (uint32_t)cdb[6] << 16 | (uint32_t)cdb[7] << 8 | cdb[8];
     bool c2 = (cdb[9] & 0x06u) != 0;
     uint32_t each = c2 ? 2646u : 2352u;
@@ -57,6 +57,7 @@ static MmcResult read_cd(SimDrive *drive, const uint8_t *cdb, uint8_t *data, uin
     uint32_t jump = sector > drive->position ? sector - drive->position : drive->position - sector;
     if (drive->memory == 0 || jump > drive->memory) drive->epoch++;
     drive->busy_us += jump > 100 ? 120000 : 0;
+    uint32_t slow = 0;
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t at = sector + i;
@@ -69,6 +70,14 @@ static MmcResult read_cd(SimDrive *drive, const uint8_t *cdb, uint8_t *data, uin
         for (unsigned s = 0; s < drive->scratches; s++) {
             const Scratch *scratch = &drive->scratch[s];
             if (at < scratch->first || at >= scratch->first + scratch->count) continue;
+            slow += scratch->slow_ms;
+            if (slow > timeout_ms && timeout_ms > 0) {
+                drive->busy_us += timeout_ms * 1000ull;
+                drive->timeouts++;
+                drive->gone = true;
+                return MMC_GONE;
+            }
+            drive->busy_us += scratch->slow_ms * 1000ull;
             if (scratch->unreadable) {
                 drive->busy_us += 1000000;
                 return refuse(drive, 3, 0x11, 0);
@@ -98,7 +107,12 @@ static MmcResult read_cd(SimDrive *drive, const uint8_t *cdb, uint8_t *data, uin
 
 static MmcResult command(void *context, const uint8_t cdb[12], void *data, uint32_t size, bool to_drive, uint32_t timeout_ms) {
     SimDrive *drive = context;
-    (void)to_drive, (void)timeout_ms;
+    (void)to_drive;
+    if (drive->silent_on && cdb[0] == drive->silent_on) {
+        drive->busy_us += timeout_ms * 1000ull;
+        drive->timeouts++;
+        drive->gone = true;
+    }
     if (drive->gone) return MMC_GONE;
     switch (cdb[0]) {
         case 0x03: {
@@ -129,6 +143,7 @@ static MmcResult command(void *context, const uint8_t cdb[12], void *data, uint3
         default: break;
     }
     if (drive->open) return refuse(drive, 2, 0x3A, 2);
+    if (drive->waking > 0) return --drive->waking % 2 ? refuse(drive, 2, 0x3A, 1) : refuse(drive, 2, 0x04, 1);
     if (drive->empty) return refuse(drive, 2, 0x3A, 1);
     switch (cdb[0]) {
         case 0x00: return MMC_OK;
@@ -139,7 +154,7 @@ static MmcResult command(void *context, const uint8_t cdb[12], void *data, uint3
                 return MMC_OK;
             }
             return refuse(drive, 5, 0x24, 0);
-        case 0xBE: return read_cd(drive, cdb, data, size);
+        case 0xBE: return read_cd(drive, cdb, data, size, timeout_ms);
         default: return refuse(drive, 5, 0x20, 0);
     }
 }

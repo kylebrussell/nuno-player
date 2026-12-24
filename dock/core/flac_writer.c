@@ -2,8 +2,9 @@
 
 #include "FLAC/metadata.h"
 
-#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define PADDING_BYTES 8192u /* room to correct names later without rewriting the file */
 #define SEEK_SAMPLES  (10u * 44100u)
@@ -134,12 +135,13 @@ static uint32_t le32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/* Returns the value's offset, or zero if it isn't there. With match set,
- * require the existing value too. */
-static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *name, const char *value, bool match) {
+#define TAG_ROOM 64u /* all that we look for is shorter */
+
+/* Returns where in the file the value is, and the value itself. Zero if it isn't there. */
+static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *name, char value[TAG_ROOM]) {
     uint8_t head[4];
-    char text[64];
-    size_t got, name_size = strlen(name), value_size = strlen(value);
+    char text[TAG_ROOM];
+    size_t got, name_size = strlen(name);
     uint64_t at = 4u, found = 0u;
     bool last = false;
     while (!found && !last && files->seek(file, at) && files->read(file, head, 4u, &got) && got == 4u) {
@@ -163,9 +165,10 @@ static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *nam
             if (!files->read(file, text, want, &got) || got != want) {
                 break;
             }
-            if (length == name_size + 1u + value_size && length <= sizeof(text) &&
-                memcmp(text, name, name_size) == 0 && text[name_size] == '=' &&
-                (!match || memcmp(text + name_size + 1u, value, value_size) == 0)) {
+            /* Names count in upper and lower case alike, and other programs change them. */
+            if (length > name_size && length <= sizeof(text) && text[name_size] == '=' && strncasecmp(text, name, name_size) == 0) {
+                memcpy(value, text + name_size + 1u, length - name_size - 1u);
+                value[length - name_size - 1u] = '\0';
                 found = entry + 4u + name_size + 1u;
                 break;
             }
@@ -175,25 +178,37 @@ static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *nam
     return found;
 }
 
+/* "2", "02" and "2/12" are all the second one. */
+static bool same_number(const char *text, unsigned number) {
+    char *end;
+    text += strspn(text, " ");
+    unsigned long value = strtoul(text, &end, 10);
+    end += strspn(end, " ");
+    return *text >= '0' && *text <= '9' && value == number && (*end == '\0' || *end == '/');
+}
+
 bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number) {
     DockFile *file = files->open(files->context, path, false);
     if (!file) {
         return false;
     }
-    char magic[4], track[12];
+    char magic[4], value[TAG_ROOM];
     size_t got;
-    snprintf(track, sizeof(track), "%u", number);
     bool ok = files->read(file, magic, 4u, &got) && got == 4u && memcmp(magic, "fLaC", 4u) == 0 &&
-              find_tag(files, file, "MUSICBRAINZ_DISCID", disc, true) && find_tag(files, file, "TRACKNUMBER", track, true);
+              find_tag(files, file, "MUSICBRAINZ_DISCID", value) && strcmp(value, disc) == 0 &&
+              find_tag(files, file, "TRACKNUMBER", value) && same_number(value, number);
     return files->close(file) && ok;
 }
 
-bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value) {
+TagResult FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value) {
+    char before[TAG_ROOM];
     DockFile *file = files->edit(files->context, path);
     if (!file) {
-        return false;
+        return TAG_FAILED;
     }
-    uint64_t found = find_tag(files, file, name, value, false);
-    bool ok = found && files->seek(file, found) && files->write(file, value, strlen(value));
-    return files->close(file) && ok;
+    uint64_t found = find_tag(files, file, name, before);
+    bool fits = found && strlen(before) == strlen(value);
+    bool ok = !fits || (files->seek(file, found) && files->write(file, value, strlen(value)));
+    ok = files->close(file) && ok;
+    return !ok ? TAG_FAILED : fits ? TAG_CHANGED : TAG_ABSENT;
 }

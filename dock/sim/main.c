@@ -163,7 +163,7 @@ static void draw(Rip *rip, const RipStatus *status) {
 static bool report(void *context, const RipStatus *status) {
     Rip *rip = context;
     rip->view.permille = status->permille;
-    rip->view.mood = status->stage == RIP_STAGE_REPAIRING ? MOOD_REPAIRING : status->stage >= RIP_STAGE_FAILED ? MOOD_FAILED
+    rip->view.mood = status->stage == RIP_STAGE_REPAIRING ? MOOD_REPAIRING : status->stage >= RIP_STAGE_FAILED || status->unread ? MOOD_FAILED
                    : status->stage >= RIP_STAGE_DONE ? MOOD_DONE : status->stage <= RIP_STAGE_IDENTIFYING ? MOOD_LOADING : MOOD_COPYING;
     if (rip->pace > 0.0) {
         double due = (double)rip->drive.busy_us / rip->pace;
@@ -274,11 +274,15 @@ int main(int argc, char **argv) {
     rip.fancy = isatty(STDOUT_FILENO);
     RipResult result = seen ? Ripper_Run(&ripper, &host, &settings, seen, again) : RIP_STOPPED;
 
-    printf("%s%s: %s - %s\n", rip.fancy ? "\r\033[K" : "", RipResult_Text(result), ripper.album.artist, ripper.album.title);
-    if (result == RIP_DONE || result == RIP_ALREADY_THERE) {
+    printf("%s%s: %s - %s\n", rip.fancy ? "\r\033[K" : "", result == RIP_PARTLY ? ripper.status.message : RipResult_Text(result), ripper.album.artist, ripper.album.title);
+    if (result <= RIP_ALREADY_THERE) {
         printf("%s%s\n", card.root, ripper.folder);
         for (unsigned i = 0; i < ripper.toc.count; i++) {
             const RippedTrack *track = &ripper.track[i];
+            if (!track->done) {
+                printf("%2u  %s  (not copied)\n", ripper.toc.track[i].number, ripper.album.track[i].title);
+                continue;
+            }
             printf("%2u  %08x  %6.1f LUFS  %s%s\n", ripper.toc.track[i].number, (unsigned)track->crc, (double)track->lufs,
                    ripper.album.track[i].title, track->report.doubtful ? "  (damaged)" : track->report.reread ? "  (repaired)" : "");
         }

@@ -7,6 +7,9 @@
 #define C2_MARGIN   32u   /* bytes */
 #define HOPELESS    3u    /* attempts in a row in which nothing at all came back */
 #define AWAY        4500u /* sectors, a minute of music: far more than a drive remembers */
+#define AWAY_PLACES 3u    /* on each side */
+#define BARREN      (2u * READER_CHUNK) /* sectors in a row without anything before it stops trying each one */
+#define LOOKS       16u   /* places to look at */
 
 typedef enum { SECTOR_GOOD, SECTOR_UNSURE, SECTOR_MISSING } SectorState;
 
@@ -30,6 +33,42 @@ static bool flagged(const uint8_t *c2, uint32_t from, uint32_t to) {
     return false;
 }
 
+/* No answer in time, or none at all. `skipped` sectors from `at` on are not asked for again. */
+static bool fell_silent(SecureReader *reader, uint32_t track, uint32_t at, uint32_t skipped) {
+    ReaderSilences *silences = reader->silences;
+    if (silences && silences->count < READER_SILENCES) {
+        silences->silence[silences->count].track = track;
+        silences->silence[silences->count].at = at;
+        silences->silence[silences->count++].skipped = skipped;
+    }
+    reader->trouble = MMC_GONE;
+    return false;
+}
+
+static bool silent_at(const SecureReader *reader, uint32_t sector) {
+    for (unsigned i = 0; reader->silences && i < reader->silences->count; i++) {
+        if (sector - reader->silences->silence[i].at < reader->silences->silence[i].skipped) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool set_speed(SecureReader *reader, unsigned speed) {
+    return Mmc_SetSpeed(reader->drive, speed) != MMC_GONE || fell_silent(reader, reader->track_start, reader->track_start, 0u);
+}
+
+/* Has the drive fallen silent within half a minute of music from here? */
+static bool silent_near(const SecureReader *reader, uint32_t sector) {
+    for (unsigned i = 0; reader->silences && i < reader->silences->count; i++) {
+        uint32_t at = reader->silences->silence[i].at;
+        if ((at > sector ? at - sector : sector - at) < AWAY / 2u) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Reads raw sectors, one by one if the drive will not do them together. The first
  * `skip` bytes of each belong to the true sector before, the rest to its own. */
 static bool read_raw(SecureReader *reader, int64_t first, uint32_t count, uint32_t skip, uint8_t *pcm,
@@ -48,19 +87,34 @@ static bool read_raw(SecureReader *reader, int64_t first, uint32_t count, uint32
         return true;
     }
 
-    MmcResult result = Mmc_ReadAudio(reader->drive, (uint32_t)(first + before), end - before, reader->c2, reader->raw);
+    bool together = !reader->singly && end - before > 1u;
+    for (uint32_t i = before; i < end && together; i++) {
+        together = !silent_at(reader, (uint32_t)(first + i));
+    }
+    MmcResult result = !together ? MMC_REFUSED
+        : Mmc_ReadAudio(reader->drive, (uint32_t)(first + before), end - before, reader->c2, reader->raw);
+    if (result == MMC_GONE) {
+        /* Any of them could have done it, so nothing is given up yet. */
+        return fell_silent(reader, reader->track_start, (uint32_t)(first + before), 0u);
+    }
     for (uint32_t i = before; i < end; i++) {
         uint8_t *raw = reader->raw + (i - before) * size;
         if (result != MMC_OK) {
             raw = reader->raw;
-            MmcResult single = result == MMC_GONE ? MMC_GONE
-                : Mmc_ReadAudio(reader->drive, (uint32_t)(first + i), 1u, reader->c2, raw);
+            if (silent_at(reader, (uint32_t)(first + i))) {
+                head[i] = body[i] = SECTOR_MISSING;
+                continue;
+            }
+            MmcResult single = Mmc_ReadAudio(reader->drive, (uint32_t)(first + i), 1u, reader->c2, raw);
+            if (single == MMC_GONE) {
+                return fell_silent(reader, reader->track_start, (uint32_t)(first + i), READER_CHUNK);
+            }
             /* A command the drive cannot perform is not a scratch. Probe has
              * already tried C2 and dropped it if the drive refused it. Don't
              * mistake "illegal mode for this track" on a data track for this. */
             const MmcDrive *drive = reader->drive;
             bool unsupported = drive->sense_key == 0x05u && (drive->sense_code == 0x20u || drive->sense_code == 0x24u);
-            if (single == MMC_GONE || (single == MMC_REFUSED && (unsupported || drive->sense_code == 0x3Au))) {
+            if (single == MMC_REFUSED && (unsupported || drive->sense_code == 0x3Au)) {
                 reader->trouble = single;
                 return false;
             }
@@ -82,13 +136,20 @@ static bool read_raw(SecureReader *reader, int64_t first, uint32_t count, uint32
     return true;
 }
 
+/* Where the drive has the start of a true sector: so many bytes into the raw sector returned. */
+static int64_t raw_place(const SecureReader *reader, uint32_t sector, uint32_t *skip) {
+    int64_t sample = (int64_t)sector * SECTOR_SAMPLES + reader->offset;
+    int64_t first = sample >= 0 ? sample / SECTOR_SAMPLES : -((-sample + SECTOR_SAMPLES - 1) / SECTOR_SAMPLES);
+    *skip = (uint32_t)(sample - first * SECTOR_SAMPLES) * 4u;
+    return first;
+}
+
 /* Reads sectors as they were on the master, with the drive's offset taken out. */
 static bool read_true(SecureReader *reader, uint32_t start, uint32_t count, uint8_t *out, SectorState *state) {
     static uint8_t pcm[READER_RAW_CHUNK * SECTOR_BYTES];
     SectorState head[READER_RAW_CHUNK], body[READER_RAW_CHUNK];
-    int64_t sample = (int64_t)start * SECTOR_SAMPLES + reader->offset;
-    int64_t first = sample >= 0 ? sample / SECTOR_SAMPLES : -((-sample + SECTOR_SAMPLES - 1) / SECTOR_SAMPLES);
-    uint32_t skip = (uint32_t)(sample - first * SECTOR_SAMPLES) * 4u;
+    uint32_t skip;
+    int64_t first = raw_place(reader, start, &skip);
 
     if (!read_raw(reader, first, count + (skip ? 1u : 0u), skip, pcm, head, body)) {
         return false;
@@ -100,9 +161,84 @@ static bool read_true(SecureReader *reader, uint32_t start, uint32_t count, uint
     return true;
 }
 
-void Reader_Probe(SecureReader *reader, uint32_t sector) {
+void Reader_Track(SecureReader *reader, uint32_t start, uint32_t sectors) {
+    unsigned silences = 0;
+    for (unsigned i = 0; reader->silences && i < reader->silences->count; i++) {
+        silences += reader->silences->silence[i].track == start;
+    }
+    reader->track_start = start;
+    reader->track_sectors = sectors;
+    reader->trouble = MMC_OK;
+    reader->have_audio = reader->alive = false;
+    reader->barren = 0u;
+    reader->singly = silences > 0u;
+    reader->dead = silences >= READER_PATIENCE;
+    memset(&reader->report, 0, sizeof(reader->report));
+}
+
+bool Reader_Probe(SecureReader *reader) {
+    reader->c2 = false;
+    if (silent_at(reader, reader->track_start)) {
+        return false;
+    }
     memset(reader->raw, 0, SECTOR_WITH_C2);
-    reader->c2 = Mmc_ReadAudio(reader->drive, sector, 1u, true, reader->raw) == MMC_OK;
+    MmcResult result = Mmc_ReadAudio(reader->drive, reader->track_start, 1u, true, reader->raw);
+    if (result == MMC_GONE) {
+        return fell_silent(reader, reader->track_start, reader->track_start, READER_CHUNK);
+    }
+    reader->c2 = result == MMC_OK;
+    /* 3, 4 and 11: an unreadable place, a hardware error, a command it broke off. */
+    uint8_t key = reader->drive->sense_key;
+    return result == MMC_OK || (key != 0x03u && key != 0x04u && key != 0x0Bu);
+}
+
+/* The next sectors in order. A drive can spend seconds on each one that it can't read, so
+ * once there were many it is only asked for the last of these, until there is something again. */
+static bool read_on(SecureReader *reader, uint32_t start, uint32_t count, uint8_t *out, SectorState *state) {
+    if (reader->barren >= BARREN) {
+        uint32_t skip;
+        SectorState head, body;
+        if (!read_raw(reader, raw_place(reader, start + count - 1u, &skip), 1u, skip, out, &head, &body)) {
+            return false;
+        }
+        if (body == SECTOR_MISSING) {
+            memset(out, 0, (size_t)count * SECTOR_BYTES);
+            for (uint32_t i = 0; i < count; i++) {
+                state[i] = SECTOR_MISSING;
+            }
+            reader->barren += count;
+            return true;
+        }
+    }
+    if (!read_true(reader, start, count, out, state)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        reader->barren = state[i] == SECTOR_MISSING ? reader->barren + 1u : 0u;
+    }
+    return true;
+}
+
+/* Trying everything on a track that is all damage would take the drive hours. When its
+ * start gives nothing at all, look at places all over it before going on. */
+static bool worth_it(SecureReader *reader, const SectorState *state, uint32_t count) {
+    static uint8_t ignored[SECTOR_BYTES];
+    for (uint32_t i = 0; i < count && !reader->alive; i++) {
+        reader->alive = state[i] != SECTOR_MISSING;
+    }
+    if (reader->alive || reader->barren < BARREN) {
+        return true;
+    }
+    for (uint32_t look = 0; look < LOOKS && !reader->alive; look++) {
+        SectorState there;
+        uint32_t sector = reader->track_start + (uint32_t)((uint64_t)reader->track_sectors * (2u * look + 1u) / (2u * LOOKS));
+        if (!reader->going_on(reader->context, true) || !read_true(reader, sector, 1u, ignored, &there)) {
+            return false;
+        }
+        reader->alive = there != SECTOR_MISSING;
+    }
+    reader->dead = !reader->alive;
+    return reader->alive;
 }
 
 bool Reader_Survey(SecureReader *reader, uint32_t start, uint32_t sectors) {
@@ -112,7 +248,8 @@ bool Reader_Survey(SecureReader *reader, uint32_t start, uint32_t sectors) {
     }
     for (uint32_t at = 0; at < sectors; at += READER_CHUNK) {
         uint32_t count = sectors - at < READER_CHUNK ? sectors - at : READER_CHUNK;
-        if (!reader->going_on(reader->context, false) || !read_true(reader, start + at, count, reader->fresh, state)) {
+        if (!reader->going_on(reader->context, false) || !read_on(reader, start + at, count, reader->fresh, state) ||
+            !worth_it(reader, state, count)) {
             return false;
         }
         for (uint32_t i = 0; i < count; i++) {
@@ -175,25 +312,44 @@ static void note_doubt(ReaderReport *report, uint32_t sector) {
     report->spots++; /* may go past the ones there is room for */
 }
 
-/* Makes the drive forget what it just read, so that it has to look again. */
-static bool look_away(SecureReader *reader, uint32_t sector) {
-    static uint8_t ignored[READER_CHUNK * SECTOR_BYTES];
-    SectorState state[READER_CHUNK];
-    uint32_t away = sector >= AWAY ? sector - AWAY : sector + AWAY;
-    if (away + READER_RAW_CHUNK >= reader->disc_end) {
-        away = 0u;
+/* One, two or three minutes before or after, or else the end of the disc that is further off. */
+static uint32_t somewhere_else(const SecureReader *reader, uint32_t sector) {
+    const uint32_t last = reader->disc_end > READER_RAW_CHUNK + 1u ? reader->disc_end - READER_RAW_CHUNK - 1u : 0u;
+    for (unsigned i = reader->away; i < 2u * AWAY_PLACES; i++) {
+        uint32_t distance = AWAY * (i / 2u + 1u);
+        bool after = i % 2u != 0u;
+        if (after ? sector + distance > last : sector < distance) {
+            continue;
+        }
+        uint32_t away = after ? sector + distance : sector - distance;
+        if (!silent_near(reader, away)) {
+            return away;
+        }
     }
-    return read_true(reader, away, READER_CHUNK, ignored, state);
+    uint32_t far = sector > last / 2u ? 0u : last;
+    return silent_near(reader, far) ? last - far : far;
 }
 
-void Reader_Track(SecureReader *reader, uint32_t start) {
-    reader->track_start = start;
-    reader->trouble = MMC_OK;
-    reader->have_audio = false;
-    memset(&reader->report, 0, sizeof(reader->report));
+/* Makes the drive forget what it just read, so that it has to look again. What is wrong
+ * with the place that it goes to instead is not this track's fault. */
+static bool look_away(SecureReader *reader, uint32_t sector) {
+    static uint8_t ignored[READER_CHUNK * SECTOR_BYTES];
+    for (unsigned place = 0; place <= 2u * AWAY_PLACES; place++) {
+        uint32_t away = somewhere_else(reader, sector);
+        MmcResult result = Mmc_ReadAudio(reader->drive, away, READER_CHUNK, false, ignored);
+        if (result == MMC_GONE) {
+            return fell_silent(reader, READER_NO_TRACK, away, 0u);
+        }
+        if (result == MMC_OK) {
+            break;
+        }
+        reader->away = (reader->away + 1u) % (2u * AWAY_PLACES + 1u);
+    }
+    return true;
 }
 
 bool Reader_Begin(SecureReader *reader, uint32_t start) {
+    reader->barren = 0u;
     return !reader->twice || look_away(reader, start); /* a short track could still be in its memory */
 }
 
@@ -202,7 +358,8 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
     bool open[READER_CHUNK];
     uint32_t unsettled = 0;
 
-    if (!reader->going_on(reader->context, false) || !read_true(reader, start + at, count, out, state)) {
+    if (!reader->going_on(reader->context, false) || !read_on(reader, start + at, count, out, state) ||
+        !worth_it(reader, state, count)) {
         return false;
     }
     for (uint32_t i = 0; i < count; i++) {
@@ -232,10 +389,12 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
     }
 
     bool slowed = false;
-    unsigned nothing = 0u;
+    unsigned nothing = reader->barren > BARREN ? HOPELESS : 0u; /* more of the same */
     for (unsigned attempt = 0; unsettled > 0u && attempt < reader->attempts && nothing < HOPELESS; attempt++) {
         if (attempt == SLOW_AFTER) {
-            (void)Mmc_SetSpeed(reader->drive, SLOW_SPEED);
+            if (!set_speed(reader, SLOW_SPEED)) {
+                return false;
+            }
             slowed = true;
         }
         uint32_t first = 0, last = count - 1u;
@@ -265,8 +424,8 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
             }
         }
     }
-    if (slowed) {
-        (void)Mmc_SetSpeed(reader->drive, 0u);
+    if (slowed && !set_speed(reader, 0u)) {
+        return false;
     }
 
     for (uint32_t i = 0; i < count && unsettled > 0u; i++) {

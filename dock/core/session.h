@@ -49,9 +49,20 @@ typedef struct {
     uint32_t disc_checked_at;
     DiscState disc;
     bool stop;                 /* the button was pressed while copying */
+    bool partly;               /* some songs could not be read: say so until the next disc */
     uint32_t told_at;
     RipStatus told;
     RipResult result;          /* of the last disc */
+
+    /* The drive stopped answering. It gets restarted, and the copy goes on by itself. */
+    ReaderSilences silences;
+    unsigned stops;            /* on this disc */
+    bool waiting;              /* for the drive to come back */
+    uint32_t waiting_since;
+    bool starting;             /* it was switched off and on, and has not said anything about the disc since */
+    uint32_t away_at;          /* when it was last seen to be missing */
+    bool open_tray;            /* as soon as it can */
+    bool word_left;            /* `told` is for the player, once its card is back */
 
     Ripper ripper;
 } DockSession;

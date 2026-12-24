@@ -35,21 +35,44 @@ static DockView s_view;
 static unsigned s_cycles, s_restarts, s_updates;
 static uint32_t s_powered_at, s_leave_at;
 static uint16_t s_press_at; /* permille of a copy */
+static uint32_t s_away_ms, s_back_at, s_bounced_at; /* how long the CD drive takes to come back */
+static unsigned s_waking;   /* and how often it says "no disc" before it has found it */
+static bool s_broken, s_press_when_silent;
+static uint32_t s_moods;    /* bit 1 << mood for each one it showed */
 
 static uint32_t now_ms(void *c) { (void)c; return s_ms + (uint32_t)(s_drive.busy_us / 1000u); }
 static void pause_ms(void *c, uint32_t ms) { (void)c; s_ms += ms; }
-static DockButton button(void *c) { (void)c; DockButton b = s_button; s_button = BUTTON_NONE; return b; }
+static DockButton button(void *c) {
+    (void)c;
+    if (s_press_when_silent && s_drive.timeouts > 0) s_button = BUTTON_PRESS, s_press_when_silent = false;
+    DockButton b = s_button;
+    s_button = BUTTON_NONE;
+    return b;
+}
 static void show(void *c, const DockView *view) {
     (void)c;
     s_view = *view;
+    s_moods |= 1u << view->mood;
     if (view->mood == MOOD_COPYING || view->mood == MOOD_REPAIRING) TEST_ASSERT_FALSE(s_fast);
     if (s_press_at && view->mood == MOOD_COPYING && view->permille >= s_press_at) s_button = BUTTON_PRESS, s_press_at = 0;
 }
-static MmcDrive *cd_drive(void *c) { (void)c; return s_cd.gone ? NULL : &s_mmc; }
-static void restart_cd(void *c) { (void)c; s_restarts++; s_drive.gone = false; s_drive.gone_after = 0; SimUsb_PlugIn(&s_cd); }
+static MmcDrive *cd_drive(void *c) {
+    if (s_back_at && now_ms(c) >= s_back_at && !s_broken) {
+        s_back_at = 0;
+        s_drive.gone = false, s_drive.locked = false, s_drive.waking = s_waking;
+        SimUsb_PlugIn(&s_cd);
+    }
+    return s_cd.gone ? NULL : &s_mmc;
+}
+static void restart_cd(void *c) {
+    s_restarts++;
+    s_drive.gone_after = 0;
+    s_back_at = now_ms(c) + s_away_ms;
+    (void)cd_drive(c);
+}
 static bool here(void *c) {
     if (s_leave_at && now_ms(c) >= s_leave_at) s_here = false, s_player.gone = true;
-    return s_here && !(s_player.gone && s_power);
+    return s_here && !(s_player.gone && s_power && !s_player.bounced);
 }
 static void power(void *c, bool on) {
     if (on && !s_power) SimUsb_PlugIn(&s_player), s_cycles++, s_powered_at = now_ms(c), s_open = false;
@@ -57,6 +80,11 @@ static void power(void *c, bool on) {
 }
 static void fast(void *c, bool on) { (void)c; s_fast = on; }
 static CardDrive *card(void *c) {
+    if (s_player.bounced) { /* it comes back by itself, but as if it were new */
+        s_bounced_at = s_bounced_at ? s_bounced_at : now_ms(c);
+        if (now_ms(c) - s_bounced_at < 1000u) return NULL;
+        SimUsb_PlugIn(&s_player), s_bounced_at = 0, s_open = false;
+    }
     if (!s_here || !s_power || now_ms(c) - s_powered_at < 1500u) return NULL; /* it takes a moment to appear */
     if (!s_open) s_open = CardDrive_Open(&s_card, &s_player.bot) == CARD_READY;
     return s_open ? &s_card : NULL;
@@ -91,6 +119,8 @@ void setUp(void) {
     s_here = s_power = s_fast = s_weak = s_open = false;
     s_button = BUTTON_NONE, s_press_at = 0;
     s_cycles = s_restarts = s_updates = 0;
+    s_away_ms = s_back_at = s_bounced_at = s_waking = s_moods = 0;
+    s_broken = s_press_when_silent = false;
     s_host = (DockHost){ .now_ms = now_ms, .wait = pause_ms, .button = button, .show = show, .cd_drive = cd_drive,
                          .restart_cd_drive = restart_cd, .player_here = here, .player_power = power,
                          .player_fast_charge = fast, .card = card, .weak_power = weak, .update = update };
@@ -419,18 +449,26 @@ static void test_other_things_in_the_way(void) {
     TEST_ASSERT_TRUE(s_player.ejected);
     check_card();
 
-    /* The CD drive drops out: it is restarted, and the disc is left for another try. */
+    /* The CD drive drops out: it is restarted, and the copy goes on. */
     tearDown(), setUp();
     s_drive.gone_after = 3000;
     s_here = true;
     put_disc_in();
-    live(8000);
-    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
-    TEST_ASSERT_EQUAL(1, s_restarts);
-    s_button = BUTTON_HOLD;
-    live(15000);
+    live(20000);
     TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    TEST_ASSERT_EQUAL(1, s_restarts);
+    TEST_ASSERT_EQUAL(0, s_player.stages >> RIP_STAGE_FAILED & 1u); /* so the player must not say it failed */
     check_card();
+
+    /* But it is not restarted for ever, if it can't even say what is on the disc. */
+    tearDown(), setUp();
+    s_drive.silent_on = 0x43;
+    s_here = true;
+    put_disc_in();
+    live(1000000);
+    TEST_ASSERT_EQUAL(RIP_DRIVE_GONE, s_dock.result);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_EQUAL(3, s_restarts);
 
     /* A weak charger. */
     tearDown(), setUp();
@@ -439,6 +477,196 @@ static void test_other_things_in_the_way(void) {
     TEST_ASSERT_TRUE(s_power);
     TEST_ASSERT_FALSE(s_fast);
     TEST_ASSERT_TRUE(s_view.weak_power);
+}
+
+/* --- A drive that takes too long --- */
+
+/* As in the dock: a drive that does not answer in time takes the player's connection along,
+ * and it needs a while to start again and find its disc. */
+static void slow_drive(uint32_t first, uint32_t count, uint32_t slow_ms) {
+    s_cd.beside = &s_player;
+    s_away_ms = 4000, s_waking = 9;
+    s_drive.scratches = 1;
+    s_drive.scratch[0] = (Scratch){ .first = first, .count = count, .slow_ms = slow_ms };
+}
+#define MOODS(mood) (s_moods >> (mood) & 1u)
+#define TOLD(stage_) (s_player.stages >> (stage_) & 1u)
+
+static void test_a_slow_place_does_not_stop_the_copy(void) {
+    for (unsigned forced = 0; forced < 2; forced++) {
+        tearDown(), setUp();
+        s_here = true;
+        if (forced) {
+            put_disc_in();
+            live(8000);
+            TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+        }
+        slow_drive(1600, 40, 2000); /* 23 of them take longer than the dock waits */
+        put_disc_in();
+        live(600);
+        s_button = forced ? BUTTON_HOLD : BUTTON_NONE;
+        s_moods = 0, s_player.stages = 0;
+        unsigned cycles = s_cycles;
+        live(400000);
+        TEST_ASSERT_EQUAL(1, s_drive.timeouts);
+        TEST_ASSERT_EQUAL(1, s_restarts);
+        TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result); /* and not "already there" */
+        TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+        TEST_ASSERT_FALSE(MOODS(MOOD_FAILED)); /* nobody had to do anything, or was told to */
+        TEST_ASSERT_FALSE(TOLD(RIP_STAGE_FAILED));
+        TEST_ASSERT_LESS_OR_EQUAL(cycles + 1u, s_cycles); /* the player was not switched off for it */
+        TEST_ASSERT_EQUAL(0, s_player.status.doubtful);
+        TEST_ASSERT_TRUE(s_drive.open && s_player.ejected);
+        check_card();
+    }
+}
+
+/* The player's half minute to show its card starts anew when a silent drive took it away.
+ * Otherwise it would be switched off and on, just when it is about to come back. */
+static void test_the_player_gets_its_time_after_a_silence(void) {
+    s_here = true;
+    slow_drive(1600, 40, 2000);
+    s_away_ms = 0, s_waking = 0; /* the drive is back at once, the player is not */
+    put_disc_in();
+    live(400000);
+    TEST_ASSERT_EQUAL(1, s_drive.timeouts);
+    TEST_ASSERT_EQUAL(1, s_cycles);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+/* After so many silences on one disc the next one is the last. */
+static void test_a_disc_can_only_stop_the_drive_so_often(void) {
+    char id[sizeof(s_dock.silences.disc)];
+    s_here = true;
+    put_disc_in();
+    live(8000);
+    snprintf(id, sizeof(id), "%s", s_dock.ripper.ids.musicbrainz);
+    tearDown(), setUp();
+    s_here = true;
+    slow_drive(1600, 40, 60000);
+    put_disc_in();
+    strcpy(s_dock.silences.disc, id);
+    s_dock.stops = s_dock.silences.count = READER_SILENCES - 1u;
+    for (unsigned i = 0; i < s_dock.silences.count; i++) s_dock.silences.silence[i].track = READER_NO_TRACK;
+    live(120000);
+    TEST_ASSERT_EQUAL(1, s_restarts);
+    TEST_ASSERT_EQUAL(RIP_DRIVE_GONE, s_dock.result);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_EQUAL_STRING("The CD drive stopped", s_player.status.message);
+}
+
+static void test_a_song_that_always_stops_the_drive(void) {
+    s_here = true;
+    slow_drive(1501, 299, 60000);
+    put_disc_in();
+    live(900000);
+    TEST_ASSERT_EQUAL(READER_PATIENCE, s_drive.timeouts);
+    TEST_ASSERT_EQUAL(READER_PATIENCE, s_restarts);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, s_dock.result);
+    TEST_ASSERT_EQUAL(RIP_STAGE_DONE, s_player.status.stage);
+    TEST_ASSERT_EQUAL(1, s_player.status.unread);
+    TEST_ASSERT_EQUAL_STRING("Song 2 can't be read.", s_player.status.message);
+    TEST_ASSERT_FALSE(TOLD(RIP_STAGE_FAILED));
+    /* The disc is out, and the lights still say that something is missing. */
+    TEST_ASSERT_TRUE(s_drive.open && s_player.ejected);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    /* Cleaned and put back in, it gets just that song. */
+    s_drive.scratches = 0;
+    uint32_t read = s_drive.sectors_read;
+    put_disc_in();
+    live(1000);
+    TEST_ASSERT_NOT_EQUAL(MOOD_FAILED, s_view.mood);
+    live(20000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    TEST_ASSERT_EQUAL(0, s_player.status.unread);
+    TEST_ASSERT_LESS_THAN(1000, s_drive.sectors_read - read);
+    check_card();
+}
+
+static void test_the_partly_sign_goes_with_the_player(void) {
+    s_here = true;
+    s_drive.scratches = 1;
+    s_drive.scratch[0] = (Scratch){ .first = 1501, .count = 299, .unreadable = true };
+    put_disc_in();
+    live(300000);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, s_dock.result);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    s_here = false;
+    live(2000);
+    TEST_ASSERT_EQUAL(MOOD_RESTING, s_view.mood);
+}
+
+static void test_a_drive_that_does_not_come_back(void) {
+    s_here = true;
+    slow_drive(1600, 40, 60000);
+    s_broken = true;
+    put_disc_in();
+    live(80000);
+    TEST_ASSERT_EQUAL(MOOD_LOADING, s_view.mood); /* it is given a minute */
+    TEST_ASSERT_EQUAL(RIP_STAGE_IDENTIFYING, s_player.status.stage);
+    TEST_ASSERT_FALSE(s_player.ejected);
+    live(60000);
+    for (unsigned i = 0; i < 2; i++) {
+        TEST_ASSERT_EQUAL(RIP_DRIVE_GONE, s_dock.result);
+        TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+        TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_player.status.stage);
+        TEST_ASSERT_EQUAL_STRING("The CD drive stopped", s_player.status.message);
+        TEST_ASSERT_TRUE(s_player.ejected); /* it can be used */
+        TEST_ASSERT_EQUAL(1, s_restarts);
+        live(300000);
+    }
+    /* Even if it does after all, the disc waits for somebody to say so. */
+    s_broken = false;
+    s_drive.scratches = 0;
+    live(60000);
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    s_button = BUTTON_HOLD;
+    live(60000);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+static void test_a_drive_that_never_answers_a_read(void) {
+    s_here = true;
+    slow_drive(0, DISC, 60000);
+    put_disc_in();
+    live(3600000);
+    TEST_ASSERT_LESS_OR_EQUAL(READER_SILENCES + 1u, s_restarts);
+    uint32_t restarts = s_restarts;
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+    TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_player.status.stage);
+    TEST_ASSERT_TRUE(s_player.ejected);
+    live(600000);
+    TEST_ASSERT_EQUAL(restarts, s_restarts); /* it has given up */
+    TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+}
+
+static void test_the_button_when_the_drive_is_silent(void) {
+    for (unsigned later = 0; later < 2; later++) {
+        tearDown(), setUp();
+        s_here = true;
+        slow_drive(1600, 40, 60000);
+        s_press_when_silent = !later;
+        put_disc_in();
+        if (later) { /* while it starts again */
+            while (s_drive.timeouts == 0) live(100);
+            live(1000);
+            TEST_ASSERT_TRUE(s_dock.waiting);
+            s_button = BUTTON_PRESS;
+        }
+        live(120000);
+        TEST_ASSERT_EQUAL(1, s_drive.timeouts);
+        TEST_ASSERT_EQUAL(RIP_STOPPED, s_dock.result);
+        TEST_ASSERT_TRUE(s_drive.open);
+        TEST_ASSERT_TRUE(s_player.ejected);
+        TEST_ASSERT_EQUAL(MOOD_RESTING, s_view.mood);
+        s_drive.scratches = 0;
+        put_disc_in(); /* another day */
+        live(20000);
+        TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+        check_card();
+    }
 }
 
 static void test_exfat(void) {
@@ -602,6 +830,14 @@ int main(void) {
     RUN_TEST(test_the_button);
     RUN_TEST(test_bad_cables);
     RUN_TEST(test_other_things_in_the_way);
+    RUN_TEST(test_a_slow_place_does_not_stop_the_copy);
+    RUN_TEST(test_the_player_gets_its_time_after_a_silence);
+    RUN_TEST(test_a_disc_can_only_stop_the_drive_so_often);
+    RUN_TEST(test_a_song_that_always_stops_the_drive);
+    RUN_TEST(test_the_partly_sign_goes_with_the_player);
+    RUN_TEST(test_a_drive_that_does_not_come_back);
+    RUN_TEST(test_a_drive_that_never_answers_a_read);
+    RUN_TEST(test_the_button_when_the_drive_is_silent);
     RUN_TEST(test_exfat);
     RUN_TEST(test_new_firmware);
     RUN_TEST(test_the_built_firmware);
