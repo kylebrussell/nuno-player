@@ -9,7 +9,7 @@
  * that still packs well, since the dock's processor has to keep up with the drive. */
 
 #define FLAC_WRITER_TAGS   24u
-#define FLAC_WRITER_BUFFER 32768u
+#define FLAC_WRITER_BUFFER (128u * 1024u) /* batch card writes and directory updates */
 
 typedef struct {
     const DockFiles *files;

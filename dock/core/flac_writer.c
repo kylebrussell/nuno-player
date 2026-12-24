@@ -89,7 +89,8 @@ bool FlacWriter_Open(FlacWriter *writer, const DockFiles *files, const char *pat
         FLAC__stream_encoder_set_sample_rate(e, 44100u) && FLAC__stream_encoder_set_compression_level(e, 2u) &&
         FLAC__stream_encoder_set_blocksize(e, 4096u) && FLAC__stream_encoder_set_max_residual_partition_order(e, 5u) &&
         FLAC__stream_encoder_set_total_samples_estimate(e, samples) && add_metadata(writer, samples, tags) &&
-        FLAC__stream_encoder_init_stream(e, write_cb, seek_cb, tell_cb, NULL, writer) == FLAC__STREAM_ENCODER_INIT_STATUS_OK) {
+        FLAC__stream_encoder_init_stream(e, write_cb, seek_cb, tell_cb, NULL, writer) == FLAC__STREAM_ENCODER_INIT_STATUS_OK &&
+        files->sync(writer->file)) {
         return true;
     }
     writer->failed = true;
@@ -99,6 +100,7 @@ bool FlacWriter_Open(FlacWriter *writer, const DockFiles *files, const char *pat
 
 bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples) {
     static FLAC__int32 wide[2u * ADD_SAMPLES];
+    uint64_t before = writer->position;
     while (samples > 0u && !writer->failed) {
         uint32_t count = samples < ADD_SAMPLES ? samples : ADD_SAMPLES;
         for (uint32_t i = 0; i < 2u * count; i++, pcm += 2) {
@@ -106,6 +108,11 @@ bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples) {
         }
         writer->failed = !FLAC__stream_encoder_process_interleaved(writer->encoder, wide, count);
         samples -= count;
+    }
+    /* A subsequent CD read can disconnect the card without warning. Every cluster
+     * written so far must be reachable from the temporary file after remount. */
+    if (!writer->failed && writer->position != before) {
+        writer->failed = !writer->files->sync(writer->file);
     }
     return !writer->failed;
 }

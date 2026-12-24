@@ -59,8 +59,7 @@ typedef struct {
     unsigned stops;            /* on this disc */
     bool waiting;              /* for the drive to come back */
     uint32_t waiting_since;
-    bool starting;             /* it was switched off and on, and has not said anything about the disc since */
-    uint32_t away_at;          /* when it was last seen to be missing */
+    bool starting;             /* neither a ready disc nor an open tray since the restart */
     bool open_tray;            /* as soon as it can */
     bool word_left;            /* `told` is for the player, once its card is back */
 

@@ -50,6 +50,10 @@ static bool seek_file(DockFile *file, uint64_t position) {
     return fseeko(file->stream, (off_t)position, SEEK_SET) == 0;
 }
 
+static bool sync_file(DockFile *file) {
+    return fflush(file->stream) == 0 && !file->card->broken;
+}
+
 static uint64_t size_of(DockFile *file) {
     struct stat info;
     return fflush(file->stream) == 0 && fstat(fileno(file->stream), &info) == 0 ? (uint64_t)info.st_size : 0u;
@@ -98,7 +102,7 @@ static uint64_t free_bytes(void *context) {
 DockFiles PosixFiles(PosixCard *card) {
     return (DockFiles){
         .context = card, .open = open_file, .read = read_file, .write = write_file, .seek = seek_file, .size = size_of,
-        .close = close_file, .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file,
+        .sync = sync_file, .close = close_file, .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file,
         .remove = remove_file, .free_bytes = free_bytes,
     };
 }

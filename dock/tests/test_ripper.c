@@ -712,12 +712,26 @@ static void test_a_stale_log_cannot_claim_replaced_music(void) {
     TEST_ASSERT_EQUAL_STRING("original", contents);
 }
 
+static bool sync_empty_only(DockFile *file) {
+    return s_host.files.size(file) == 0u;
+}
+
+static void test_failed_checkpoint_stops_the_copy(void) {
+    s_host.files.sync = sync_empty_only;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_FALSE(s_host.files.exists(s_host.files.context, LOG_FOLDER "/copying.tmp"));
+    TEST_ASSERT_EQUAL(0, files_in("/Music/Someone/Test Disc"));
+    s_host.files = PosixFiles(&s_card);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_disc("/Music/Someone/Test Disc");
+}
+
 static void test_a_full_or_failing_card(void) {
     s_card.free_bytes = 10u * 1024u * 1024u;
     TEST_ASSERT_EQUAL(RIP_CARD_FULL, rip(false));
     TEST_ASSERT_EQUAL_STRING("The card is full", s_last.message);
     unsigned failures = 0;
-    for (uint32_t writes = 1;; writes += 31) {
+    for (uint32_t writes = 1;; writes += 13) {
         setUp();
         s_card.writes_left = writes;
         RipResult result = rip(false);
@@ -795,6 +809,7 @@ int main(int count, char **arguments) {
     s_seen = malloc(READER_WINDOW * 4u);
     UNITY_BEGIN();
     if (strcmp(s_part, "faults") == 0) {
+        RUN_TEST(test_failed_checkpoint_stops_the_copy);
         RUN_TEST(test_a_full_or_failing_card);
         RUN_TEST(test_a_drive_that_disappears);
     } else if (strcmp(s_part, "unread") == 0) {

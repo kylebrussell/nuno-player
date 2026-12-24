@@ -11,7 +11,6 @@
 #define CARD_WAIT_MS   30000u  /* then ask again: it may have been flat, or switched off */
 #define EJECT_TRIES    10u     /* the card may still be saving */
 #define DRIVE_BACK_MS  60000u  /* a drive that has not come back by then won't */
-#define DRIVE_START_MS 30000u  /* and it may need so long to find the disc in it */
 #define OTHER_STOPS    3u      /* that did not happen in a song */
 
 static void set_mood(DockSession *session, DockMood mood, uint16_t permille) {
@@ -142,7 +141,6 @@ static void look_for_update(DockSession *session) {
 
 static void restart_drive(DockSession *session) {
     session->host->restart_cd_drive(session->host->context);
-    session->away_at = session->host->now_ms(session->host->context);
     session->starting = true;
 }
 
@@ -150,6 +148,16 @@ static void forget_stops(DockSession *session) {
     memset(&session->silences, 0, sizeof(session->silences));
     session->stops = 0u;
     session->waiting = false;
+}
+
+/* Both a silent command and a silent read elsewhere to clear the drive's
+ * cache count against the smaller limit. Only the reader logs the latter. */
+static bool too_many_stops(const DockSession *session) {
+    unsigned in_songs = 0u;
+    for (unsigned i = 0; i < session->silences.count; i++) {
+        in_songs += session->silences.silence[i].track != READER_NO_TRACK;
+    }
+    return session->stops >= READER_SILENCES || session->stops >= in_songs + OTHER_STOPS;
 }
 
 /* For when the drive took the player's card along: it gets the message when it is back. */
@@ -175,11 +183,13 @@ static void drive_stopped(DockSession *session) {
     if (session->stop) {
         session->open_tray = true;
         leave_word(session, RIP_STOPPED);
-    } else if (session->silences.count >= READER_SILENCES || session->stops >= session->silences.count + OTHER_STOPS) {
+    } else if (too_many_stops(session)) {
         leave_word(session, RIP_DRIVE_GONE);
     } else {
+        if (!session->waiting) {
+            session->waiting_since = host->now_ms(host->context);
+        }
         session->waiting = true;
-        session->waiting_since = host->now_ms(host->context);
         set_mood(session, MOOD_LOADING, 0u);
     }
 }
@@ -188,10 +198,6 @@ static void drive_stopped(DockSession *session) {
 static void wait_for_drive(DockSession *session, CardDrive *card) {
     const DockHost *host = session->host;
     uint32_t now = host->now_ms(host->context);
-    if (now - session->waiting_since > DRIVE_BACK_MS) {
-        leave_word(session, RIP_DRIVE_GONE);
-        return;
-    }
     set_mood(session, MOOD_LOADING, 0u);
     if (card && now - session->told_at >= TELL_MS) {
         session->told_at = now;
@@ -263,18 +269,23 @@ static void check_disc(DockSession *session, MmcDrive *drive) {
     }
     session->disc_checked_at = now;
     session->disc = drive ? Mmc_DiscState(drive) : DISC_NONE;
+    if (session->waiting && session->starting && session->disc != DISC_TRAY_OPEN &&
+        host->now_ms(host->context) - session->waiting_since >= DRIVE_BACK_MS) {
+        leave_word(session, RIP_DRIVE_GONE);
+    }
     if (session->disc == DISC_DRIVE_GONE) {
-        restart_drive(session);
+        if (session->waiting) {
+            drive_stopped(session); /* the same recovery, with the same deadline */
+        } else if (!session->handled || session->result != RIP_DRIVE_GONE) {
+            restart_drive(session);
+        }
         session->disc = DISC_NONE;
         return;
     }
-    /* A drive that is away or just starting has not looked at its disc yet. It is still
-     * the same one, unless the tray opens. */
-    if (!drive) {
-        session->away_at = now;
-        return;
-    }
-    if (session->starting && now - session->away_at < DRIVE_START_MS && (session->disc == DISC_NONE || session->disc == DISC_LOADING)) {
+    /* While spinning up, even "no disc" can change back to "loading".
+     * Preserve the retry limits and any terminal result until the drive
+     * finds the disc or we see the tray open. */
+    if (!drive || (session->starting && session->disc != DISC_READY && session->disc != DISC_TRAY_OPEN)) {
         return;
     }
     session->starting = false;

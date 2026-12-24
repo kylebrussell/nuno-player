@@ -11,6 +11,7 @@
 
 #define SPARE_BYTES   (4u * 1024u * 1024u)
 #define SAME_NAME_MAX 20u
+#define PART_FILE     LOG_FOLDER "/copying.tmp"
 
 /* --- Settings --------------------------------------------------------- */
 
@@ -458,7 +459,6 @@ static RipResult rip_track(Ripper *ripper, unsigned index) {
     const DockFiles *files = &ripper->host->files;
     const TocTrack *place = &ripper->toc.track[index];
     RippedTrack *track = &ripper->track[index];
-    char part[PATH_ROOM];
 
     ripper->status.track = place->number;
     Name_Copy(ripper->status.title, sizeof(ripper->status.title), ripper->album.track[index].title, NAME_ROOM);
@@ -473,9 +473,8 @@ static RipResult rip_track(Ripper *ripper, unsigned index) {
         *track = before;
         return RIP_CARD_FAILED;
     }
-    if (snprintf(part, sizeof(part), "%s/copying.tmp", ripper->folder) >= (int)sizeof(part) ||
-        !Files_MakeWayFor(files, part) ||
-        !FlacWriter_Open(&ripper->writer, files, part, (uint64_t)place->sectors * SECTOR_SAMPLES, tags_for(ripper, index))) {
+    if (!Files_MakeWayFor(files, track->path) ||
+        !FlacWriter_Open(&ripper->writer, files, PART_FILE, (uint64_t)place->sectors * SECTOR_SAMPLES, tags_for(ripper, index))) {
         *track = before;
         return why_card_failed(ripper);
     }
@@ -490,6 +489,9 @@ static RipResult rip_track(Ripper *ripper, unsigned index) {
     }
 
     ripper->status.stage = RIP_STAGE_COPYING;
+    if (result != RIP_DONE) {
+        ripper->writer.failed = true; /* discard buffered data, particularly after losing USB */
+    }
     bool saved = FlacWriter_Close(&ripper->writer);
     if (result == RIP_DONE && !ripper->reader.have_audio) {
         ripper->reader.dead = true;
@@ -510,8 +512,8 @@ static RipResult rip_track(Ripper *ripper, unsigned index) {
         ripper->status.doubtful += track->report.doubtful;
         bool replace = files->exists(files->context, track->path);
         track->done = (!replace || FlacWriter_IsTrack(files, track->path, ripper->ids.musicbrainz, place->number)) &&
-                      patch_gain(files, part, "TRACK", track->lufs, track->peak, false) &&
-                      files->rename(files->context, part, track->path, replace);
+                      patch_gain(files, PART_FILE, "TRACK", track->lufs, track->peak, false) &&
+                      files->rename(files->context, PART_FILE, track->path, replace);
         if (track->done) {
             Loudness_Merge(&ripper->album_heard, &ripper->heard);
             /* Only remove a distinct old file when installing at a vacant
@@ -525,7 +527,7 @@ static RipResult rip_track(Ripper *ripper, unsigned index) {
         }
     }
     if (!track->done) {
-        files->remove(files->context, part);
+        files->remove(files->context, PART_FILE);
         *track = before;
     }
     return result;
@@ -701,6 +703,14 @@ static RipResult run(Ripper *ripper, bool again) {
             count_in(ripper, &ripper->track[i]);
         } else {
             sectors += ripper->toc.track[i].sectors;
+        }
+    }
+    /* A USB reset can leave the last incomplete file on the card. Reclaim it
+     * before checking whether there is room to start that track over. */
+    if (host->files.exists(host->files.context, PART_FILE)) {
+        host->files.remove(host->files.context, PART_FILE);
+        if (host->files.exists(host->files.context, PART_FILE)) {
+            return RIP_CARD_FAILED;
         }
     }
     if (host->files.free_bytes(host->files.context) < (uint64_t)sectors * SECTOR_BYTES + SPARE_BYTES) {
