@@ -1287,6 +1287,114 @@ static void check_beside_theirs(const char *album, bool insisted, const char *wh
     TEST_ASSERT_EQUAL_MESSAGE(RIP_ALREADY_THERE, rip(false), where);
 }
 
+/* A failed lookup of the pending path must not give us permission to
+ * replace whatever we find there on the next insertion. */
+static const char *s_lookup_path;
+static unsigned s_lookups;
+static FileStatus fail_checkpoint_lookup(void *context, const char *path, uint64_t *id) {
+    if (strcmp(path, s_lookup_path) == 0 && ++s_lookups == 2u) {
+        return FILE_UNKNOWN; /* the first call was the folder check */
+    }
+    return PosixFiles(&s_card).identify(context, path, id);
+}
+
+static void test_failed_lookup_then_pending_song_supplied(void) {
+    make_the_other_players_album("Test Disc");
+    s_lookup_path = FIRST_SONG;
+    s_lookups = 0;
+    s_host.files.identify = fail_checkpoint_lookup;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_FALSE(s_host.files.exists(&s_card, LOG_FOLDER "/new.tmp"));
+    s_host.files = PosixFiles(&s_card);
+    copy_theirs_over("Test Disc", "01*");
+    uint32_t before = crc_of_file(FIRST_SONG);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(FIRST_SONG));
+    check_disc("/Music/Someone/Test Disc (2)");
+
+    setUp();
+    s_lookup_path = "/Music/Someone/Test Disc/04 Four.flac";
+    s_lookups = 0;
+    s_host.files.identify = fail_checkpoint_lookup;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    s_host.files = PosixFiles(&s_card);
+    copy_theirs_over("Test Disc", "04*");
+    before = crc_of_file(s_lookup_path);
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(s_lookup_path));
+}
+
+static void test_an_unrelated_file_reuses_the_pending_file_id(void) {
+    cut_before_logging_first_song();
+    run_shell("printf data > 'card_copied/Music/Someone/Test Disc/01 One.flac'");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    char contents[32];
+    slurp(FIRST_SONG, contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("data", contents);
+    check_disc("/Music/Someone/Test Disc (2)");
+}
+
+static void cut_removing_original(void *context, const char *path) {
+    if (strcmp(path, "/Music/Someone/Test Disc/02 Two.flac") == 0) s_card.broken = true;
+    else PosixFiles(&s_card).remove(context, path);
+}
+
+static void test_manual_song_after_move_rollback(void) {
+    make_the_other_players_album("New Disc");
+    const char *song = "/Music/Someone/New Disc/02 Two.flac";
+    for (unsigned cut = 0; cut < 2; cut++) {
+        start_copy(true);
+        ruin(0, 1);
+        s_host.files.remove = cut ? cut_removing_original : protect_song_two;
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+        if (cut) restore_cut_card();
+        else s_host.files = PosixFiles(&s_card);
+        TEST_ASSERT_EQUAL(cut, s_host.files.exists(&s_card, song));
+        copy_theirs_over("New Disc", "02*");
+        uint32_t before = crc_of_file(song);
+        TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+        TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(song));
+        check_disc("/Music/Someone/New Disc (2)");
+    }
+}
+
+static void test_supplied_song_after_final_log_cut(void) {
+    make_the_other_players_album("Test Disc");
+    ruin(0, 3);
+    s_steps = 0;
+    s_cut_before = 9; /* initial log, three installs and logs, missing song, then complete */
+    s_host.files.rename = rename_until_cut;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    restore_cut_card();
+    s_drive.scratches = 0;
+    copy_theirs_over("Test Disc", "04*");
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(true));
+    check_disc("/Music/Someone/Test Disc (2)");
+}
+
+static void test_force_before_first_checkpointed_song(void) {
+    make_the_other_players_album("Test Disc");
+    copy_theirs_over("Test Disc", "*");
+    stop_in_song(1, true);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_theirs("Test Disc");
+    check_disc("/Music/Someone/Test Disc (2)");
+}
+
+static void test_force_after_last_previous_song(void) {
+    make_the_other_players_album("New Disc");
+    ruin(0, 3);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+    s_drive.scratches = 0;
+    names_during_cut("New Disc", "One");
+    stop_in_song(4, true);
+    copy_theirs_over("New Disc", "*");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_theirs("New Disc");
+    check_disc("/Music/Someone/New Disc (2)");
+}
+
 static void test_the_album_is_copied_over_a_stopped_copy(void) {
     for (unsigned forced = 0; forced < 2; forced++) {
         const char *album = forced ? "New Disc" : "Test Disc";
@@ -1429,14 +1537,16 @@ static void test_the_album_is_copied_over_old_names(void) {
     static const char *const old[] = { "Uno", "Two", "Tres", "Cuatro" };
     static const char *const titles[] = { "One", "Two", "Three", "Four" };
     make_the_other_players_album("Test Disc");
-    for (unsigned song = 1; song <= 5; song++) {
-        bool keeps = song == 5; /* song one can't be read, and it stops in song three */
+    /* When track one is unreadable, stop either before or after the first replacement. */
+    static const unsigned stops[] = { 1, 2, 3, 4, 2, 3 };
+    for (unsigned i = 0; i < sizeof(stops) / sizeof(stops[0]); i++) {
+        bool keeps = i >= 4;
         setUp();
         s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Test Disc", "Someone", old, NULL, 4);
         TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
         s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Test Disc", "Someone", titles, NULL, 4);
         if (keeps) ruin(0, 0);
-        stop_in_song(keeps ? 3 : song, true);
+        stop_in_song(stops[i], true);
         copy_theirs_over("Test Disc", "*");
         TEST_ASSERT_EQUAL(keeps ? RIP_PARTLY : RIP_DONE, rip(false));
         check_theirs("Test Disc");
@@ -1492,6 +1602,42 @@ static void test_the_album_is_copied_over_with_an_original_left(void) {
     TEST_ASSERT_EQUAL_STRING("Song 2 can't be read. Old copy kept.", s_last.message);
     check_theirs("New Disc");
     check_disc("/Music/Someone/New Disc (2)");
+    TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
+}
+
+static void test_a_restored_original_keeps_its_measurements(void) {
+    make_the_other_players_album("New Disc");
+    s_drive.scratches = 1;
+    s_drive.scratch[0] = (Scratch){ .first = 2600, .count = 5, .unreadable = true };
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    RippedTrack original = s_ripper.track[1];
+    Heard before = listen(original.path);
+    TEST_ASSERT_EQUAL(6, s_last.doubtful);
+    s_drive.scratches = 0;
+    names_during_cut("New Disc", "One");
+    s_host.files.remove = protect_song_two;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    s_host.files = PosixFiles(&s_card);
+    copy_theirs_over("New Disc", "*");
+    ruin(0, 1);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+    TEST_ASSERT_EQUAL_STRING("Song 2 can't be read. Old copy kept.", s_last.message);
+    TEST_ASSERT_EQUAL(6, s_last.doubtful);
+    const RippedTrack *kept = &s_ripper.track[1];
+    TEST_ASSERT_EQUAL_HEX32(original.crc, kept->crc);
+    TEST_ASSERT_EQUAL_HEX32(original.v1, kept->v1);
+    TEST_ASSERT_EQUAL_HEX32(original.v2, kept->v2);
+    TEST_ASSERT_EQUAL(original.peak, kept->peak);
+    TEST_ASSERT_EQUAL(original.blocks, kept->blocks);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, original.lufs, kept->lufs);
+    TEST_ASSERT_EQUAL(1, kept->report.spots);
+    TEST_ASSERT_EQUAL(99, kept->report.spot[0].first);
+    TEST_ASSERT_EQUAL(6, kept->report.spot[0].count);
+    Heard after = listen("/Music/Someone/New Disc (2)/02 Two.flac");
+    TEST_ASSERT_EQUAL_size_t(before.size, after.size);
+    TEST_ASSERT_EQUAL_MEMORY(before.pcm, after.pcm, before.size);
+    free(before.pcm), free(after.pcm);
+    check_theirs("New Disc");
     TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
 }
 
@@ -1632,8 +1778,10 @@ static bool s_let_go;
 
 static DockFile *open_lost(void *context, const char *path, bool write) {
     DockFile *file = PosixFiles(&s_card).open(context, path, write);
-    if (strcmp(path, s_lost_path) == 0) s_lost = write ? NULL : file;
-    else if (file == s_lost) s_lost = NULL; /* that one was closed */
+    if (s_lost_path && strcmp(path, s_lost_path) == 0) {
+        if (file && write) s_lost_path = NULL; /* the new file at this name is readable */
+        s_lost = write ? NULL : file;
+    } else if (file == s_lost) s_lost = NULL; /* that one was closed */
     return file;
 }
 
@@ -2098,6 +2246,12 @@ int main(int count, char **arguments) {
         RUN_TEST(test_a_damaged_spot_in_the_log);
         RUN_TEST(test_the_end_of_a_line_that_is_too_long);
     } else if (strcmp(s_part, "copied") == 0) {
+        RUN_TEST(test_failed_lookup_then_pending_song_supplied);
+        RUN_TEST(test_an_unrelated_file_reuses_the_pending_file_id);
+        RUN_TEST(test_manual_song_after_move_rollback);
+        RUN_TEST(test_supplied_song_after_final_log_cut);
+        RUN_TEST(test_force_before_first_checkpointed_song);
+        RUN_TEST(test_force_after_last_previous_song);
         RUN_TEST(test_the_album_is_copied_over_a_stopped_copy);
         RUN_TEST(test_the_album_is_copied_over_a_copy_that_was_cut);
         RUN_TEST(test_one_song_is_copied_over_a_stopped_copy);
@@ -2106,6 +2260,7 @@ int main(int count, char **arguments) {
         RUN_TEST(test_the_album_is_copied_over_old_names);
         RUN_TEST(test_the_album_is_copied_over_before_a_kept_song_moves);
         RUN_TEST(test_the_album_is_copied_over_with_an_original_left);
+        RUN_TEST(test_a_restored_original_keeps_its_measurements);
         RUN_TEST(test_the_album_is_copied_over_and_the_disc_gets_dirty);
         RUN_TEST(test_a_kept_song_that_was_not_taken_back);
         RUN_TEST(test_no_answer_about_whose_album_it_is);

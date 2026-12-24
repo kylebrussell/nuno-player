@@ -147,6 +147,9 @@ the album details and guest credits for songs that don't have files yet.
 
 An unfinished log also records where to resume.
 
+- `forced` records a request for a fresh copy until the attempt finishes. It survives a stop
+  before the first song and a stop after the last original has been replaced. For older logs
+  the dock infers this request from `replacing` or songs still waiting for replacement.
 - While `replacing` is present, the original album's names and folder still apply if no new song
   can be read. The `into F` and `target` lines save the new folder and names in case the disc or
   database gives a different answer next time. If all songs were kept in place, the dock can
@@ -158,15 +161,23 @@ An unfinished log also records where to resume.
   Before the first install the dock can choose a free folder and look up the names again.
   If the lookup fails, it uses the saved target names.
 - Before renaming `copying.tmp`, the dock appends its measurements in a `ready` record and
-  saves its file ID in an `install` line. A rename preserves the first cluster on FAT and the
-  inode in the simulator. That distinguishes the new song from an original with the same path
-  and tags. If the card disconnects after the rename, the dock can recover the measurements
-  without reading that song from the CD again. The next log update replaces these lines.
+  saves its file ID and metadata checksums in an `install` line. A rename preserves the first
+  cluster on FAT and the inode in the simulator. Either can be reused by a different file.
+  The checksums cover the file size, FLAC stream information and Vorbis comments. They let
+  the dock recognize a changed file without reading the audio again. Older logs with only
+  the file ID still work.
+- `metadata N` keeps these checksums for installed songs until the log is complete. Two
+  checksums cover the album gain and peak separately. The last checkpoint before updating
+  these tags records their exact new values in `finishing`. A restart can then recognize a
+  half-finished update and use the same values for every song.
 - `install none` follows a `pending` line when there was no file at F yet. If one is there later and the
-  log has no real `install` line, it isn't from the dock, so the dock doesn't replace it.
+  log has no real `install` line, it isn't from the dock, so the dock doesn't replace it. If
+  the card cannot answer that lookup, the dock stops before starting a new log.
 - `moved N file F` means song N is safe at its new location. The dock checks that F is a separate
-  copy of that song before removing it. If the original is read-only, the dock stops and retries
-  on the next insertion. Folder cleanup removes only empty directories.
+  copy of that song before removing it. The `original` and `original spot` lines keep its measurements
+  and damaged ranges in case the new folder is taken over. If a retained song has to move back
+  because the original is read-only, the log identifies the temporary destination until its
+  removal succeeds. Folder cleanup removes only empty directories.
 - `kept N` follows a `track` line when the dock had to keep the earlier copy of an unreadable song.
   The warning lasts through a restart.
 
@@ -190,13 +201,15 @@ and the disc is copied to a folder of its own.
 
 Somebody can also put the same album on the player themselves, from another player say, or just the songs
 that the dock couldn't read. A folder is theirs if it has every song of the disc under the album's names and
-at least one that can't be from this copy, since only the pending song can be ahead of the log. The dock then
+at least one that can't be from this copy. The dock checks even after the last install, when the
+log may still list unreadable songs but have no pending song. The dock then
 reports "Already on this nuno" and copies nothing. It goes by the disc ID and song number in the tags and
 doesn't compare the audio. That also holds without a log, for each folder the dock would try.
 
 If somebody held the button for a new copy, now or before it was stopped, their songs are left alone and the
-disc goes to a folder of its own. Old songs of ours still go when their new copies are safe. If only some songs were copied over, or only some have the names that the dock would give them, the
-copy stops until the conflict is resolved, unless it had saved none yet.
+disc goes to a folder of its own. Old songs of ours still go when their new copies are safe.
+If only some songs were copied over, or only some have the names that the dock would give them,
+the copy stops until the conflict is resolved, unless it had saved none yet.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to

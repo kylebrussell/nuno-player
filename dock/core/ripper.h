@@ -49,6 +49,8 @@ typedef struct {
     bool done;             /* the file at `path` is the one to keep */
     bool earlier;          /* it is from an earlier copy; if not done, only until there is a new one */
     bool unread;           /* nothing of it could be read this time */
+    bool has_metadata_crc;
+    FlacMetadataCrc metadata_crc; /* recognizes an unfinished install even when FAT recycles a cluster */
     uint32_t crc, v1, v2;
     uint16_t peak;
     float lufs;
@@ -66,10 +68,12 @@ typedef struct {
     DriveIdentity identity;
     RippedTrack track[TOC_MAX_TRACKS];
     char folder[PATH_ROOM];
+    char album_gain[10], album_peak[9]; /* exact values to finish writing after a cut */
+    bool forced;           /* a fresh copy was requested, until the whole attempt ends */
     bool replacing;        /* a forced copy has yet to replace its first song */
     struct {               /* an old file that a song has just been moved or copied away from */
         unsigned number;   /* the song's */
-        char path[PATH_ROOM]; /* empty = there is none */
+        RippedTrack original; /* empty path = there is none */
     } leaving;
     struct {               /* what the log said before */
         Album album;
