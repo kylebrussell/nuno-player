@@ -37,6 +37,10 @@ TrackMatch FlacWriter_CheckTrack(const DockFiles *files, const char *path, const
 /* The ID of the disc that a FLAC says it came from, or "". False if the card could not be read. */
 bool FlacWriter_DiscOf(const DockFiles *files, const char *path, char *disc, size_t room);
 bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number);
+/* Checks the file size, STREAMINFO and Vorbis comments without reading the audio.
+ * Check the two album tags separately because finishing changes them one at a time. */
+typedef struct { uint32_t fixed, gain, peak; } FlacMetadataCrc;
+bool FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc);
 
 /* Copy an earlier FLAC into a temporary file with the new album's names.
  * The encoder must be closed. Reuses its buffer for the transfer. */

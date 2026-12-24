@@ -1,6 +1,7 @@
 /* Identifying a disc, naming it, and the sums over its audio. */
 #include "album.h"
 #include "checksum.h"
+#include "flac_writer.h"
 #include "loudness.h"
 #include "names_db.h"
 #include "offsets.h"
@@ -120,6 +121,56 @@ static void test_checksums(void) {
     TEST_ASSERT_EQUAL_HEX32(v1, sum.v1);
     TEST_ASSERT_EQUAL_HEX32(v2, sum.v2);
     free(pcm);
+}
+
+static void test_flac_metadata_crc(void) {
+    static FlacWriter writer;
+    static const uint8_t silence[SECTOR_BYTES];
+    char path[] = "/tmp/nuno_song_XXXXXX", note[400] = "COMMENT=";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    PosixCard card = {0};
+    DockFiles files = PosixFiles(&card);
+    memset(note + 8, 'a', sizeof(note) - 9u);
+    const char *tags[] = { note, "REPLAYGAIN_ALBUM_GAIN=+00.00 dB", "replaygain_album_peak=0.000000",
+                           "REPLAYGAIN_TRACK_GAIN=+00.00 dB", NULL };
+    TEST_ASSERT_TRUE(FlacWriter_Open(&writer, &files, path, SECTOR_SAMPLES, tags));
+    TEST_ASSERT_TRUE(FlacWriter_Add(&writer, silence, SECTOR_SAMPLES));
+    TEST_ASSERT_TRUE(FlacWriter_Close(&writer));
+
+    FlacMetadataCrc before, after;
+    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &before));
+    TEST_ASSERT_EQUAL(TAG_CHANGED, FlacWriter_PatchTag(&files, path, "REPLAYGAIN_ALBUM_GAIN", "-03.24 dB"));
+    TEST_ASSERT_EQUAL(TAG_CHANGED, FlacWriter_PatchTag(&files, path, "REPLAYGAIN_ALBUM_PEAK", "0.932123"));
+    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &after));
+    TEST_ASSERT_EQUAL_HEX32(before.fixed, after.fixed);
+    TEST_ASSERT_NOT_EQUAL(before.gain, after.gain);
+    TEST_ASSERT_NOT_EQUAL(before.peak, after.peak);
+    TEST_ASSERT_EQUAL(TAG_CHANGED, FlacWriter_PatchTag(&files, path, "REPLAYGAIN_TRACK_GAIN", "-02.50 dB"));
+    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &after));
+    TEST_ASSERT_NOT_EQUAL(before.fixed, after.fixed);
+
+    /* Same length and tags, different audio digest in STREAMINFO. */
+    FILE *file = fopen(path, "r+b");
+    TEST_ASSERT_NOT_NULL(file);
+    TEST_ASSERT_EQUAL(0, fseek(file, 26, SEEK_SET));
+    int byte = fgetc(file);
+    TEST_ASSERT_EQUAL(0, fseek(file, -1, SEEK_CUR));
+    fputc(byte ^ 1, file);
+    fclose(file);
+    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &before));
+    TEST_ASSERT_NOT_EQUAL(after.fixed, before.fixed);
+    /* Changing the size counts even if the metadata is unchanged. */
+    file = fopen(path, "ab");
+    TEST_ASSERT_NOT_NULL(file);
+    fputc(0, file);
+    fclose(file);
+    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &after));
+    TEST_ASSERT_NOT_EQUAL(after.fixed, before.fixed);
+    TEST_ASSERT_EQUAL(0, truncate(path, 50)); /* cuts the comments short */
+    TEST_ASSERT_FALSE(FlacWriter_MetadataCrc(&files, path, &after));
+    unlink(path);
 }
 
 static void test_replaygain_tag_values(void) {
@@ -372,6 +423,7 @@ int main(void) {
     RUN_TEST(test_a_data_session_is_not_music);
     RUN_TEST(test_damaged_contents_lists);
     RUN_TEST(test_checksums);
+    RUN_TEST(test_flac_metadata_crc);
     RUN_TEST(test_loudness);
     RUN_TEST(test_replaygain_tag_values);
     RUN_TEST(test_cd_text);

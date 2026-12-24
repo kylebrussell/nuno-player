@@ -61,6 +61,8 @@ Holding the button to copy the whole disc again can give the album new names fro
 
 You can edit the songs' tags in other programs. The dock still recognises them if the disc ID and song number stay, and `2`, `02` and `2/12` all count as song 2.
 
+If every song of the disc is already in the album's folder, the player says "Already on this nuno" and nothing is copied, whoever put the songs there. So you can fill in a song that the dock couldn't read with a copy from another player. The dock looks only at the disc ID and song number in the tags, not at the sound, and songs without a disc ID don't count. Hold the button to get a fresh copy in a folder of its own.
+
 If another disc already uses one of the filenames, the dock tries a numbered album folder. A copy that has already saved songs in a folder stops if another file blocks the next song. Move the conflicting file with a computer before trying again.
 
 It doesn't compare your copy with other people's through AccurateRip. That service [needs an agreement first](http://www.accuraterip.com/3rdparty-access.htm). The log has the checksums it uses, in case you get one.
