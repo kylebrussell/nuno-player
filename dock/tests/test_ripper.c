@@ -1480,6 +1480,243 @@ static void test_tags_that_another_program_left(void) {
     TEST_ASSERT_EQUAL_STRING(before, after);
 }
 
+static FileStatus fail_first_song_id(void *context, const char *path, uint64_t *id) {
+    if (id && !strcmp(path, FIRST_SONG)) return FILE_UNKNOWN;
+    return PosixFiles(&s_card).identify(context, path, id);
+}
+
+/* A song with strange tags still has a file ID. Keep it across checkpoints until the tags
+ * make sense again, then notice even an in-place change. */
+static void test_replacing_a_song_with_strange_tags(void) {
+    make_the_other_players_album("Test Disc");
+    enum { REPLACED, REPAIRED, REPAIRED_OLDER_LOG };
+    for (unsigned kind = REPLACED; kind <= REPAIRED_OLDER_LOG; kind++) {
+        setUp();
+        stop_in_song(3, false);
+        change_number_of_tags(FIRST_SONG, -1);
+        stop_in_song(4, false);
+        if (kind == REPAIRED_OLDER_LOG) run_shell("sed -i.old '/^identity /d' card_copied/.nuno/rips/*.txt");
+        if (kind != REPLACED) change_number_of_tags(FIRST_SONG, 1);
+        s_edits = 0;
+        s_host.files.edit = cut_before_an_edit;
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+        restore_cut_card();
+
+        if (kind == REPLACED) {
+            copy_theirs_over("Test Disc", "01*");
+            s_host.files.identify = fail_first_song_id;
+            TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+            s_host.files = PosixFiles(&s_card);
+        }
+        TEST_ASSERT_EQUAL(TAG_CHANGED, FlacWriter_PatchTag(&s_host.files, FIRST_SONG, "REPLAYGAIN_ALBUM_GAIN", "+09.99 dB"));
+        uint32_t before = crc_of_file(FIRST_SONG);
+        TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+        TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(FIRST_SONG));
+    }
+}
+
+/* A forced copy can keep a song from a complete log, which has no identity records. */
+static void test_replacing_a_kept_song_with_strange_tags(void) {
+    make_the_other_players_album("Test Disc");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    change_number_of_tags(FIRST_SONG, -1);
+    ruin(0, 0);
+    s_edits = 0;
+    s_host.files.edit = cut_before_an_edit;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    restore_cut_card();
+    copy_theirs_over("Test Disc", "01*");
+    uint32_t before = crc_of_file(FIRST_SONG);
+    s_drive.scratches = 0;
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(FIRST_SONG));
+    check_disc("/Music/Someone/Test Disc (2)");
+}
+
+/* The last two tags, including the disc ID, are there despite what the count says. */
+static void test_moving_a_song_with_uncounted_tags(void) {
+    start_copy(true);
+    change_number_of_tags(FIRST_SONG, -2);
+    ruin(0, 0);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(true));
+    check_log_is_complete();
+    check_disc("/Music/Someone/New Disc");
+    Heard heard = listen("/Music/Someone/New Disc/01 One.flac");
+    TEST_ASSERT_NOT_NULL(strstr(heard.tags, "MUSICBRAINZ_DISCID="));
+    TEST_ASSERT_NOT_NULL(strstr(heard.tags, "ENCODEDBY=Nuno Disc Ripper\n"));
+    free(heard.pcm);
+
+    /* A program can also have erased that last tag and left the space behind. */
+    start_copy(true);
+    change_number_of_tags(FIRST_SONG, -1);
+    char path[2048];
+    snprintf(path, sizeof(path), "%s%s", s_card.root, FIRST_SONG);
+    FILE *file = fopen(path, "r+b");
+    TEST_ASSERT_NOT_NULL(file);
+    uint8_t head[46], spare[4u + sizeof("ENCODEDBY=Nuno Disc Ripper") - 1u] = {0};
+    TEST_ASSERT_EQUAL(sizeof(head), fread(head, 1, sizeof(head), file));
+    long length = (long)head[43] << 16 | (long)head[44] << 8 | head[45];
+    TEST_ASSERT_EQUAL(0, fseek(file, length - (long)sizeof(spare), SEEK_CUR));
+    TEST_ASSERT_EQUAL(sizeof(spare), fwrite(spare, 1, sizeof(spare), file));
+    TEST_ASSERT_EQUAL(0, fclose(file));
+    ruin(0, 0);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(true));
+    check_disc("/Music/Someone/New Disc");
+    check_log_is_complete();
+}
+
+/* A bad block length can make the audio look like spare bytes after the last tag.
+ * Preserve the original until that length is repaired. */
+static void test_moving_a_song_with_an_overlong_comment_block(void) {
+    char path[2048];
+    for (unsigned to_end = 0; to_end < 2; to_end++) {
+        start_copy(true);
+        ruin(0, 0);
+        snprintf(path, sizeof(path), "%s%s", s_card.root, FIRST_SONG);
+        FILE *file = fopen(path, "r+b");
+        TEST_ASSERT_NOT_NULL(file);
+        uint8_t head[4];
+        TEST_ASSERT_EQUAL(0, fseek(file, 42, SEEK_SET));
+        TEST_ASSERT_EQUAL(4, fread(head, 1, 4, file));
+        TEST_ASSERT_EQUAL(4, head[0]);
+        if (to_end) {
+            TEST_ASSERT_EQUAL(0, fseek(file, 0, SEEK_END));
+            long bytes = ftell(file) - 46;
+            TEST_ASSERT_EQUAL(0, fseek(file, 42, SEEK_SET));
+            fputc(0x84, file); /* last block, to the end of the file */
+            fputc(bytes >> 16, file), fputc(bytes >> 8, file), fputc(bytes, file);
+        } else {
+            TEST_ASSERT_EQUAL(0, fseek(file, 43, SEEK_SET));
+            fputc(0x10, file); /* one bad byte extends the block into the audio */
+        }
+        TEST_ASSERT_EQUAL(0, fclose(file));
+        uint32_t before = crc_of_file(FIRST_SONG);
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+        TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(FIRST_SONG));
+        TEST_ASSERT_FALSE(s_host.files.exists(&s_card, "/Music/Someone/New Disc/01 One.flac"));
+
+        file = fopen(path, "r+b");
+        TEST_ASSERT_NOT_NULL(file);
+        TEST_ASSERT_EQUAL(0, fseek(file, 42, SEEK_SET));
+        TEST_ASSERT_EQUAL(4, fwrite(head, 1, 4, file));
+        TEST_ASSERT_EQUAL(0, fclose(file));
+        TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+        check_log_is_complete();
+        check_disc("/Music/Someone/New Disc");
+    }
+}
+
+/* Only the first matching field is patched. A second gain or peak has to
+ * stay part of the fixed checksum, including while we finish the first. */
+static void test_duplicate_album_fields(void) {
+    for (unsigned edits = 1; edits <= 2; edits++) {
+        setUp();
+        stop_in_song(3, false);
+        edit_file(FIRST_SONG, "REPLAYGAIN_TRACK_GAIN=", "replaygain_album_gain=");
+        edit_file(FIRST_SONG, "REPLAYGAIN_TRACK_PEAK=", "replaygain_album_peak=");
+        s_edits = edits;
+        s_host.files.edit = cut_before_an_edit;
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+        restore_cut_card();
+        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        check_log_is_complete();
+        char one[64], two[64];
+        album_tags_of(FIRST_SONG, one);
+        album_tags_of("/Music/Someone/Test Disc/02 Two.flac", two);
+        TEST_ASSERT_EQUAL_STRING(two, one);
+    }
+}
+
+static unsigned value_offset(const char *path, const char *key) {
+    char head[1024];
+    slurp(path, head, sizeof(head));
+    size_t n = strlen(key);
+    for (unsigned i = 0; i + n < sizeof(head); i++) {
+        if (!memcmp(head + i, key, n)) return i + n;
+    }
+    TEST_FAIL_MESSAGE(key);
+    return 0;
+}
+
+/* Put the value three bytes before the end of the first sector without
+ * changing the comments or the audio. The move must account for this block. */
+static void pad_before_comments(const char *key) {
+    char path[2048];
+    snprintf(path, sizeof(path), "%s%s", s_card.root, FIRST_SONG);
+    FLAC__Metadata_SimpleIterator *it = FLAC__metadata_simple_iterator_new();
+    FLAC__StreamMetadata *pad = FLAC__metadata_object_new(FLAC__METADATA_TYPE_PADDING);
+    TEST_ASSERT_NOT_NULL(it);
+    TEST_ASSERT_NOT_NULL(pad);
+    TEST_ASSERT_TRUE(FLAC__metadata_simple_iterator_init(it, path, false, false));
+    pad->length = 509u - value_offset(FIRST_SONG, key) - 4u;
+    TEST_ASSERT_TRUE(FLAC__metadata_simple_iterator_insert_block_after(it, pad, false));
+    FLAC__metadata_object_delete(pad);
+    FLAC__metadata_simple_iterator_delete(it);
+    TEST_ASSERT_EQUAL(509, value_offset(FIRST_SONG, key));
+}
+
+static void test_album_fields_of_a_moved_song_fit_a_sector(void) {
+    const char *moved = "/Music/Someone/New Disc/01 One.flac";
+    for (unsigned peak = 0; peak <= 1; peak++) {
+        const char *key = peak ? "REPLAYGAIN_ALBUM_PEAK=" : "REPLAYGAIN_ALBUM_GAIN=";
+        start_copy(true);
+        pad_before_comments(key);
+        ruin(0, 0);
+        s_edits = peak ? 2 : 1;
+        s_host.files.edit = cut_before_an_edit;
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+        restore_cut_card();
+        unsigned at = value_offset(moved, key);
+        TEST_ASSERT_EQUAL(at / 512u, (at + (peak ? 7u : 8u)) / 512u);
+        TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+        TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+        check_log_is_complete();
+        check_disc("/Music/Someone/New Disc");
+    }
+}
+
+/* A tag edited in place can already cross the boundary. Let only the
+ * first sector reach the card. A change to the other sector is external. */
+static size_t s_split_width;
+static bool write_first_sector(DockFile *file, const void *data, size_t size) {
+    if (s_ripper.status.stage == RIP_STAGE_FINISHING && size == s_split_width) {
+        TEST_ASSERT_TRUE(PosixFiles(&s_card).write(file, data, 3u));
+        s_card.broken = true;
+        return false;
+    }
+    return PosixFiles(&s_card).write(file, data, size);
+}
+
+static void test_a_cut_inside_an_album_field_in_place(void) {
+    for (unsigned kind = 0; kind < 4; kind++) {
+        bool peak = kind & 1u, changed = kind & 2u;
+        setUp();
+        stop_in_song(3, false);
+        pad_before_comments(peak ? "REPLAYGAIN_ALBUM_PEAK=" : "REPLAYGAIN_ALBUM_GAIN=");
+        s_split_width = peak ? 8u : 9u;
+        s_host.files.write = write_first_sector;
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+        restore_cut_card();
+        if (changed) {
+            DockFile *file = s_host.files.edit(&s_card, FIRST_SONG);
+            TEST_ASSERT_NOT_NULL(file);
+            TEST_ASSERT_TRUE(s_host.files.seek(file, 513u));
+            TEST_ASSERT_TRUE(s_host.files.write(file, "9", 1u));
+            TEST_ASSERT_TRUE(s_host.files.close(file));
+            uint32_t before = crc_of_file(FIRST_SONG);
+            TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+            TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(FIRST_SONG));
+        } else {
+            TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+            check_log_is_complete();
+            char one[64], two[64];
+            album_tags_of(FIRST_SONG, one);
+            album_tags_of("/Music/Someone/Test Disc/02 Two.flac", two);
+            TEST_ASSERT_EQUAL_STRING(two, one);
+        }
+    }
+}
+
 static bool cut_after_song_three(void *context, const char *from, const char *to, bool replace) {
     bool ok = PosixFiles(&s_card).rename(context, from, to, replace);
     s_card.broken = s_card.broken || strstr(to, "/03 ") != NULL;
@@ -1528,6 +1765,16 @@ static void test_our_own_album_after_a_cut_while_tagging(void) {
     free(quiet);
 }
 
+static void cut_before_first_name(void) {
+    s_steps = 0;
+    s_cut_before = 2; /* the log, and then the song */
+    s_host.files.rename = rename_until_cut;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    restore_cut_card();
+    TEST_ASSERT_TRUE(s_host.files.exists(&s_card, LOG_FOLDER "/copying.tmp"));
+    TEST_ASSERT_FALSE(s_host.files.exists(&s_card, FIRST_SONG));
+}
+
 /* The copy is cut right before song one gets its name, so what is there later can't be ours. The log
  * has to say so, because the next disc takes the temporary file away. */
 static void test_the_first_song_never_got_its_name(void) {
@@ -1535,13 +1782,7 @@ static void test_the_first_song_never_got_its_name(void) {
     for (unsigned kind = 0; kind < 4; kind++) {
         bool forced = kind & 1u, other = kind & 2u;
         setUp();
-        s_steps = 0;
-        s_cut_before = 2; /* the log, and then the song */
-        s_host.files.rename = rename_until_cut;
-        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
-        restore_cut_card();
-        TEST_ASSERT_TRUE(s_host.files.exists(&s_card, LOG_FOLDER "/copying.tmp"));
-        TEST_ASSERT_FALSE(s_host.files.exists(&s_card, FIRST_SONG));
+        cut_before_first_name();
         if (other) {
             other_disc(true);
             names_during_cut("Other", "This");
@@ -1557,6 +1798,55 @@ static void test_the_first_song_never_got_its_name(void) {
         TEST_ASSERT_EQUAL(other ? 3 : 2, files_in("/Music/Someone"));
         check_log_is_complete();
     }
+}
+
+static char s_read_only_log[PATH_ROOM];
+static DockFile *edit_except_old_log(void *context, const char *path) {
+    return strcmp(path, s_read_only_log) == 0 ? NULL : PosixFiles(&s_card).edit(context, path);
+}
+
+static void test_a_read_only_log_from_another_disc(void) {
+    make_the_other_players_album("Test Disc");
+    cut_before_first_name();
+    snprintf(s_read_only_log, sizeof(s_read_only_log), LOG_FOLDER "/%s.txt", s_ripper.ids.musicbrainz);
+    uint32_t before = crc_of_file(s_read_only_log);
+    copy_theirs_over("Test Disc", "01*");
+    other_disc(true);
+    names_during_cut("Other", "This");
+    s_host.files.edit = edit_except_old_log;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_TRUE(s_host.files.exists(&s_card, LOG_FOLDER "/copying.tmp"));
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(true));
+    TEST_ASSERT_FALSE(s_host.files.exists(&s_card, LOG_FOLDER "/copying.tmp"));
+    TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(s_read_only_log));
+    run_shell("cmp their_album/01* card_copied/Music/Someone/'Test Disc'/01*");
+    check_log_is_complete();
+}
+
+/* The card fills up with only part of the cancellation written. */
+static bool write_six_bytes(DockFile *file, const void *bytes, size_t size) {
+    if (size > 6u) PosixFiles(&s_card).write(file, bytes, 6u);
+    return false;
+}
+
+static void test_a_short_write_cancelling_an_install(void) {
+    make_the_other_players_album("Test Disc");
+    cut_before_first_name();
+    other_disc(true);
+    names_during_cut("Other", "This");
+    s_host.files.write = write_six_bytes;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    TEST_ASSERT_TRUE(s_host.files.exists(&s_card, LOG_FOLDER "/copying.tmp"));
+    s_host.files = PosixFiles(&s_card);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    other_disc(false);
+    names_during_cut("Test Disc", "One");
+    copy_theirs_over("Test Disc", "01*");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    run_shell("cmp their_album/01* card_copied/Music/Someone/'Test Disc'/01*");
+    check_disc("/Music/Someone/Test Disc (2)");
+    check_log_is_complete();
 }
 
 static void test_force_before_first_checkpointed_song(void) {
@@ -2454,9 +2744,18 @@ int main(int count, char **arguments) {
         RUN_TEST(test_the_end_of_a_line_that_is_too_long);
     } else if (strcmp(s_part, "ours") == 0) {
         RUN_TEST(test_tags_that_another_program_left);
+        RUN_TEST(test_moving_a_song_with_uncounted_tags);
+        RUN_TEST(test_moving_a_song_with_an_overlong_comment_block);
+        RUN_TEST(test_duplicate_album_fields);
+        RUN_TEST(test_album_fields_of_a_moved_song_fit_a_sector);
+        RUN_TEST(test_a_cut_inside_an_album_field_in_place);
         RUN_TEST(test_our_own_album_after_a_cut_while_tagging);
     } else if (strcmp(s_part, "copied") == 0) {
+        RUN_TEST(test_replacing_a_song_with_strange_tags);
+        RUN_TEST(test_replacing_a_kept_song_with_strange_tags);
         RUN_TEST(test_the_first_song_never_got_its_name);
+        RUN_TEST(test_a_read_only_log_from_another_disc);
+        RUN_TEST(test_a_short_write_cancelling_an_install);
         RUN_TEST(test_failed_lookup_then_pending_song_supplied);
         RUN_TEST(test_an_unrelated_file_reuses_the_pending_file_id);
         RUN_TEST(test_manual_song_after_move_rollback);

@@ -51,6 +51,7 @@ typedef struct {
     bool unread;           /* nothing of it could be read this time */
     bool has_metadata_crc;
     FlacMetadataCrc metadata_crc; /* recognizes an unfinished install even when FAT recycles a cluster */
+    uint64_t file_id;      /* fallback for tags that can't be checksummed, zero for older logs */
     uint32_t crc, v1, v2;
     uint16_t peak;
     float lufs;

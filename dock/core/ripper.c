@@ -182,10 +182,13 @@ static bool write_track(const DockFiles *files, DockFile *file, const char *kind
 
 /* The song counts as ours the way it is now. A strange one can't be told from a changed one
  * later, so then its file ID has to do. False if the card could not be read. */
-static bool take_metadata(const DockFiles *files, const char *path, RippedTrack *track) {
+static bool take_metadata(const DockFiles *files, const char *path, RippedTrack *track, uint64_t id) {
     MetadataResult result = FlacWriter_MetadataCrc(files, path, &track->metadata_crc);
+    if (result == METADATA_FAILED) return false;
     track->has_metadata_crc = result == METADATA_KNOWN;
-    return result != METADATA_FAILED;
+    if (!track->has_metadata_crc && !id && files->identify(files->context, path, &id) != FILE_PRESENT) return false;
+    track->file_id = track->has_metadata_crc ? 0 : id;
+    return track->has_metadata_crc || track->file_id;
 }
 
 static bool write_install(const DockFiles *files, DockFile *file, const TocTrack *place,
@@ -214,7 +217,7 @@ static bool prepare_install(Ripper *ripper, unsigned index) {
     const DockFiles *files = &ripper->host->files;
     uint64_t id;
     RippedTrack *track = &ripper->track[index];
-    if (files->identify(files->context, PART_FILE, &id) != FILE_PRESENT || !id || !take_metadata(files, PART_FILE, track)) {
+    if (files->identify(files->context, PART_FILE, &id) != FILE_PRESENT || !id || !take_metadata(files, PART_FILE, track, id)) {
         return false;
     }
     char path[PATH_ROOM];
@@ -337,6 +340,14 @@ static bool write_log(Ripper *ripper, bool complete, const RippedTrack *rollback
             const FlacMetadataCrc *crc = &track->metadata_crc;
             ok = put_line(files, file, "metadata %u %08x %08x %08x", toc->track[i].number,
                           (unsigned)crc->fixed, (unsigned)crc->gain, (unsigned)crc->peak);
+            if (ok && ripper->album_gain[0] && (crc->gain_split.first || crc->peak_split.first)) {
+                ok = put_line(files, file, "split %u %u %08x %u %08x", toc->track[i].number,
+                              crc->gain_split.first, (unsigned)crc->gain_split.tail,
+                              crc->peak_split.first, (unsigned)crc->peak_split.tail);
+            }
+        } else if (ok && !complete && track->done && track->file_id) {
+            ok = put_line(files, file, "identity %u %08x %08x", toc->track[i].number,
+                          (unsigned)(track->file_id >> 32), (unsigned)track->file_id);
         }
         /* Keep this warning through a restart, but not on the next insertion. */
         if (ok && !complete && track->unread) {
@@ -551,10 +562,15 @@ static bool settle_song(const DockFiles *files, bool insist) {
     if (old == FILE_UNKNOWN || !settle_rename(files, PART_FILE, destination, old == FILE_MISSING && install == part)) return false;
     if (install != part || (status = files->identify(files->context, PART_FILE, NULL)) != FILE_PRESENT) return status != FILE_UNKNOWN;
     /* It never got its name, so whatever has that name now, or gets it later, isn't ours. Only the
-     * temporary file shows that, and the disc in the drive is about to take it away. */
+     * temporary file shows that, and the disc in the drive is about to take it away. Start a fresh
+     * line in case the card filled up partway through an earlier attempt. */
     DockFile *file = add_to_log(files, path);
-    bool ok = file && put_line(files, file, "install none");
-    return file && files->close(file) && ok;
+    /* If the old log stays read-only, holding the button
+     * lets another disc proceed without freeing the clusters named in that log. */
+    if (!file) return insist && drop(files, PART_FILE);
+    /* Keep the evidence on a short write, even when the button was held. */
+    bool ok = put_line(files, file, "\ninstall none");
+    return files->close(file) && ok;
 }
 
 /* A failed check must leave the log and the album alone until the card
@@ -565,19 +581,32 @@ static bool logged_track(const Ripper *ripper, const char *path, unsigned number
     return match == TRACK_MATCH;
 }
 
+/* A cut between sectors leaves the new beginning and the old end. Only
+ * accept that combination at the boundary recorded before patching. */
+static bool interrupted_tag(const FlacTagSplit *before, const FlacTagSplit *now, const char *target) {
+    return now->first && now->first == before->first && now->tail == before->tail &&
+           now->head == Crc32(0, target, now->first);
+}
+
 /* FAT can give a replacement the same first cluster. Check the metadata
  * recorded before the rename as well, when the log has it. */
 static bool same_metadata(const Ripper *ripper, const RippedTrack *track, bool *ok) {
-    if (!track->has_metadata_crc) return true;
+    if (!track->has_metadata_crc) {
+        if (!track->file_id) return true; /* older logs and pending installs checked by the caller */
+        const DockFiles *files = &ripper->host->files;
+        uint64_t id;
+        *ok = files->identify(files->context, track->path, &id) == FILE_PRESENT && id;
+        return *ok && id == track->file_id;
+    }
     FlacMetadataCrc now, before = track->metadata_crc;
     MetadataResult result = FlacWriter_MetadataCrc(&ripper->host->files, track->path, &now);
     *ok = result != METADATA_FAILED;
     if (result != METADATA_KNOWN || now.fixed != before.fixed) return false;
-    /* The only permitted changes are the exact values we were writing.
-     * A cut can leave one of the two tags updated and the other untouched. */
-    bool finishing = ripper->album_gain[0] != '\0';
-    return (now.gain == before.gain || (finishing && now.gain == Crc32(0, ripper->album_gain, 9))) &&
-           (now.peak == before.peak || (finishing && now.peak == Crc32(0, ripper->album_peak, 8)));
+    if (!ripper->album_gain[0]) return now.gain == before.gain && now.peak == before.peak;
+    return (now.gain == before.gain || now.gain == Crc32(0, ripper->album_gain, 9) ||
+            interrupted_tag(&before.gain_split, &now.gain_split, ripper->album_gain)) &&
+           (now.peak == before.peak || now.peak == Crc32(0, ripper->album_peak, 8) ||
+            interrupted_tag(&before.peak_split, &now.peak_split, ripper->album_peak));
 }
 
 static bool recover_install(Ripper *ripper, const RippedTrack *ready, bool installed) {
@@ -763,7 +792,19 @@ static LogState read_log(Ripper *ripper, bool again) {
             unsigned i = number - ripper->toc.first;
             if (i < ripper->toc.count && ripper->track[i].done) {
                 ripper->track[i].has_metadata_crc = true;
-                ripper->track[i].metadata_crc = (FlacMetadataCrc){ metadata, gain, peak };
+                ripper->track[i].metadata_crc = (FlacMetadataCrc){ .fixed = metadata, .gain = gain, .peak = peak };
+            }
+        } else if (sscanf(line, "split %u %u %x %u %x", &number, &first, &gain, &count, &peak) == 5) {
+            unsigned i = number - ripper->toc.first;
+            if (i < ripper->toc.count && ripper->track[i].has_metadata_crc) {
+                FlacMetadataCrc *crc = &ripper->track[i].metadata_crc;
+                crc->gain_split = (FlacTagSplit){ .first = first, .tail = gain };
+                crc->peak_split = (FlacTagSplit){ .first = count, .tail = peak };
+            }
+        } else if (sscanf(line, "identity %u %x %x", &number, &high, &low) == 3) {
+            unsigned i = number - ripper->toc.first;
+            if (i < ripper->toc.count && ripper->track[i].done) {
+                ripper->track[i].file_id = (uint64_t)high << 32 | low;
             }
         } else if (strcmp(line, "install none") == 0) { /* cancels an earlier record */
             not_yet = true;
@@ -773,7 +814,7 @@ static LogState read_log(Ripper *ripper, bool again) {
             id = (uint64_t)high << 32 | low;
             if (sscanf(line, "install %*x %*x metadata %x %x %x", &metadata, &gain, &peak) == 3) {
                 ready.has_metadata_crc = true;
-                ready.metadata_crc = (FlacMetadataCrc){ metadata, gain, peak };
+                ready.metadata_crc = (FlacMetadataCrc){ .fixed = metadata, .gain = gain, .peak = peak };
             }
         } else if (sscanf(line, "spot %u %u %u", &number, &first, &count) == 3 ||
                    (sscanf(line, "original spot %u %u %u", &number, &first, &count) == 3 && number == ripper->leaving.number) ||
@@ -871,9 +912,12 @@ static LogState read_log(Ripper *ripper, bool again) {
     /* We go on with these, even if their tags have changed since: another program can have been there,
      * or a cut left some with the gain of an album that lacked a song. The next log has to say so,
      * or the album would seem to be somebody else's as soon as it is whole. */
-    for (unsigned i = 0; i < ripper->toc.count; i++) {
-        RippedTrack *track = &ripper->track[i];
-        if (track->done && track->has_metadata_crc && !take_metadata(files, track->path, track)) return LOG_FAILED;
+    bool keeps_tracks = !(complete && all_there) && !(again && ripper->before.finished);
+    if (keeps_tracks) {
+        for (unsigned i = 0; i < ripper->toc.count; i++) {
+            RippedTrack *track = &ripper->track[i];
+            if (track->done && !take_metadata(files, track->path, track, 0)) return LOG_FAILED;
+        }
     }
     /* A forced copy with no pending song can still be rolling back its
      * kept songs. Before the first install a fresh lookup takes priority,
@@ -883,8 +927,7 @@ static LogState read_log(Ripper *ripper, bool again) {
         (ripper->before.into[0] || ripper->album.source == NAMES_NONE)) {
         ripper->album = *target;
     }
-    bool goes_on = (some_there || ripper->before.ahead) && !ripper->replacing &&
-                   !(complete && all_there) && !(ripper->before.finished && again);
+    bool goes_on = keeps_tracks && (some_there || ripper->before.ahead) && !ripper->replacing;
     bool named = ripper->album.source == NAMES_NONE && saved->source != NAMES_NONE;
     if ((goes_on || named) && saved->artist[0] && saved->title[0]) {
         keep_names(ripper);
@@ -918,8 +961,8 @@ static const char *const *tags_for(const Ripper *ripper, unsigned index, bool al
     const Album *album = &ripper->album;
     const char *artist = album->track[index].artist[0] ? album->track[index].artist : album->artist;
     tags.count = 0;
-    /* Filled in when the disc is done. They come first, so that each is in the first sector of the file.
-     * A cut can't leave half of a value then, and that would look like somebody else's. */
+    /* Filled in when the disc is done. These come first so the encoder and
+     * CopyNamed can keep both values within a single sector. */
     add_tag(&tags, "REPLAYGAIN_ALBUM_GAIN=+00.00 dB");
     add_tag(&tags, "REPLAYGAIN_ALBUM_PEAK=0.000000");
     add_tag(&tags, "TITLE=%s", album->track[index].title);
@@ -1175,6 +1218,7 @@ static bool leave_out(Ripper *ripper, unsigned index, const uint32_t left[2]) {
     }
     track->unread = true;
     if (track->earlier) {
+        if (!take_metadata(&ripper->host->files, track->path, track, 0)) return false;
         track->done = true;
         count_in(ripper, track);
         /* An older log can name both an original with measurements and
