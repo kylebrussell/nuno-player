@@ -144,6 +144,15 @@ static void restart_drive(DockSession *session) {
     session->starting = true;
 }
 
+/* If it does, whatever is found next may be another disc. Some drives cannot say that
+ * their tray is open, so remember that we opened it. */
+static void open_the_tray(DockSession *session, MmcDrive *drive) {
+    session->open_tray = false;
+    if (Mmc_OpenTray(drive) == MMC_OK) {
+        session->starting = false;
+    }
+}
+
 static void forget_stops(DockSession *session) {
     memset(&session->silences, 0, sizeof(session->silences));
     session->stops = 0u;
@@ -255,7 +264,7 @@ static void copy_disc(DockSession *session, MmcDrive *drive, CardDrive *card) {
     bool good = session->result == RIP_DONE || session->result == RIP_ALREADY_THERE;
     CardDrive_Tell(card, &session->ripper.status);
     if (session->stop || ((good || session->result == RIP_PARTLY) && settings.eject)) {
-        (void)Mmc_OpenTray(drive);
+        open_the_tray(session, drive);
     }
     set_mood(session, good ? MOOD_DONE : session->stop ? MOOD_RESTING : MOOD_FAILED, good ? 1000u : 0u);
     session->partly = session->result == RIP_PARTLY;
@@ -323,11 +332,10 @@ void Dock_Step(DockSession *session) {
         session->open_tray = true;
         leave_word(session, RIP_STOPPED);
     } else if (button == BUTTON_PRESS && drive) {
-        (void)Mmc_OpenTray(drive);
+        open_the_tray(session, drive);
     }
     if (session->open_tray && drive && session->disc != DISC_LOADING && session->disc != DISC_NONE) {
-        session->open_tray = false;
-        (void)Mmc_OpenTray(drive);
+        open_the_tray(session, drive);
     }
 
     CardDrive *card = session->player && !session->given_back ? host->card(host->context) : NULL;

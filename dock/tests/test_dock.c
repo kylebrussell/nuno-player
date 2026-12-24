@@ -634,6 +634,40 @@ static void test_spinup_past_the_deadline(void) {
     TEST_ASSERT_TRUE(s_player.ejected);
 }
 
+/* It never finds the disc again, and somebody puts in another one. That one is copied,
+ * even if the drive takes an open tray for an empty one. */
+static void test_the_next_disc_after_giving_up(void) {
+    enum { TELLS, ANSWERS_WHEN_ASKED, CANNOT_TELL };
+    for (unsigned drive = TELLS; drive <= CANNOT_TELL; drive++) {
+        tearDown(), setUp();
+        s_drive.vague = drive != TELLS;
+        s_drive.no_events = drive == CANNOT_TELL;
+        s_here = true;
+        slow_drive(1600, 40, 2000);
+        s_waking = 1000000;
+        put_disc_in();
+        live(200000);
+        TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+        TEST_ASSERT_EQUAL_STRING("The CD drive stopped", s_player.status.message);
+        if (drive == CANNOT_TELL) {
+            s_button = BUTTON_PRESS;
+        } else {
+            s_drive.open = true; /* with the button on the drive itself */
+        }
+        live(3000);
+        TEST_ASSERT_TRUE(s_drive.open);
+        TEST_ASSERT_EQUAL(MOOD_RESTING, s_view.mood);
+        s_drive.scratches = 0;
+        s_drive.waking = 9;
+        s_drive.open = false;
+        live(20000);
+        TEST_ASSERT_EQUAL(1, s_restarts);
+        TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+        TEST_ASSERT_EQUAL(RIP_STAGE_DONE, s_player.status.stage);
+        check_card();
+    }
+}
+
 /* The drive reconnects but never answers TEST UNIT READY. */
 static void test_silent_while_finding_the_disc(void) {
     s_here = true;
@@ -960,6 +994,7 @@ int main(void) {
     RUN_TEST(test_the_player_gets_its_time_after_a_silence);
     RUN_TEST(test_slow_spinup);
     RUN_TEST(test_spinup_past_the_deadline);
+    RUN_TEST(test_the_next_disc_after_giving_up);
     RUN_TEST(test_silent_while_finding_the_disc);
     RUN_TEST(test_three_stops_outside_songs);
     RUN_TEST(test_a_disc_can_only_stop_the_drive_so_often);

@@ -316,6 +316,52 @@ static void test_names_of_a_disc_with_data(void) {
     TEST_ASSERT_EQUAL_STRING("Guest", album.track[2].artist);
 }
 
+/* A drive that answers TEST UNIT READY with "no disc", and then this about its tray. */
+typedef struct {
+    MmcResult result;
+    uint8_t answer[8];
+    uint8_t qualifier;
+    unsigned asked;
+} TrayDrive;
+
+static MmcResult tray_command(void *context, const uint8_t cdb[12], void *data, uint32_t size, bool to_drive, uint32_t timeout_ms) {
+    TrayDrive *drive = context;
+    (void)to_drive, (void)timeout_ms;
+    if (cdb[0] == 0x03) {
+        memset(data, 0, size);
+        ((uint8_t *)data)[2] = 2, ((uint8_t *)data)[12] = 0x3A, ((uint8_t *)data)[13] = drive->qualifier;
+        return MMC_OK;
+    }
+    if (cdb[0] != 0x4A) return MMC_REFUSED;
+    drive->asked++;
+    TEST_ASSERT_EQUAL_HEX8(1, cdb[1]);    /* don't wait for something to happen */
+    TEST_ASSERT_EQUAL_HEX8(0x10, cdb[4]); /* only about the disc */
+    TEST_ASSERT_EQUAL(size, cdb[7] << 8 | cdb[8]);
+    memcpy(data, drive->answer, size);
+    return drive->result;
+}
+
+static void test_is_the_tray_open(void) {
+    static const struct { TrayDrive drive; DiscState state; unsigned asked; const char *why; } cases[] = {
+        { { MMC_OK, { 0, 6, 0x04, 0x10, 0, 1 }, 0, 0 }, DISC_TRAY_OPEN, 1, "open" },
+        { { MMC_OK, { 0, 6, 0x04, 0x10, 3, 1 }, 1, 0 }, DISC_TRAY_OPEN, 1, "just opened" },
+        { { MMC_OK, { 0, 6, 0x04, 0x10, 0, 0 }, 0, 0 }, DISC_NONE, 1, "empty" },
+        { { MMC_OK, { 0, 6, 0x04, 0x10, 0, 2 }, 0, 0 }, DISC_NONE, 1, "a disc it has yet to find" },
+        { { MMC_OK, { 0, 6, 0x84, 0x10, 0, 1 }, 0, 0 }, DISC_NONE, 1, "no such event" },
+        { { MMC_OK, { 0, 6, 0x01, 0x10, 0, 1 }, 0, 0 }, DISC_NONE, 1, "about something else" },
+        { { MMC_OK, { 0, 2, 0x04, 0x10, 0, 1 }, 0, 0 }, DISC_NONE, 1, "too short" },
+        { { MMC_REFUSED, { 0, 6, 0x04, 0x10, 0, 1 }, 0, 0 }, DISC_NONE, 1, "refused" },
+        { { MMC_GONE, { 0 }, 0, 0 }, DISC_DRIVE_GONE, 1, "no answer" },
+        { { MMC_OK, { 0 }, 2, 0 }, DISC_TRAY_OPEN, 0, "it said so itself" },
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        TrayDrive tray = cases[i].drive;
+        MmcDrive drive = { .command = tray_command, .context = &tray };
+        TEST_ASSERT_EQUAL_MESSAGE(cases[i].state, Mmc_DiscState(&drive), cases[i].why);
+        TEST_ASSERT_EQUAL_MESSAGE(cases[i].asked, tray.asked, cases[i].why);
+    }
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_sha1);
@@ -328,6 +374,7 @@ int main(void) {
     RUN_TEST(test_cd_text);
     RUN_TEST(test_file_names);
     RUN_TEST(test_offsets);
+    RUN_TEST(test_is_the_tray_open);
     RUN_TEST(test_names_database);
     RUN_TEST(test_names_of_a_disc_with_data);
     return UNITY_END();

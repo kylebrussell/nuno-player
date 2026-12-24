@@ -138,11 +138,18 @@ static MmcResult command(void *context, const uint8_t cdb[12], void *data, uint3
                 drive->open = false;
             }
             return MMC_OK;
+        case 0x4A: {
+            if (drive->no_events) return refuse(drive, 5, 0x20, 0);
+            bool there = !drive->open && !drive->empty && !drive->waking;
+            uint8_t answer[8] = { 0, 6, 4, 0x10, 0, (uint8_t)((there ? 2 : 0) | (drive->open ? 1 : 0)) };
+            memcpy(data, answer, size < 8 ? size : 8);
+            return MMC_OK;
+        }
         case 0x1E: drive->locked = cdb[4] & 1; return MMC_OK;
         case 0xBB: drive->speed = cdb[2] == 0xFF ? 0 : ((unsigned)cdb[2] << 8 | cdb[3]) * 10 / 1764; return MMC_OK;
         default: break;
     }
-    if (drive->open) return refuse(drive, 2, 0x3A, 2);
+    if (drive->open) return refuse(drive, 2, 0x3A, drive->vague ? 0 : 2);
     if (drive->waking > 0) return --drive->waking % 2 ? refuse(drive, 2, 0x3A, 1) : refuse(drive, 2, 0x04, 1);
     if (drive->empty) return refuse(drive, 2, 0x3A, 1);
     switch (cdb[0]) {

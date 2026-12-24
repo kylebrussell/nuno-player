@@ -44,6 +44,19 @@ MmcResult Mmc_Identify(MmcDrive *drive, DriveIdentity *identity) {
     return result;
 }
 
+/* Not every drive tells an open tray from an empty one when it refuses a command, but
+ * all are supposed to answer this. Older ones may refuse it. */
+static DiscState tray_or_empty(MmcDrive *drive) {
+    uint8_t answer[8] = {0};
+    const uint8_t cdb[12] = { 0x4Au, 0x01u /* at once */, 0, 0, 0x10u /* about the disc */, 0, 0, 0, sizeof(answer) };
+    MmcResult result = send(drive, cdb, answer, sizeof(answer), false, QUICK_MS);
+    if (result == MMC_GONE) {
+        return DISC_DRIVE_GONE;
+    }
+    bool valid = result == MMC_OK && ((uint32_t)answer[0] << 8 | answer[1]) >= 4u && (answer[2] & 0x87u) == 0x04u;
+    return valid && (answer[5] & 0x01u) ? DISC_TRAY_OPEN : DISC_NONE;
+}
+
 DiscState Mmc_DiscState(MmcDrive *drive) {
     const uint8_t cdb[12] = { 0x00u };
     MmcResult result = send(drive, cdb, NULL, 0u, false, QUICK_MS);
@@ -51,7 +64,7 @@ DiscState Mmc_DiscState(MmcDrive *drive) {
         return result == MMC_OK ? DISC_READY : DISC_DRIVE_GONE;
     }
     if (drive->sense_code == 0x3Au) {
-        return drive->sense_qualifier == 0x02u ? DISC_TRAY_OPEN : DISC_NONE;
+        return drive->sense_qualifier == 0x02u ? DISC_TRAY_OPEN : tray_or_empty(drive);
     }
     if (drive->sense_key == 0x06u || drive->sense_code == 0x04u) {
         return DISC_LOADING; /* just changed, or still spinning up */
