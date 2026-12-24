@@ -263,6 +263,46 @@ static void test_case_only_rerip_on_fat(void) {
     }
 }
 
+static void test_which_names_are_one_file(void) {
+    const BYTE formats[] = { FM_FAT32, FM_EXFAT };
+    for (unsigned i = 0; i < 2; i++) {
+        static const char *const paths[] = { "/01 \xC3\x89t\xC3\xA9.flac", "/02 Two.flac" };
+        CardDrive drive;
+        DockFiles files;
+        format(formats[i]);
+        SimUsb_PlugIn(&s_player);
+        TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+        TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+        for (unsigned k = 0; k < 2; k++) {
+            DockFile *file = files.open(files.context, paths[k], true);
+            TEST_ASSERT_TRUE(files.write(file, "same", 4));
+            TEST_ASSERT_TRUE(files.close(file));
+        }
+        TEST_ASSERT_EQUAL(FILES_DISTINCT, files.compare(files.context, paths[0], paths[1]));
+        TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[1], paths[1]));
+        TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[1], "/02 TWO.flac"));
+        TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[0], "/01 \xC3\xA9T\xC3\x89.FLAC"));
+        TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(files.context, paths[0], "/03 Three.flac"));
+        TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(files.context, "/03 Three.flac", paths[0]));
+
+        /* The old album folder can be a regular file by the time cleanup resumes. */
+        TEST_ASSERT_TRUE(files.make_folder(files.context, "/Music"));
+        TEST_ASSERT_TRUE(files.make_folder(files.context, "/Music/Band"));
+        const char *album = "/Music/Band/Album";
+        DockFile *file = files.open(files.context, album, true);
+        TEST_ASSERT_NOT_NULL(file);
+        TEST_ASSERT_TRUE(files.write(file, "mine", 4));
+        TEST_ASSERT_TRUE(files.close(file));
+        files.remove_folder(files.context, album);
+        files.remove_folder(files.context, "/Music/Band");
+        TEST_ASSERT_TRUE(files.exists(files.context, album)); /* also protects the nonempty parent */
+        files.remove(files.context, album);
+        files.remove_folder(files.context, "/Music/Band");
+        TEST_ASSERT_FALSE(files.exists(files.context, "/Music/Band"));
+        TEST_ASSERT_TRUE(FatFiles_Unmount());
+    }
+}
+
 static void test_taken_away_and_put_back(void) {
     s_here = true;
     put_disc_in();
@@ -634,6 +674,97 @@ static void test_spinup_past_the_deadline(void) {
     TEST_ASSERT_TRUE(s_player.ejected);
 }
 
+/* A drive that hangs on GET EVENT still works with an empty tray and while
+ * spinning up. Neither case needs to distinguish "open" from "empty". */
+static void test_idle_drive_does_not_need_tray_events(void) {
+    s_here = true;
+    s_drive.silent_on = 0x4A;
+    s_cd.beside = &s_player;
+    s_away_ms = 4000, s_waking = 9;
+    live(60000);
+    TEST_ASSERT_EQUAL(0, s_restarts);
+    put_disc_in();
+    s_drive.waking = s_waking;
+    live(30000);
+    TEST_ASSERT_EQUAL(0, s_drive.timeouts);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+/* During recovery the tray does matter. A timeout of that question
+ * resets both USB devices, so remember to skip it when they return. */
+static void test_a_silent_tray_query_during_recovery(void) {
+    s_here = true;
+    slow_drive(1600, 40, 2000);
+    s_drive.silent_on = 0x4A;
+    put_disc_in();
+    live(400000);
+    TEST_ASSERT_EQUAL(2, s_restarts); /* the song, then GET EVENT */
+    TEST_ASSERT_EQUAL(2, s_drive.timeouts);
+    TEST_ASSERT_FALSE(TOLD(RIP_STAGE_FAILED));
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+/* A second press can come while the restarting drive still refuses
+ * to eject. The first press should still open it once it is ready. */
+static void test_a_second_press_while_waiting_to_eject(void) {
+    s_here = true;
+    slow_drive(1600, 40, 2000);
+    s_press_when_silent = true;
+    put_disc_in();
+    while (s_dock.disc != DISC_LOADING && now_ms(NULL) < 100000) Dock_Step(&s_dock);
+    TEST_ASSERT_TRUE(s_dock.open_tray);
+    s_drive.locked = true;
+    s_button = BUTTON_PRESS;
+    Dock_Step(&s_dock);
+    s_drive.locked = false;
+    live(20000);
+    TEST_ASSERT_EQUAL(RIP_STOPPED, s_dock.result);
+    TEST_ASSERT_TRUE(s_drive.open);
+    TEST_ASSERT_TRUE(s_player.ejected);
+}
+
+/* It never finds the disc again, and somebody puts in another one. That one is copied,
+ * even if the drive takes an open tray for an empty one. */
+static void test_the_next_disc_after_giving_up(void) {
+    enum { TELLS, ANSWERS_WHEN_ASKED, CANNOT_TELL, STOPS_WHEN_ASKED };
+    for (unsigned drive = TELLS; drive <= STOPS_WHEN_ASKED; drive++) {
+        tearDown(), setUp();
+        s_drive.vague = drive != TELLS;
+        s_drive.no_events = drive == CANNOT_TELL;
+        s_here = true;
+        slow_drive(1600, 40, 2000);
+        s_waking = 1000000;
+        put_disc_in();
+        live(200000);
+        TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+        TEST_ASSERT_EQUAL_STRING("The CD drive stopped", s_player.status.message);
+        if (drive == STOPS_WHEN_ASKED) {
+            s_drive.silent_on = 0x4A;
+            live(30000);
+            TEST_ASSERT_EQUAL(2, s_restarts);
+            TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+        }
+        if (drive == CANNOT_TELL || drive == STOPS_WHEN_ASKED) {
+            s_button = BUTTON_PRESS;
+        } else {
+            s_drive.open = true; /* with the button on the drive itself */
+        }
+        live(3000);
+        TEST_ASSERT_TRUE(s_drive.open);
+        TEST_ASSERT_EQUAL(MOOD_RESTING, s_view.mood);
+        s_drive.scratches = 0;
+        s_drive.waking = 9;
+        s_drive.open = false;
+        live(20000);
+        TEST_ASSERT_EQUAL(drive == STOPS_WHEN_ASKED ? 2 : 1, s_restarts);
+        TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+        TEST_ASSERT_EQUAL(RIP_STAGE_DONE, s_player.status.stage);
+        check_card();
+    }
+}
+
 /* The drive reconnects but never answers TEST UNIT READY. */
 static void test_silent_while_finding_the_disc(void) {
     s_here = true;
@@ -944,6 +1075,7 @@ int main(void) {
     RUN_TEST(test_disc_first_then_player);
     RUN_TEST(test_one_disc_after_another);
     RUN_TEST(test_case_only_rerip_on_fat);
+    RUN_TEST(test_which_names_are_one_file);
     RUN_TEST(test_taken_away_and_put_back);
     RUN_TEST(test_cradle_power_during_blocked_read);
     RUN_TEST(test_taken_away_during_power_cycle);
@@ -960,6 +1092,10 @@ int main(void) {
     RUN_TEST(test_the_player_gets_its_time_after_a_silence);
     RUN_TEST(test_slow_spinup);
     RUN_TEST(test_spinup_past_the_deadline);
+    RUN_TEST(test_idle_drive_does_not_need_tray_events);
+    RUN_TEST(test_a_silent_tray_query_during_recovery);
+    RUN_TEST(test_a_second_press_while_waiting_to_eject);
+    RUN_TEST(test_the_next_disc_after_giving_up);
     RUN_TEST(test_silent_while_finding_the_disc);
     RUN_TEST(test_three_stops_outside_songs);
     RUN_TEST(test_a_disc_can_only_stop_the_drive_so_often);

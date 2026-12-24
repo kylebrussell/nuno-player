@@ -81,6 +81,8 @@ if(EXISTS "${NUNO_ROOT}/external/tinyusb/src/portable/synopsys/dwc2/hcd_dwc2.c")
   target_include_directories(test_usb PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(test_usb PRIVATE TEST_USB_FIFO=1)
 endif()
+add_test(NAME test_ripper_cut COMMAND test_ripper cut)
+add_test(NAME test_ripper_cut_kept COMMAND test_ripper cut_kept)
 add_test(NAME test_ripper_faults COMMAND test_ripper faults)
 add_test(NAME test_ripper_unread COMMAND test_ripper unread)
 

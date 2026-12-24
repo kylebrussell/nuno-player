@@ -10,6 +10,7 @@
  * is open for writing, and one more for reading. */
 
 typedef struct DockFile DockFile;
+typedef enum { FILES_UNKNOWN, FILES_SAME, FILES_DISTINCT } FileRelation;
 
 typedef struct {
     void *context;
@@ -24,7 +25,10 @@ typedef struct {
     bool (*exists)(void *context, const char *path);
     bool (*make_folder)(void *context, const char *path); /* true if it is there afterwards */
     bool (*rename)(void *context, const char *from, const char *to, bool replace);
+    /* Compare existing files, including FAT aliases. A failed lookup proves neither identity nor difference. */
+    FileRelation (*compare)(void *context, const char *a, const char *b);
     void (*remove)(void *context, const char *path);    /* a file, or an empty folder */
+    void (*remove_folder)(void *context, const char *path); /* only an empty folder, never a file */
     uint64_t (*free_bytes)(void *context);              /* the largest number if it cannot tell */
 } DockFiles;
 

@@ -30,6 +30,9 @@ typedef struct {
 
 MmcResult Mmc_Identify(MmcDrive *drive, DriveIdentity *identity);
 DiscState Mmc_DiscState(MmcDrive *drive);
+/* After DISC_NONE, ask specifically whether the tray is open. Optional:
+ * some drives time out on this command even though they can read discs. */
+DiscState Mmc_TrayState(MmcDrive *drive);
 MmcResult Mmc_ReadToc(MmcDrive *drive, Toc *toc);
 /* Returns the size of the CD-Text, 0 if there is none. */
 uint32_t Mmc_ReadCdText(MmcDrive *drive, uint8_t *buffer, uint32_t room);

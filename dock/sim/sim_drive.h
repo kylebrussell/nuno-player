@@ -36,6 +36,8 @@ typedef struct {
     Scratch scratch[8];
     unsigned scratches;
     bool empty, open, locked, gone;
+    bool vague;            /* an open tray is just "no disc" to it, unless asked about events */
+    bool no_events;        /* and it cannot be asked */
     uint32_t gone_after;   /* sectors until it stops answering; 0 = never */
     uint8_t silent_on;     /* it stops answering when it gets this command */
     unsigned waking;       /* asked so many times, it has yet to find the disc */

@@ -121,9 +121,29 @@ static bool rename_file(void *context, const char *from, const char *to, bool re
     return result == FR_OK;
 }
 
+static FileRelation compare(void *context, const char *a, const char *b) {
+    DockFile *one = open_file(context, a, false), *two = open_file(context, b, false);
+    /* Where a file starts is what tells it from others. Empty ones start nowhere. */
+    FileRelation result = FILES_UNKNOWN;
+    if (one && two && one->fil.obj.sclust && two->fil.obj.sclust) {
+        result = one->fil.obj.sclust == two->fil.obj.sclust ? FILES_SAME : FILES_DISTINCT;
+    }
+    if (one) (void)close_file(one);
+    if (two) (void)close_file(two);
+    return result;
+}
+
 static void remove_file(void *context, const char *path) {
     (void)context;
     (void)f_unlink(path);
+}
+
+static void remove_folder(void *context, const char *path) {
+    (void)context;
+    FILINFO info;
+    if (f_stat(path, &info) == FR_OK && (info.fattrib & AM_DIR)) {
+        (void)f_unlink(path); /* FatFs refuses a nonempty directory */
+    }
 }
 
 static uint64_t free_bytes(void *context) {
@@ -148,8 +168,8 @@ bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
     *files = (DockFiles){
         .open = open_file, .read = read_file, .write = write_file, .sync = sync_file,
         .seek = seek_file, .size = size_of, .close = close_file,
-        .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .remove = remove_file,
-        .free_bytes = free_bytes,
+        .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .compare = compare, .remove = remove_file,
+        .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
     return true;
 }

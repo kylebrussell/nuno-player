@@ -60,6 +60,7 @@ typedef struct {
     bool waiting;              /* for the drive to come back */
     uint32_t waiting_since;
     bool starting;             /* neither a ready disc nor an open tray since the restart */
+    bool tray_query_failed;    /* GET EVENT reset the USB, so skip it even after a restart */
     bool open_tray;            /* as soon as it can */
     bool word_left;            /* `told` is for the player, once its card is back */
 
