@@ -125,11 +125,13 @@ Both power switches are off until the firmware turns them on (pull-downs on the 
 | `/.nuno/names.db` | disc names, made by the desktop tool |
 | `/.nuno/rips/<disc id>.txt` | what was copied and how well it went |
 | `/.nuno/rips/copying.tmp` | the song being written |
+| `/.nuno/rips/new.tmp` | the next version of a log, until it takes the old one's place |
 | `/.nuno/dock.ini` | settings |
 | `/.nuno/dock.bin` | new dock firmware, if any |
 
-The dock checks the disc ID and track number in a FLAC before reusing or replacing it. Other programs
-may have rewritten the tags: names count in any case, and `2`, `02` and `2/12` are the same number.
+The dock checks the disc ID and track number in a FLAC before reusing or replacing it. It accepts
+tag names in any case and reads `2`, `02` and `2/12` as the same number. If the dock cannot read
+the log or check a file, it reports a card error and leaves the album in place for another try.
 
 In the log, every song has one of three lines:
 
@@ -147,16 +149,42 @@ An unfinished log also records where to resume.
 
 - While `replacing` is present, the original album's names and folder still apply if no new song
   can be read. The `into F` and `target` lines save the new folder and names in case the disc or
-  database gives a different answer next time. A `title N T` line preserves the intended title
-  when a song still has its old filename.
+  database gives a different answer next time. If all songs were kept in place, the dock can
+  restore the original album even when there is no pending song. A `title N T` line preserves
+  the intended title when a song still has its old filename.
 - `pending N file F` identifies the one song the dock could have installed since the last log update.
   The dock checks the disc ID and track number before replacing that file. A different copy of the
   same song at another destination blocks the copy until the conflict is resolved.
+  Before the first install the dock can choose a free folder and look up the names again.
+  If the lookup fails, it uses the saved target names.
+- Before renaming `copying.tmp`, the dock appends its measurements in a `ready` record and
+  saves its file ID in an `install` line. A rename preserves the first cluster on FAT and the
+  inode in the simulator. That distinguishes the new song from an original with the same path
+  and tags. If the card disconnects after the rename, the dock can recover the measurements
+  without reading that song from the CD again. The next log update replaces these lines.
 - `moved N file F` means song N is safe at its new location. The dock checks that F is a separate
   copy of that song before removing it. If the original is read-only, the dock stops and retries
   on the next insertion. Folder cleanup removes only empty directories.
 - `kept N` follows a `track` line when the dock had to keep the earlier copy of an unreadable song.
   The warning lasts through a restart.
+
+FAT can't replace a file in one step. The old file is deleted, the new one gets its final name, and
+only then does it lose its temporary one. If the card is unplugged in between, a song or a log has only
+its temporary name, or it has two names for the same data. Deleting either name would then free data
+that the other still needs. Every copy therefore starts by finishing such a rename, whichever disc is in
+the drive:
+
+- If both names have the same file ID, the temporary one is emptied without freeing its data
+  (`detach` in `files.h`) and then deleted.
+- If `new.tmp` is whole and the log it belongs to is gone, it becomes that log.
+- If `copying.tmp` is the file in its log's `install` line, and both the original and the destination
+  are gone, it moves to the destination.
+- If a file can't be read, nothing is deleted and the dock reports a card error. Holding the button
+  gets past a file that never becomes readable. Its space stays in use, in case a song needs it.
+
+A damaged log doesn't lock its disc out. Lines that are too long or make no sense are skipped. If the
+line of a song is lost that way, its file can't be told from somebody else's, so the album stays as it is
+and the disc is copied to a folder of its own.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to

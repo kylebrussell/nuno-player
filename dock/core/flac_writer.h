@@ -30,8 +30,12 @@ bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples);
 /* False if anything went wrong since it was opened. Always closes the file. */
 bool FlacWriter_Close(FlacWriter *writer);
 
-/* Check the file itself before trusting a path recorded in an older log. Other programs
- * may have written its tags anew since. */
+/* A missing file or a different song is TRACK_OTHER. On TRACK_ERROR the
+ * card could not be checked, so keep its place in the log for a retry. */
+typedef enum { TRACK_ERROR, TRACK_OTHER, TRACK_MATCH } TrackMatch;
+TrackMatch FlacWriter_CheckTrack(const DockFiles *files, const char *path, const char *disc, unsigned number);
+/* The ID of the disc that a FLAC says it came from, or "". False if the card could not be read. */
+bool FlacWriter_DiscOf(const DockFiles *files, const char *path, char *disc, size_t room);
 bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number);
 
 /* Copy an earlier FLAC into a temporary file with the new album's names.

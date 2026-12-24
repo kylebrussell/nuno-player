@@ -11,6 +11,7 @@
 
 typedef struct DockFile DockFile;
 typedef enum { FILES_UNKNOWN, FILES_SAME, FILES_DISTINCT } FileRelation;
+typedef enum { FILE_UNKNOWN, FILE_MISSING, FILE_PRESENT } FileStatus;
 
 typedef struct {
     void *context;
@@ -23,6 +24,11 @@ typedef struct {
     bool (*close)(DockFile *file);                /* false if something was not saved */
     DockFile *(*edit)(void *context, const char *path); /* an existing file, to change in place */
     bool (*exists)(void *context, const char *path);
+    /* Only FILE_MISSING proves absence. Optional id follows a nonempty file through
+     * a rename on this volume. Zero for directories, empty files and failed lookups. */
+    FileStatus (*identify)(void *context, const char *path, uint64_t *id);
+    /* Empties an existing file without freeing its data, which another name may still need. */
+    bool (*detach)(void *context, const char *path);
     bool (*make_folder)(void *context, const char *path); /* true if it is there afterwards */
     bool (*rename)(void *context, const char *from, const char *to, bool replace);
     /* Compare existing files, including FAT aliases. A failed lookup proves neither identity nor difference. */
