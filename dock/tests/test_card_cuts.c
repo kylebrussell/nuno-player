@@ -186,7 +186,7 @@ static void look_into(char path[ROOM], const uint32_t *start) {
     s_albums += songs > 0u;
 }
 
-static void check_card(const char *when) {
+static void check_card(const char *when, unsigned albums) { /* each has every song once */
     static CardDrive card;
     DockFiles files;
     char path[ROOM] = "";
@@ -200,8 +200,8 @@ static void check_card(const char *when) {
     TEST_ASSERT_EQUAL_MESSAGE(0, s_strange, when);
     TEST_ASSERT_EQUAL_MESSAGE(0, s_freed, when);
     TEST_ASSERT_EQUAL_MESSAGE(0, s_shared, when);
-    for (unsigned i = 0; i < SONGS; i++) TEST_ASSERT_EQUAL_MESSAGE(1, s_songs[i], when);
-    TEST_ASSERT_EQUAL_MESSAGE(1, s_albums, when);
+    for (unsigned i = 0; i < SONGS; i++) TEST_ASSERT_EQUAL_MESSAGE(albums, s_songs[i], when);
+    TEST_ASSERT_EQUAL_MESSAGE(albums, s_albums, when);
 }
 
 /* --- Tests ------------------------------------------------------------ */
@@ -230,7 +230,7 @@ static void start_with(bool album) {
     memcpy(s_before, s_image, CARD * 512u);
 }
 
-typedef enum { FINE, SCRATCHED, OTHER_DISC_FIRST, ONLY_A_HICCUP, KEEPS_A_SONG, UNREADABLE_FOR_A_MOMENT } Then;
+typedef enum { FINE, SCRATCHED, OTHER_DISC_FIRST, ONLY_A_HICCUP, KEEPS_A_SONG, UNREADABLE_FOR_A_MOMENT, THEIRS_COPIED_OVER } Then;
 
 static void scratch(uint32_t sectors) {
     s_drive.scratches = 1;
@@ -249,6 +249,48 @@ static void look_for_leftovers(bool *has_song, bool *has_log) {
     TEST_ASSERT_TRUE(FatFiles_Unmount());
 }
 
+/* The same album from another player, where its owner changed the names of the songs. */
+static const char *const THEIRS[] = { "/Music/Someone/Test Disc/01 One.flac", "/Music/Someone/Test Disc/02 Two.flac" };
+static uint8_t s_theirs[SONGS][1u << 20];
+static UINT s_theirs_size[SONGS];
+
+static void with_their_songs(void (*what)(FIL *file, unsigned song), BYTE mode) {
+    static CardDrive card;
+    static FIL file;
+    DockFiles files;
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&card, &s_player.bot));
+    TEST_ASSERT_TRUE(FatFiles_Mount(&card, &files));
+    if (mode & FA_WRITE) TEST_ASSERT_TRUE(Files_MakeWayFor(&files, THEIRS[0]));
+    for (unsigned i = 0; i < SONGS; i++) {
+        TEST_ASSERT_EQUAL(FR_OK, f_open(&file, THEIRS[i], mode));
+        what(&file, i);
+        TEST_ASSERT_EQUAL(FR_OK, f_close(&file));
+    }
+    TEST_ASSERT_TRUE(FatFiles_Unmount());
+}
+
+static void take(FIL *file, unsigned song) {
+    TEST_ASSERT_EQUAL(FR_OK, f_read(file, s_theirs[song], sizeof(s_theirs[song]), &s_theirs_size[song]));
+    TEST_ASSERT_LESS_THAN(sizeof(s_theirs[song]), s_theirs_size[song]);
+    uint8_t *title = s_theirs[song];
+    while (memcmp(title, "TITLE=", 6u) != 0) TEST_ASSERT_LESS_THAN(s_theirs[song] + 16384u, ++title);
+    title[6] = 'X';
+}
+
+static void put(FIL *file, unsigned song) {
+    UINT put = 0;
+    TEST_ASSERT_EQUAL(FR_OK, f_write(file, s_theirs[song], s_theirs_size[song], &put));
+    TEST_ASSERT_EQUAL(s_theirs_size[song], put);
+}
+
+static void compare(FIL *file, unsigned song) {
+    static uint8_t now[sizeof(s_theirs[0])];
+    UINT size = 0;
+    TEST_ASSERT_EQUAL(FR_OK, f_read(file, now, sizeof(now), &size));
+    TEST_ASSERT_EQUAL(s_theirs_size[song], size);
+    TEST_ASSERT_EQUAL_MEMORY(s_theirs[song], now, size);
+}
+
 /* The next copy starts by putting the card in order. One read fails in that, a different one each time. */
 static unsigned fail_every_read(const char *when) {
     static uint8_t cut[USED * 512u];
@@ -264,7 +306,7 @@ static unsigned fail_every_read(const char *when) {
         s_player.fail_reads = 0;
         snprintf(which, sizeof(which), "%s, read %u", when, n);
         TEST_ASSERT_NOT_EQUAL_MESSAGE(RIP_CARD_FAILED, rip(false), which);
-        check_card(which);
+        check_card(which, 1);
         if (all) break;
     }
     return tries;
@@ -272,8 +314,12 @@ static unsigned fail_every_read(const char *when) {
 
 /* Copies, is cut short, and copies again, once for every write that matters. */
 static void cut_everywhere(bool forced, const char *album, const char *const *titles, Then then) {
-    unsigned cuts = 0, tries = 0;
+    unsigned cuts = 0, tries = 0, beside_theirs = 0;
     bool keeps = then == KEEPS_A_SONG, hiccup = then == ONLY_A_HICCUP;
+    if (then == THEIRS_COPIED_OVER) {
+        start_with(true);
+        with_their_songs(take, FA_READ);
+    }
     start_with(forced);
     put_in(START, album, titles);
     if (keeps) scratch(START[1]);
@@ -317,16 +363,24 @@ static void cut_everywhere(bool forced, const char *album, const char *const *ti
             if (has_song || has_log) tries += fail_every_read(when); /* without its log, the album is copied twice */
             continue;
         }
+        if (then == THEIRS_COPIED_OVER) with_their_songs(put, FA_WRITE | FA_CREATE_ALWAYS);
         RipResult next = rip(false);
         TEST_ASSERT_NOT_EQUAL_MESSAGE(RIP_CARD_FAILED, next, when);
+        unsigned albums = 1;
+        if (then == THEIRS_COPIED_OVER && strcmp(s_ripper.folder, "/Music/Someone/Test Disc") != 0) {
+            with_their_songs(compare, FA_READ);
+            beside_theirs++;
+            albums = 2;
+        }
         if (then == FINE || (then == ONLY_A_HICCUP && result == RIP_CARD_FAILED)) {
             TEST_ASSERT_TRUE_MESSAGE(next == RIP_DONE || next == RIP_ALREADY_THERE, when);
         }
-        check_card(when);
+        check_card(when, albums);
         cuts++;
     }
     printf("%u cuts, %u writes, %u failed reads\n", cuts, s_writes, tries);
     TEST_ASSERT_GREATER_THAN(50, cuts + tries);
+    if (then == THEIRS_COPIED_OVER) TEST_ASSERT_GREATER_THAN(cuts / 2u, beside_theirs); /* else we had it all already */
     TEST_ASSERT_EQUAL_MEMORY(s_before + USED * 512u, s_image + USED * 512u, (CARD - USED) * 512u);
 }
 
@@ -341,6 +395,8 @@ static void test_a_kept_song_moves_to_the_new_album(void) { cut_everywhere(true,
 static void test_the_card_fails_while_it_is_put_in_order(void) {
     cut_everywhere(true, "Test Disc", ONE, UNREADABLE_FOR_A_MOMENT);
 }
+
+static void test_the_album_is_copied_over_from_another_player(void) { cut_everywhere(false, "Test Disc", ONE, THEIRS_COPIED_OVER); }
 
 int main(int count, char **arguments) {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -357,5 +413,6 @@ int main(int count, char **arguments) {
     RUN_TEST(test_a_card_that_refuses_a_few_writes);
     RUN_TEST(test_a_kept_song_moves_to_the_new_album);
     RUN_TEST(test_the_card_fails_while_it_is_put_in_order);
+    RUN_TEST(test_the_album_is_copied_over_from_another_player);
     return UNITY_END();
 }
