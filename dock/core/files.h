@@ -24,6 +24,8 @@ typedef struct {
     bool (*exists)(void *context, const char *path);
     bool (*make_folder)(void *context, const char *path); /* true if it is there afterwards */
     bool (*rename)(void *context, const char *from, const char *to, bool replace);
+    /* True if both are there and are two files. On FAT, names that differ only in capitals are one. */
+    bool (*distinct)(void *context, const char *a, const char *b);
     void (*remove)(void *context, const char *path);    /* a file, or an empty folder */
     uint64_t (*free_bytes)(void *context);              /* the largest number if it cannot tell */
 } DockFiles;

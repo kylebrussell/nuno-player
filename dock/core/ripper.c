@@ -161,7 +161,8 @@ static bool write_log(Ripper *ripper, bool complete) {
          put_line(files, file, "names %s", SOURCES[album->source]) &&
          put_line(files, file, "artist %s", album->artist) && put_line(files, file, "album %s", album->title) &&
          put_line(files, file, "folder %s", replacing ? ripper->before.folder : ripper->folder);
-    if (ok && replacing) ok = put_line(files, file, "replacing");
+    if (ok && ripper->leaving.path[0]) ok = put_line(files, file, "moved %u file %s", ripper->leaving.number, ripper->leaving.path);
+    if (ok && replacing) ok = put_line(files, file, "replacing") && put_line(files, file, "into %s", ripper->folder);
     if (ok && album->year) ok = put_line(files, file, "year %u", album->year);
     if (ok && album->genre[0]) ok = put_line(files, file, "genre %s", album->genre);
     if (ok && album->disc) ok = put_line(files, file, "discnumber %u %u", album->disc, album->discs);
@@ -297,6 +298,15 @@ static bool read_log(Ripper *ripper, bool again) {
                 size_t length = strlen(line + 7);
                 if (length < sizeof(ripper->folder)) { /* it was, when we wrote it */
                     memcpy(ripper->folder, line + 7, length + 1u);
+                }
+            } else if (strncmp(line, "into ", 5u) == 0) {
+                if (strlen(line + 5) < sizeof(ripper->before.into)) {
+                    strcpy(ripper->before.into, line + 5);
+                }
+            } else if (sscanf(line, "moved %u file %n", &number, &name) == 1 && name > 0) {
+                if (number - ripper->toc.first < ripper->toc.count && strlen(line + name) < PATH_ROOM) {
+                    ripper->leaving.number = number;
+                    strcpy(ripper->leaving.path, line + name);
                 }
             } else if (sscanf(line, "missing %u title %n", &number, &name) == 1 && name > 0) {
                 unsigned i = number - ripper->toc.first;
@@ -498,6 +508,45 @@ static bool track_path(const Ripper *ripper, unsigned index, char path[PATH_ROOM
     return n > 0 && n < (int)PATH_ROOM;
 }
 
+/* An album's folder and then its artist's, but each only goes if it is empty. */
+static void remove_if_empty(const DockFiles *files, const char *folder) {
+    char path[PATH_ROOM];
+    snprintf(path, sizeof(path), "%s", folder);
+    for (unsigned level = 0; level < 2u && strncmp(path, "/Music/", 7u) == 0; level++) {
+        files->remove(files->context, path);
+        *strrchr(path, '/') = '\0';
+    }
+}
+
+/* Removes the old file of a song that is safe elsewhere, and its folder with the last
+ * one. The log names it until then, so that a copy that is cut short in between can
+ * finish this later. False if a song that was moved is still in both places. */
+static bool leave_behind(Ripper *ripper) {
+    const DockFiles *files = &ripper->host->files;
+    const char *old = ripper->leaving.path;
+    if (!old[0]) {
+        return true;
+    }
+    const RippedTrack *track = &ripper->track[ripper->leaving.number - ripper->toc.first];
+    bool ours = track->done && files->distinct(files->context, old, track->path) &&
+                FlacWriter_IsTrack(files, old, ripper->ids.musicbrainz, ripper->leaving.number);
+    if (ours) {
+        files->remove(files->context, old);
+        ours = files->exists(files->context, old);
+    }
+    if (!ours) {
+        char folder[PATH_ROOM];
+        strcpy(folder, old);
+        char *end = strrchr(folder, '/');
+        if (end) {
+            *end = '\0';
+            remove_if_empty(files, folder);
+        }
+    }
+    ripper->leaving.path[0] = '\0';
+    return !ours || !track->unread;
+}
+
 /* Unreadable means just this song if the reader calls it dead, and otherwise that the
  * drive won't read any. Unless it works out, the track is left as it was. */
 static RipResult rip_track(Ripper *ripper, unsigned index) {
@@ -563,14 +612,17 @@ static RipResult rip_track(Ripper *ripper, unsigned index) {
         if (track->done) {
             ripper->replacing = false;
             Loudness_Merge(&ripper->album_heard, &ripper->heard);
-            /* Only remove a distinct old file when installing at a vacant
-             * path. On FAT a case-only edit replaces the old file in place. */
-            if (!replace && before.path[0] && strcmp(before.path, track->path) != 0) {
-                files->remove(files->context, before.path); /* an earlier copy under another name */
+            /* An earlier copy under another name. On FAT that can be the
+             * same file, if only the capitals differ. */
+            if (before.path[0] && files->distinct(files->context, before.path, track->path)) {
+                ripper->leaving.number = place->number;
+                strcpy(ripper->leaving.path, before.path);
             }
         }
         if (!track->done || !write_log(ripper, false)) {
             result = why_card_failed(ripper);
+        } else {
+            (void)leave_behind(ripper);
         }
     }
     if (!track->done) {
@@ -650,12 +702,16 @@ static bool choose_folder(Ripper *ripper) {
             }
         }
     }
-    for (unsigned copy = 1; copy <= SAME_NAME_MAX; copy++) {
-        Album_Folder(&ripper->album, copy, ripper->folder);
+    /* First look for the folder that this copy had begun to fill. If it was cut short
+     * right then, a song can be there that the log doesn't mention. */
+    for (unsigned i = ripper->before.into[0] ? 0u : SAME_NAME_MAX; i < 2u * SAME_NAME_MAX; i++) {
+        const bool begun = i < SAME_NAME_MAX;
+        Album_Folder(&ripper->album, i % SAME_NAME_MAX + 1u, ripper->folder);
+        if (begun && strcmp(ripper->folder, ripper->before.into) != 0) continue;
         /* Different names can have the same spelling on FAT. Keep the old
          * files distinct until we know which of them must come along. */
         if (renamed && strcasecmp(ripper->folder, ripper->before.folder) == 0) continue;
-        if (folder_available(ripper, false)) {
+        if (folder_available(ripper, begun)) {
             return true;
         }
     }
@@ -686,9 +742,10 @@ static bool bring_along(Ripper *ripper, unsigned index) {
     }
     strcpy(old, track->path);
     strcpy(track->path, target);
+    ripper->leaving.number = number;
+    strcpy(ripper->leaving.path, old);
     if (!write_log(ripper, false)) return false;
-    files->remove(files->context, old);
-    if (files->exists(files->context, old)) {
+    if (!leave_behind(ripper)) {
         /* A read-only original must not silently leave two albums. Keep the
          * unfinished log pointing at it so the move can be retried. */
         strcpy(track->path, old);
@@ -696,16 +753,6 @@ static bool bring_along(Ripper *ripper, unsigned index) {
         return false;
     }
     return true;
-}
-
-/* An album's folder and then its artist's, but each only goes if it is empty. */
-static void remove_if_empty(const DockFiles *files, const char *folder) {
-    char path[PATH_ROOM];
-    snprintf(path, sizeof(path), "%s", folder);
-    for (unsigned level = 0; level < 2u && strncmp(path, "/Music/", 7u) == 0; level++) {
-        files->remove(files->context, path);
-        *strrchr(path, '/') = '\0';
-    }
 }
 
 static void show_album(Ripper *ripper) {
@@ -801,6 +848,10 @@ static RipResult run(Ripper *ripper, bool again) {
         if (host->files.exists(host->files.context, PART_FILE)) {
             return RIP_CARD_FAILED;
         }
+    }
+    /* The same goes for an old file that a song had just left. */
+    if (!leave_behind(ripper)) {
+        return RIP_CARD_FAILED;
     }
     if (host->files.free_bytes(host->files.context) < (uint64_t)sectors * SECTOR_BYTES + SPARE_BYTES) {
         return RIP_CARD_FULL;

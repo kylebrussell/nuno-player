@@ -121,6 +121,15 @@ static bool rename_file(void *context, const char *from, const char *to, bool re
     return result == FR_OK;
 }
 
+static bool distinct(void *context, const char *a, const char *b) {
+    DockFile *one = open_file(context, a, false), *two = open_file(context, b, false);
+    /* Where a file starts is what tells it from others. Empty ones start nowhere. */
+    bool apart = one && two && one->fil.obj.sclust != two->fil.obj.sclust;
+    if (one) (void)close_file(one);
+    if (two) (void)close_file(two);
+    return apart;
+}
+
 static void remove_file(void *context, const char *path) {
     (void)context;
     (void)f_unlink(path);
@@ -148,7 +157,7 @@ bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
     *files = (DockFiles){
         .open = open_file, .read = read_file, .write = write_file, .sync = sync_file,
         .seek = seek_file, .size = size_of, .close = close_file,
-        .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .remove = remove_file,
+        .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .distinct = distinct, .remove = remove_file,
         .free_bytes = free_bytes,
     };
     return true;

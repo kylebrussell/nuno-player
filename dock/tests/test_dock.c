@@ -263,6 +263,31 @@ static void test_case_only_rerip_on_fat(void) {
     }
 }
 
+static void test_which_names_are_one_file(void) {
+    const BYTE formats[] = { FM_FAT32, FM_EXFAT };
+    for (unsigned i = 0; i < 2; i++) {
+        static const char *const paths[] = { "/01 \xC3\x89t\xC3\xA9.flac", "/02 Two.flac" };
+        CardDrive drive;
+        DockFiles files;
+        format(formats[i]);
+        SimUsb_PlugIn(&s_player);
+        TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+        TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+        for (unsigned k = 0; k < 2; k++) {
+            DockFile *file = files.open(files.context, paths[k], true);
+            TEST_ASSERT_TRUE(files.write(file, "same", 4));
+            TEST_ASSERT_TRUE(files.close(file));
+        }
+        TEST_ASSERT_TRUE(files.distinct(files.context, paths[0], paths[1]));
+        TEST_ASSERT_FALSE(files.distinct(files.context, paths[1], paths[1]));
+        TEST_ASSERT_FALSE(files.distinct(files.context, paths[1], "/02 TWO.flac"));
+        TEST_ASSERT_FALSE(files.distinct(files.context, paths[0], "/01 \xC3\xA9T\xC3\x89.FLAC"));
+        TEST_ASSERT_FALSE(files.distinct(files.context, paths[0], "/03 Three.flac"));
+        TEST_ASSERT_FALSE(files.distinct(files.context, "/03 Three.flac", paths[0]));
+        TEST_ASSERT_TRUE(FatFiles_Unmount());
+    }
+}
+
 static void test_taken_away_and_put_back(void) {
     s_here = true;
     put_disc_in();
@@ -978,6 +1003,7 @@ int main(void) {
     RUN_TEST(test_disc_first_then_player);
     RUN_TEST(test_one_disc_after_another);
     RUN_TEST(test_case_only_rerip_on_fat);
+    RUN_TEST(test_which_names_are_one_file);
     RUN_TEST(test_taken_away_and_put_back);
     RUN_TEST(test_cradle_power_during_blocked_read);
     RUN_TEST(test_taken_away_during_power_cycle);

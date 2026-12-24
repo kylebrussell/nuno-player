@@ -143,10 +143,16 @@ The dock also reads the original `previous N file F` form, which has no measurem
 Optional `year Y`, `genre G`, `discnumber D TOTAL` and `performer N NAME` lines preserve
 the album details and guest credits for songs that don't have files yet.
 
-Two lines appear only while a copy is in progress. Until a forced copy saves its first
-new song, `replacing` means the log still holds the original album's names and folder.
-If a song can't be read and the dock keeps an earlier copy, `kept N` follows its
-`track` line so a restart won't lose the warning.
+Four lines appear only while a copy is in progress:
+
+- `replacing`: a forced copy hasn't saved its first new song yet, so the log still holds the original
+  album's names and folder.
+- `into F`: the folder that forced copy is going to. A copy that was cut short goes on there, even if its
+  first song was saved just before the log could say so.
+- `moved N file F`: song N is safe at its new place, and its old file F is about to be removed. The next
+  copy removes F if this one was cut short.
+- `kept N`: the song can't be read and the dock keeps an earlier copy. It follows the `track` line so a
+  restart won't lose the warning.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to

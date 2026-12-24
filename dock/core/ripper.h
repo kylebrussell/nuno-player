@@ -67,11 +67,16 @@ typedef struct {
     RippedTrack track[TOC_MAX_TRACKS];
     char folder[PATH_ROOM];
     bool replacing;        /* a forced copy has yet to replace its first song */
+    struct {               /* an old file that a song has just been moved or copied away from */
+        unsigned number;   /* the song's */
+        char path[PATH_ROOM]; /* empty = there is none */
+    } leaving;
     struct {               /* what the log said before */
         Album album;
         bool finished;     /* with every song there or known to be unreadable */
         bool twice, c2;
         char folder[PATH_ROOM];
+        char into[PATH_ROOM]; /* where a forced copy was going when it was cut short */
     } before;
 
     RipStatus status;

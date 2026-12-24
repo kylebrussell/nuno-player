@@ -611,6 +611,131 @@ static void test_a_retained_song_can_finish_moving_after_a_card_error(void) {
     TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
 }
 
+/* The card goes away before one of the steps that change what is where. */
+static unsigned s_steps, s_cut_before;
+static bool step(void) {
+    s_card.broken = s_card.broken || ++s_steps == s_cut_before;
+    return !s_card.broken;
+}
+static bool rename_until_cut(void *context, const char *from, const char *to, bool replace) {
+    return step() && PosixFiles(&s_card).rename(context, from, to, replace);
+}
+static void remove_until_cut(void *context, const char *path) {
+    if (step()) PosixFiles(&s_card).remove(context, path);
+}
+
+/* Wherever a forced copy with new names is cut short, no song is lost, and once it has
+ * gone on, each is there once and all in one folder. */
+static void cut_short_anywhere(bool all_readable) {
+    const RipResult expected = all_readable ? RIP_DONE : RIP_PARTLY;
+    static const char *const titles[] = { "One", "Two", "Three", "Four" };
+    unsigned cuts = 0;
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    char again[200];
+    snprintf(again, sizeof(again), "rm -rf %s_before && mv %s %s_before", s_card.root, s_card.root, s_card.root);
+    run_shell(again);
+    snprintf(again, sizeof(again), "rmdir %s && cp -R %s_before %s", s_card.root, s_card.root, s_card.root);
+    for (s_cut_before = 1;; s_cut_before++) {
+        char why[32];
+        setUp();
+        run_shell(again);
+        s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "New Disc", "Someone", titles, NULL, 4);
+        if (!all_readable) {
+            ruin(0, 1); /* the old copy of this one has to come along */
+        }
+        s_steps = 0;
+        s_host.files.rename = rename_until_cut;
+        s_host.files.remove = remove_until_cut;
+        RipResult result = rip(true);
+        if (!s_card.broken) {
+            TEST_ASSERT_EQUAL(expected, result);
+            break;
+        }
+        cuts++;
+        snprintf(why, sizeof(why), "cut before step %u", s_cut_before);
+        TEST_ASSERT_EQUAL_MESSAGE(RIP_CARD_FAILED, result, why);
+        TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(4, files_in("/Music/Someone/Test Disc") + files_in("/Music/Someone/New Disc"), why);
+
+        s_card.broken = false;
+        s_host.files = PosixFiles(&s_card);
+        /* Without even a log of its own, it never began. */
+        const bool begun = s_cut_before > 1u;
+        const char *folder = begun ? "/Music/Someone/New Disc" : "/Music/Someone/Test Disc";
+        TEST_ASSERT_EQUAL_MESSAGE(begun ? expected : RIP_ALREADY_THERE, rip(false), why);
+        TEST_ASSERT_EQUAL_MESSAGE(4, files_in(folder), why);
+        TEST_ASSERT_EQUAL_MESSAGE(1, files_in("/Music/Someone"), why);
+        check_disc(folder);
+    }
+    TEST_ASSERT_GREATER_THAN(15, cuts);
+}
+static void test_cut_short_anywhere(void) { cut_short_anywhere(true); }
+static void test_cut_short_anywhere_with_a_kept_song(void) { cut_short_anywhere(false); }
+
+/* Somebody has put a copy of the same album where the new one would go. The log knows
+ * nothing about it, so it is not ours to replace, not even after a restart. */
+static void test_somebodys_own_copy_is_left_alone(void) {
+    static const char *const titles[] = { "One", "Two", "Three", "Four" };
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    run_shell("rm -rf own_copy && cd card_unread/Music/Someone && cp -R 'Test Disc' 'New Disc' && cp -R 'Test Disc' ../../../own_copy");
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "New Disc", "Someone", titles, NULL, 4);
+    s_steps = 0;
+    s_cut_before = 3; /* the first song is there, but the log doesn't say so yet */
+    s_host.files.rename = rename_until_cut;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone/New Disc (2)"));
+    s_card.broken = false;
+    s_host.files = PosixFiles(&s_card);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    run_shell("diff -r own_copy 'card_unread/Music/Someone/New Disc'");
+    check_disc("/Music/Someone/New Disc (2)");
+    TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
+}
+
+/* A song that cannot be read again has to move to the album's new folder, but something
+ * else has turned up there. */
+static void test_a_kept_song_does_not_replace_a_strangers_file(void) {
+    static const char *const titles[] = { "One", "Two", "Three", "Four" };
+    char contents[32];
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "New Disc", "Someone", titles, NULL, 4);
+    ruin(0, 1);
+    s_put_in_the_way = "/Music/Someone/New Disc/02 Two.flac";
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    TEST_ASSERT_NULL(s_put_in_the_way);
+    slurp("/Music/Someone/New Disc/02 Two.flac", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
+    check_track("/Music/Someone/Test Disc/02 Two.flac", 1);
+
+    TEST_ASSERT_EQUAL(0, unlink("card_unread/Music/Someone/New Disc/02 Two.flac"));
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    check_disc("/Music/Someone/New Disc");
+}
+
+/* The log says that a song has left this file, but by now it is something else. */
+static void test_a_file_left_behind_must_be_the_song(void) {
+    static const char *const lines[] = {
+        "moved 1 file /Music/Someone/Mine/01 Mine.flac",             /* a stranger's */
+        "moved 1 file /Music/Someone/Test Disc/02 Two.flac",         /* another song */
+        "moved 2 file /Music/Someone/Test Disc/02 Two.flac",         /* the only copy */
+        "moved 4000000000 file /Music/Someone/Test Disc/03 Three.flac", /* no such song */
+        "moved 3 file /Music/Someone/Gone/03 Three.flac",            /* it went, but its folder did not */
+    };
+    char command[400], contents[32];
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    run_shell("cd card_unread/Music/Someone && mkdir Mine Gone && printf original > 'Mine/01 Mine.flac'");
+    for (unsigned i = 0; i < sizeof(lines) / sizeof(*lines); i++) {
+        snprintf(command, sizeof(command), "sed -i.old 's#^complete#%s#' card_unread/.nuno/rips/*.txt", lines[i]);
+        run_shell(command);
+        TEST_ASSERT_EQUAL_MESSAGE(RIP_DONE, rip(false), lines[i]);
+        slurp("/Music/Someone/Mine/01 Mine.flac", contents, sizeof(contents));
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("original", contents, lines[i]);
+        TEST_ASSERT_EQUAL_MESSAGE(4, files_in("/Music/Someone/Test Disc"), lines[i]);
+        check_disc("/Music/Someone/Test Disc");
+    }
+    TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
+}
+
 static void test_legacy_previous_paths_are_verified_and_retired(void) {
     TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
     TEST_ASSERT_EQUAL(0, unlink("card_unread/Music/Someone/Test Disc/03 Three.flac"));
@@ -870,6 +995,10 @@ int main(int count, char **arguments) {
         RUN_TEST(test_failed_checkpoint_stops_the_copy);
         RUN_TEST(test_a_full_or_failing_card);
         RUN_TEST(test_a_drive_that_disappears);
+    } else if (strcmp(s_part, "cut") == 0) {
+        RUN_TEST(test_cut_short_anywhere);
+    } else if (strcmp(s_part, "cut_kept") == 0) {
+        RUN_TEST(test_cut_short_anywhere_with_a_kept_song);
     } else if (strcmp(s_part, "unread") == 0) {
         RUN_TEST(test_a_wholly_lost_track_does_not_replace_good_audio);
         RUN_TEST(test_an_earlier_copy_keeps_its_doubts);
@@ -880,6 +1009,9 @@ int main(int count, char **arguments) {
         RUN_TEST(test_a_drive_that_falls_silent);
         RUN_TEST(test_a_restart_remembers_a_song_kept_from_before);
         RUN_TEST(test_a_retained_song_can_finish_moving_after_a_card_error);
+        RUN_TEST(test_somebodys_own_copy_is_left_alone);
+        RUN_TEST(test_a_kept_song_does_not_replace_a_strangers_file);
+        RUN_TEST(test_a_file_left_behind_must_be_the_song);
         RUN_TEST(test_legacy_previous_paths_are_verified_and_retired);
         RUN_TEST(test_a_tracks_number_may_be_written_in_many_ways);
         RUN_TEST(test_music_of_another_disc_or_track_is_left_alone);
