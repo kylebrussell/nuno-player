@@ -1265,26 +1265,39 @@ static void start_copy(bool forced) {
     }
 }
 
-/* Then the folder has the whole album without us, and we need one of our own. */
+/* Then the folder has the whole album without us, so there is nothing to do. Somebody who insisted on
+ * a new copy, or does now, gets one in a folder of its own. Theirs is left alone either way. */
+static void check_beside_theirs(const char *album, bool insisted, const char *where) {
+    char ours[64];
+    snprintf(ours, sizeof(ours), "/Music/Someone/%s (2)", album);
+    if (!insisted) {
+        uint32_t read = s_drive.sectors_read;
+        TEST_ASSERT_EQUAL_MESSAGE(RIP_ALREADY_THERE, rip(false), where);
+        TEST_ASSERT_EQUAL_STRING(album, s_last.album);
+        TEST_ASSERT_EQUAL_MESSAGE(read, s_drive.sectors_read, where);
+        TEST_ASSERT_EQUAL_MESSAGE(1, files_in("/Music/Someone"), where);
+        TEST_ASSERT_FALSE_MESSAGE(s_host.files.exists(&s_card, LOG_FOLDER "/copying.tmp"), where);
+        check_theirs(album);
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(RIP_DONE, rip(!insisted), where);
+    check_theirs(album);
+    check_disc(ours);
+    TEST_ASSERT_EQUAL_MESSAGE(4, files_in(ours), where);
+    TEST_ASSERT_EQUAL_MESSAGE(2, files_in("/Music/Someone"), where); /* the album from before has gone */
+    TEST_ASSERT_EQUAL_MESSAGE(RIP_ALREADY_THERE, rip(false), where);
+}
+
 static void test_the_album_is_copied_over_a_stopped_copy(void) {
     for (unsigned forced = 0; forced < 2; forced++) {
         const char *album = forced ? "New Disc" : "Test Disc";
         make_the_other_players_album(album);
         for (unsigned song = 1; song <= 4; song++) {
-            for (unsigned button = 0; button < 2; button++) {
-                char ours[64], where[64];
-                snprintf(where, sizeof(where), "forced %u, stopped in song %u, button %u", forced, song, button);
-                snprintf(ours, sizeof(ours), "/Music/Someone/%s (2)", album);
-                start_copy(forced);
-                stop_in_song(song, forced);
-                copy_theirs_over(album, "*");
-                TEST_ASSERT_EQUAL_MESSAGE(RIP_DONE, rip(button), where);
-                check_theirs(album);
-                check_disc(ours);
-                TEST_ASSERT_EQUAL_MESSAGE(4, files_in(ours), where);
-                TEST_ASSERT_EQUAL_MESSAGE(2, files_in("/Music/Someone"), where); /* the album from before has gone */
-                TEST_ASSERT_EQUAL_MESSAGE(RIP_ALREADY_THERE, rip(false), where);
-            }
+            char where[64];
+            snprintf(where, sizeof(where), "forced %u, stopped in song %u", forced, song);
+            start_copy(forced);
+            stop_in_song(song, forced);
+            copy_theirs_over(album, "*");
+            check_beside_theirs(album, forced, where);
         }
     }
 }
@@ -1292,7 +1305,7 @@ static void test_the_album_is_copied_over_a_stopped_copy(void) {
 /* The same, but the card goes away just before or just after a song gets its name. */
 static void test_the_album_is_copied_over_a_copy_that_was_cut(void) {
     for (unsigned forced = 0; forced < 2; forced++) {
-        const char *album = forced ? "New Disc" : "Test Disc", *ours = forced ? "/Music/Someone/New Disc (2)" : "/Music/Someone/Test Disc (2)";
+        const char *album = forced ? "New Disc" : "Test Disc";
         make_the_other_players_album(album);
         for (unsigned cut = 2; cut <= 9; cut++) {
             char where[64];
@@ -1304,11 +1317,7 @@ static void test_the_album_is_copied_over_a_copy_that_was_cut(void) {
             TEST_ASSERT_EQUAL_MESSAGE(RIP_CARD_FAILED, rip(forced), where);
             restore_cut_card();
             copy_theirs_over(album, "*");
-            TEST_ASSERT_EQUAL_MESSAGE(RIP_DONE, rip(false), where);
-            check_theirs(album);
-            check_disc(ours);
-            TEST_ASSERT_EQUAL_MESSAGE(4, files_in(ours), where);
-            TEST_ASSERT_EQUAL_MESSAGE(2, files_in("/Music/Someone"), where);
+            check_beside_theirs(album, forced, where);
         }
     }
 }
@@ -1344,10 +1353,74 @@ static void test_the_album_is_copied_over_with_an_older_log(void) {
         stop_in_song(song, false);
         run_shell("sed -i.old -E '/^install /d' card_copied/.nuno/rips/*.txt");
         copy_theirs_over("Test Disc", "*");
-        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
-        check_theirs("Test Disc");
-        check_disc("/Music/Someone/Test Disc (2)");
+        check_beside_theirs("Test Disc", false, "older log");
     }
+}
+
+/* They have the song that we couldn't read, or the whole album on a card we have never seen. */
+static void test_songs_that_somebody_added(void) {
+    make_the_other_players_album("Test Disc");
+    ruin(0, 1), ruin(1, 2);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+    copy_theirs_over("Test Disc", "02*");
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false)); /* in the way of a copy that isn't finished */
+    copy_theirs_over("Test Disc", "03*");
+    for (unsigned clean = 0; clean < 2; clean++) {
+        TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+        TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+        TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Test Disc"));
+        run_shell("cmp their_album/02* card_copied/Music/Someone/'Test Disc'/02*");
+        run_shell("cmp their_album/03* card_copied/Music/Someone/'Test Disc'/03*");
+        s_drive.scratches = 0;
+    }
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(true)); /* that replaces ours, and only ours */
+    run_shell("cmp their_album/02* card_copied/Music/Someone/'Test Disc'/02*");
+    run_shell("cmp their_album/03* card_copied/Music/Someone/'Test Disc'/03*");
+    TEST_ASSERT_EQUAL(2, files_in("/Music/Someone/Test Disc"));
+    check_disc("/Music/Someone/Test Disc (2)");
+
+    setUp();
+    copy_theirs_over("Test Disc", "*");
+    check_beside_theirs("Test Disc", false, "no log");
+
+    /* The disc may have other names by now, as the stopped copy did when they came. */
+    setUp();
+    stop_in_song(2, false);
+    copy_theirs_over("Test Disc", "*");
+    names_during_cut("New Disc", "One");
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    check_theirs("Test Disc");
+
+    /* A new copy was wanted, and still is if the old album has gone since. */
+    make_the_other_players_album("New Disc");
+    start_copy(true);
+    stop_in_song(1, true);
+    run_shell("rm -r 'card_copied/Music/Someone/Test Disc'");
+    copy_theirs_over("New Disc", "*");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_theirs("New Disc");
+    check_disc("/Music/Someone/New Disc (2)");
+    make_the_other_players_album("Test Disc");
+
+    /* It is also there if a numbered folder has it. */
+    setUp();
+    copy_theirs_over("Test Disc (2)", "*");
+    run_shell("mkdir 'card_copied/Music/Someone/Test Disc' && printf original > 'card_copied/Music/Someone/Test Disc/01 One.flac'");
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    check_theirs("Test Disc (2)");
+
+    /* But not if a song is missing, or if it is another disc. */
+    setUp();
+    copy_theirs_over("Test Disc", "0[123]*");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_disc("/Music/Someone/Test Disc (2)");
+    setUp();
+    copy_theirs_over("Test Disc", "*");
+    other_disc(true);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    check_theirs("Test Disc");
+    TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Test Disc (2)"));
 }
 
 /* A forced copy gives the songs new names in the same folder. Those still under their old names are
@@ -1534,11 +1607,11 @@ static void test_read_error_checking_the_album_that_was_copied_over(void) {
     static const char *const songs[] = { "01 One", "02 Two", "03 Three", "04 Four" };
     char path[96];
     make_the_other_players_album("Test Disc");
-    for (unsigned i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < 8; i++) {
         setUp();
-        stop_in_song(1, false);
+        if (i < 4) stop_in_song(1, false); /* else there is no log */
         copy_theirs_over("Test Disc", "*");
-        snprintf(path, sizeof(path), "/Music/Someone/Test Disc/%s.flac", songs[i]);
+        snprintf(path, sizeof(path), "/Music/Someone/Test Disc/%s.flac", songs[i % 4u]);
         s_unreadable_path = path;
         s_read_failed = false;
         s_host.files.open = watch_read;
@@ -1547,9 +1620,9 @@ static void test_read_error_checking_the_album_that_was_copied_over(void) {
         TEST_ASSERT_TRUE(s_read_failed);
         TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
         s_host.files = PosixFiles(&s_card);
-        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+        TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
         check_theirs("Test Disc");
-        check_disc("/Music/Someone/Test Disc (2)");
     }
 }
 
@@ -1637,15 +1710,22 @@ static void test_a_damaged_spot_in_the_log(void) {
         uint32_t before = crc_of_file(FIRST_SONG);
         snprintf(command, sizeof(command), "perl -i -pe '%s' card_stopped/.nuno/rips/*.txt", damage[i].change);
         run_shell(command);
-        TEST_ASSERT_EQUAL_MESSAGE(damage[i].lost_a_song ? RIP_DONE : RIP_ALREADY_THERE, rip(false), damage[i].change);
-        TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
-        if (damage[i].lost_a_song) { /* it could be anybody's, so it stays */
+        TEST_ASSERT_EQUAL_MESSAGE(RIP_ALREADY_THERE, rip(false), damage[i].change);
+        TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+        if (!damage[i].lost_a_song) continue;
+        /* It could be anybody's, so it stays, also if the album isn't whole. */
+        for (unsigned whole = 0; whole < 2; whole++) {
+            if (!whole) TEST_ASSERT_EQUAL(0, unlink("card_stopped/Music/Someone/Test Disc/04 Four.flac"));
+            TEST_ASSERT_EQUAL_MESSAGE(RIP_DONE, rip(whole), damage[i].change);
+            TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
             TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(FIRST_SONG));
             check_disc("/Music/Someone/Test Disc (2)");
-        } else {
-            TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+            TEST_ASSERT_EQUAL(3 + whole, files_in("/Music/Someone/Test Disc"));
+            if (whole) break;
+            setUp();
+            TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+            run_shell(command);
         }
-        TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Test Disc"));
     }
 }
 
@@ -2022,6 +2102,7 @@ int main(int count, char **arguments) {
         RUN_TEST(test_the_album_is_copied_over_a_copy_that_was_cut);
         RUN_TEST(test_one_song_is_copied_over_a_stopped_copy);
         RUN_TEST(test_the_album_is_copied_over_with_an_older_log);
+        RUN_TEST(test_songs_that_somebody_added);
         RUN_TEST(test_the_album_is_copied_over_old_names);
         RUN_TEST(test_the_album_is_copied_over_before_a_kept_song_moves);
         RUN_TEST(test_the_album_is_copied_over_with_an_original_left);

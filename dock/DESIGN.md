@@ -188,12 +188,15 @@ A damaged log doesn't lock its disc out. Lines that are too long or make no sens
 line of a song is lost that way, its file can't be told from somebody else's, so the album stays as it is
 and the disc is copied to a folder of its own.
 
-Somebody can also copy the same album over from another player while a copy is stopped. The dock takes the
-folder for theirs if it has every song of the disc and at least one that can't be from this copy, since only
-the pending song can be ahead of the log. It then leaves the folder alone and copies the disc to one of its
-own. An old song of ours that a forced copy was replacing still goes when its new copy is safe. If only
-some songs were copied over, or only some have the names that the dock would give them, the copy stops until
-the conflict is resolved, unless it had saved none yet.
+Somebody can also put the same album on the player themselves, from another player say, or just the songs
+that the dock couldn't read. A folder is theirs if it has every song of the disc under the album's names and
+at least one that can't be from this copy, since only the pending song can be ahead of the log. The dock then
+reports "Already on this nuno" and copies nothing. It goes by the disc ID and song number in the tags and
+doesn't compare the audio. That also holds without a log, for each folder the dock would try.
+
+If somebody held the button for a new copy, now or before it was stopped, their songs are left alone and the
+disc goes to a folder of its own. Old songs of ours still go when their new copies are safe. If only some songs were copied over, or only some have the names that the dock would give them, the
+copy stops until the conflict is resolved, unless it had saved none yet.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to

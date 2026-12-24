@@ -366,6 +366,13 @@ static void cut_everywhere(bool forced, const char *album, const char *const *ti
         if (then == THEIRS_COPIED_OVER) with_their_songs(put, FA_WRITE | FA_CREATE_ALWAYS);
         RipResult next = rip(false);
         TEST_ASSERT_NOT_EQUAL_MESSAGE(RIP_CARD_FAILED, next, when);
+        if (then == THEIRS_COPIED_OVER) { /* that is all we need, unless somebody insists */
+            bool has_song, has_log;
+            look_for_leftovers(&has_song, &has_log);
+            TEST_ASSERT_FALSE_MESSAGE(has_song || has_log, when);
+            check_card(when, 1);
+            next = rip(true);
+        }
         unsigned albums = 1;
         if (then == THEIRS_COPIED_OVER && strcmp(s_ripper.folder, "/Music/Someone/Test Disc") != 0) {
             with_their_songs(compare, FA_READ);

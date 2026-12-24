@@ -534,15 +534,13 @@ static bool recover_install(Ripper *ripper, const RippedTrack *ready, uint64_t i
     return true;
 }
 
-/* While a copy is stopped, somebody can put the same album there themselves, from another player
- * say. Then the folder has every song, and one that can't be ours, as at most the pending song is
- * ahead of the log. That folder is theirs from now on, with all it has under the album's names. An
- * old song of ours that has another name, or is elsewhere, still makes way for its new copy. */
-static bool leave_album_to_them(Ripper *ripper, bool pending_may_be_ours, bool *ok) {
+/* Somebody can put the same album there themselves, from another player say, or just the songs that
+ * we don't have. Then the folder has every song, and one that can't be ours, as at most the pending
+ * song is ahead of the log. `leave` gets all that the folder has under the album's names. */
+static bool album_is_theirs(const Ripper *ripper, const char *folder, const Album *names, bool pending_may_be_ours,
+                            bool leave[TOC_MAX_TRACKS], bool *ok) {
     const DockFiles *files = &ripper->host->files;
-    const Album *names = ripper->replacing ? &ripper->before.target : &ripper->before.album;
-    const char *folder = ripper->replacing ? ripper->before.into : ripper->folder;
-    bool leave[TOC_MAX_TRACKS] = { false }, theirs = false;
+    bool theirs = false;
     for (unsigned i = 0; i < ripper->toc.count; i++) {
         const RippedTrack *track = &ripper->track[i];
         unsigned number = ripper->toc.track[i].number;
@@ -559,20 +557,36 @@ static bool leave_album_to_them(Ripper *ripper, bool pending_may_be_ours, bool *
         }
         theirs = theirs || (!leave[i] && !(pending_may_be_ours && number == ripper->before.pending));
     }
-    if (!theirs) return false;
+    return theirs;
+}
+
+/* That folder is theirs from now on. An old song of ours that has another name, or is elsewhere,
+ * still makes way for its new copy. False if the card failed. */
+static bool leave_album_to_them(Ripper *ripper, const bool leave[TOC_MAX_TRACKS]) {
+    bool ok = true;
     for (unsigned i = 0; i < ripper->toc.count; i++) {
         if (leave[i]) memset(&ripper->track[i], 0, sizeof(ripper->track[i]));
     }
     if (ripper->leaving.path[0]) { /* we still have that one, and need it again */
         RippedTrack *track = &ripper->track[ripper->leaving.number - ripper->toc.first];
-        if (logged_track(ripper, ripper->leaving.path, ripper->leaving.number, ok)) {
+        if (logged_track(ripper, ripper->leaving.path, ripper->leaving.number, &ok)) {
             track->earlier = true;
             strcpy(track->path, ripper->leaving.path);
         }
         ripper->leaving.path[0] = '\0';
     }
     if (!ripper->replacing) ripper->before.folder[0] = '\0';
-    return true;
+    return ok;
+}
+
+/* Somebody insisted on a new copy, and songs of the old one are still waiting for theirs. */
+static bool still_forced(const Ripper *ripper) {
+    bool forced = ripper->replacing;
+    for (unsigned i = 0; i < ripper->toc.count; i++) {
+        const RippedTrack *track = &ripper->track[i];
+        forced = forced || (track->earlier && (!track->done || track->unread));
+    }
+    return forced;
 }
 
 typedef enum { LOG_FAILED, LOG_RESUME, LOG_COMPLETE } LogState;
@@ -694,12 +708,16 @@ static LogState read_log(Ripper *ripper, bool again) {
     if (saved->title[0]) strcpy(ripper->status.album, saved->title);
     strcpy(ripper->before.folder, ripper->folder);
     not_yet = not_yet && !id;
-    if (ripper->before.pending) {
+    if (ripper->before.pending || (complete && !again)) {
         /* Older logs don't say whether the pending song was installed, so it may be ours. */
         uint64_t there = 0;
         if (id && files->identify(files->context, ripper->before.destination, &there) == FILE_UNKNOWN) return LOG_FAILED;
-        theirs = leave_album_to_them(ripper, !not_yet && there == id, &ok);
+        bool leave[TOC_MAX_TRACKS] = { false };
+        theirs = album_is_theirs(ripper, ripper->replacing ? ripper->before.into : ripper->folder,
+                                 ripper->replacing ? &ripper->before.target : saved, !not_yet && there == id, leave, &ok);
         if (!ok) return LOG_FAILED;
+        if (theirs && !again && !still_forced(ripper)) return LOG_COMPLETE; /* whoever put it there */
+        if (theirs && !leave_album_to_them(ripper, leave)) return LOG_FAILED;
     }
     bool some_there = false, known = true;
     for (unsigned i = 0; i < ripper->toc.count; i++) {
@@ -1068,7 +1086,8 @@ static FolderStatus check_folder(const Ripper *ripper, bool resume) {
     return FOLDER_FREE;
 }
 
-static bool choose_folder(Ripper *ripper) {
+/* `there` if one of them has the whole album already, from somebody else. */
+static bool choose_folder(Ripper *ripper, bool again, bool *there) {
     const Album *old = &ripper->before.album;
     bool renamed = ripper->replacing && (strcmp(old->title, ripper->album.title) || strcmp(old->artist, ripper->album.artist) ||
                                          old->disc != ripper->album.disc || old->discs != ripper->album.discs);
@@ -1111,6 +1130,11 @@ static bool choose_folder(Ripper *ripper) {
         if (renamed && strcasecmp(ripper->folder, ripper->before.folder) == 0) continue;
         FolderStatus status = check_folder(ripper, false);
         if (status != FOLDER_TAKEN) return status == FOLDER_FREE;
+        if (!again && !still_forced(ripper)) {
+            bool leave[TOC_MAX_TRACKS] = { false }, ok = true;
+            *there = album_is_theirs(ripper, ripper->folder, &ripper->album, false, leave, &ok);
+            if (*there || !ok) return ok;
+        }
     }
     return false;
 }
@@ -1160,6 +1184,13 @@ static void show_album(Ripper *ripper) {
     Name_Copy(ripper->status.artist, sizeof(ripper->status.artist), ripper->album.artist, NAME_ROOM);
 }
 
+/* No copy starts now, so what a stopped one left has to go here. */
+static RipResult already_there(const Ripper *ripper) {
+    const DockFiles *files = &ripper->host->files;
+    if (files->exists(files->context, PART_FILE)) files->remove(files->context, PART_FILE);
+    return RIP_ALREADY_THERE;
+}
+
 static RipResult run(Ripper *ripper, bool again) {
     const RipHost *host = ripper->host;
     MmcResult contents = MMC_REFUSED;
@@ -1185,7 +1216,7 @@ static RipResult run(Ripper *ripper, bool again) {
     LogState log = read_log(ripper, again);
     if (log == LOG_FAILED) return RIP_CARD_FAILED;
     if (log == LOG_COMPLETE && !again) {
-        return RIP_ALREADY_THERE;
+        return already_there(ripper);
     }
     /* A copy that was interrupted goes on, even one that somebody insisted on. */
     show_album(ripper);
@@ -1196,8 +1227,12 @@ static RipResult run(Ripper *ripper, bool again) {
         }
     }
     /* The disc may have been unknown the first time. */
-    if (!choose_folder(ripper)) {
+    bool there = false;
+    if (!choose_folder(ripper, again, &there)) {
         return RIP_CARD_FAILED;
+    }
+    if (there) {
+        return already_there(ripper);
     }
     if (ripper->before.ahead) {
         unsigned i = ripper->before.pending - ripper->toc.first;

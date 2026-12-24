@@ -25,7 +25,7 @@ typedef struct {
 typedef enum {
     RIP_DONE,
     RIP_PARTLY,            /* some songs cannot be read; the others are there */
-    RIP_ALREADY_THERE,     /* and nothing was changed */
+    RIP_ALREADY_THERE,     /* whoever put it there, and none of it was changed */
     RIP_NO_AUDIO,
     RIP_UNREADABLE,        /* the contents list or every song */
     RIP_CARD_FULL,
