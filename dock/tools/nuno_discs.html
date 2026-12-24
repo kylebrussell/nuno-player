@@ -43,6 +43,13 @@ main { max-width: 1180px; margin: 0 auto; padding: 24px 24px 110px; }
 .empty { text-align: center; padding: 12vh 20px; max-width: 520px; margin: 0 auto; }
 .empty h2 { font-size: 22px; margin: 18px 0 6px; }
 .empty svg { width: 110px; opacity: .7; }
+#unfinished { margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--line); }
+#unfinished h2 { font-size: 17px; margin: 0 0 4px; }
+#unfinished p { margin: 0 0 8px; }
+#unfinished ul { list-style: none; margin: 0; padding: 0; }
+#unfinished li { display: flex; gap: 8px 16px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+#unfinished li:last-child { border: 0; }
+#unfinished li div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #extra { margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
 #extra p { margin: 0; flex: 1 1 340px; }
 #job { position: fixed; inset: auto 0 0 0; background: var(--panel); border-top: 1px solid var(--line); padding: 14px 24px; display: flex; gap: 16px; align-items: center; z-index: 5; }
@@ -118,10 +125,11 @@ function art(disc) {
   return box;
 }
 const time = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const size = bytes => bytes < 1e6 ? "under 1 MB" : `${Math.round(bytes / 1e6).toLocaleString()} MB`;
 const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function quality(disc) {
-  if (!disc.complete) return ["mend", "Not finished"];
+  if (!disc.complete) return ["mend", "Log damaged"];
   if (disc.missing.length) return ["bad", `${many(disc.missing.length, "song")} missing`];
   if (disc.doubtful) return ["bad", `${Math.max(0.1, disc.doubtful / 75).toFixed(1)} s may be damaged`];
   if (disc.reread) return ["good", "Scratches repaired"];
@@ -134,7 +142,7 @@ function trackQuality(t) {
 /* --- All discs --- */
 
 function drawMain() {
-  const look = JSON.stringify([state.card, state.discs, state.names]);
+  const look = JSON.stringify([state.card, state.discs, state.unfinished, state.names]);
   if (look === shown) return;
   shown = look;
   const main = $("main");
@@ -151,18 +159,29 @@ function drawMain() {
     return;
   }
   const parts = [];
-  if (!state.discs.length) {
+  if (!state.discs.length && !state.unfinished.length) {
     const box = el("div", { className: "empty" });
     box.innerHTML = DISC;
     box.append(el("h2", {}, "No CDs yet"), el("p", { className: "quiet" }, "Put the nuno on its dock and a CD in the drive. When the lights turn green, connect the nuno here again."));
     parts.push(box);
-  } else {
+  } else if (state.discs.length) {
     parts.push(el("ul", { id: "grid" }, ...state.discs.map(d => {
       const [kind, words] = quality(d);
       return el("li", {}, el("button", { className: "disc", onclick: () => openDisc(d.id) },
         art(d), el("b", {}, d.album), el("span", { className: "quiet" }, d.artist),
         el("span", { className: d.named ? kind : "mend" }, d.named ? words : "Needs a name")));
     })));
+  }
+  if (state.unfinished.length) {
+    parts.push(el("section", { id: "unfinished" }, el("h2", {}, "Not finished yet"),
+      el("p", { className: "quiet" }, "Put one of these discs in the dock again and it carries on. Until then its songs take up space, but don't show up in your music."),
+      el("ul", {}, ...state.unfinished.map(c => {
+        const name = c.album ? `${c.artist}: ${c.album}` : "A copy that the dock can't read any more";
+        const much = `${c.of ? `${c.songs} of ${many(c.of, "song")}, ` : ""}${size(c.bytes)}`;
+        return el("li", {}, el("div", {}, name, el("span", { className: "quiet" }, ` ${much}`)),
+          el("button", { disabled: c.nearly_done, title: c.nearly_done ? "Almost done: put the disc in once more" : "", "aria-label": `Delete ${name}`,
+            onclick: () => confirm(`Delete the unfinished copy of ${c.album || "this disc"}? You can copy the CD again.`) && act("/delete", { name: c.name }) }, "Delete"));
+      }))));
   }
   const text = state.names
     ? `The dock can name ${state.names[0].toLocaleString()} CDs by itself (list from ${state.names[1]}).`
@@ -189,6 +208,7 @@ async function refresh() {
     state = { card: null, discs: [], job: { text: e instanceof TypeError ? "The program was closed. Start nuno_discs.py again." : e.message, part: 1, finished: true, failed: true } };
   }
   state.discs = state.discs || [];
+  state.unfinished = state.unfinished || [];
   drawMain();
   drawJob();
 }
@@ -264,7 +284,7 @@ function drawDisc(disc) {
   sheet.replaceChildren(...[
     el("div", { className: "top" }, el("div", {}, cover, pick, el("div", { className: kind }, words), el("div", { className: "quiet" }, `Copied with ${disc.drive}`)),
       el("div", { className: "fields" }, albumBox, artistBox, yearBox, genreBox, partBox)),
-    disc.complete ? null : el("p", { className: "mend" }, "The dock hasn't finished this disc. Put it in again and it carries on where it stopped."),
+    disc.complete ? null : el("p", { className: "mend" }, "The dock's notes about this disc are damaged. To copy it again, put it in and hold the dock's button."),
     disc.complete && disc.missing.length ? el("p", { className: "bad" }, `The dock couldn't read ${many(disc.missing.length, "song")}. Clean the disc and put it in the dock again to retry only what is missing.`) : null,
     found,
     el("table", {}, el("thead", {}, el("tr", {}, ...[["No.", ""], ["Song", ""], ["Artist, if different", "artist"], ["Time", ""], ["Copy", ""]].map(([t, c]) => el("th", { className: c, scope: "col" }, t)))),

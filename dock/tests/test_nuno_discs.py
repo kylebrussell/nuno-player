@@ -175,7 +175,7 @@ class Discs(Tested):
         audio = [disc.place(t[5]).read_bytes()[-3000:] for t in disc.tracks]
         disc.set_cover(JPEG)
         disc.rename(Names("AC/DC", "Who Made Who: Live", ["One", "", 'The "Third"'], ["", "Guest", "AC/DC"], "1986-05-24", "Rock", 2, 2))
-        folder = self.root / "Music/AC-DC/Who Made Who - Live"
+        folder = self.root / "Music/AC-DC/Who Made Who - Live (Disc 2)"
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["2-01 One.flac", "2-02 Track 2.flac", "2-03 The 'Third'.flac", "cover.jpg"])
         self.assertFalse(old.exists() or old.parent.exists())
         again = self.disc()
@@ -188,7 +188,8 @@ class Discs(Tested):
         names = again.names()
         self.assertEqual(names.artists, ["", "Guest", ""])
         again.rename(names)     # the same names: nothing moves
-        self.assertEqual(self.disc().folder, "/Music/AC-DC/Who Made Who - Live")
+        self.assertEqual(self.disc().folder, "/Music/AC-DC/Who Made Who - Live (Disc 2)")
+        self.assertIn("title 1 One", again.lines)
         self.assertIn("Already on this nuno", self.rip("--tracks", "3"))   # and the dock knows it
 
         names.album, names.discs = "WHO made who: live", 0  # only the case, on a card that ignores it or not
@@ -211,7 +212,7 @@ class Discs(Tested):
         self.assertRaises(CardError, disc.rename, Names("A", "B", ["One", "Three"]))
         names = Names("Me", "Mine", ["First", "Second: Half", "Third"], ["", "Guest Artist", ""], "2006", "Pop", 2, 2)
         disc.rename(names)
-        folder = self.root / "Music/Me/Mine"
+        folder = self.root / "Music/Me/Mine (Disc 2)"
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["2-01 First.flac", "2-03 Third.flac"])
         self.assertEqual(disc_card.read_tags(folder / "2-03 Third.flac")["ARTIST"], "Me")
         again = self.disc()
@@ -228,38 +229,64 @@ class Discs(Tested):
         self.assertEqual((folder / "2-03 Third.flac").read_bytes()[-3000:], kept)
         self.assertEqual((self.disc().missing, len(self.disc().tracks), self.disc().source), ({}, 3, "user"))
 
-    def test_an_old_copy_follows_the_new_album_without_changing_the_audio(self):
-        def frames(path):
-            with path.open("rb") as file:
-                disc_card._blocks(file)
-                return file.read()
-
-        options = ("--tracks", "3", "--cd-text", "On Disc", "Original")
+    def test_a_fresh_copy_that_waits_for_a_song(self):
+        options = ("--tracks", "3")     # nobody but the person who typed them knows the names
         self.rip(*options)
-        self.disc().rename(Names("Me", "Mine", ["First", "Second", "Third"], ["", "Guest", ""], "2007", "Jazz", 2, 2))
-        disc = self.disc()
-        old = disc.place(disc.tracks[1][5])
-        disc_card.write_tags(old, {"CUSTOM": "x" * 150000})  # larger than the dock's copy buffer
-        before, audio = disc_card.read_tags(old), frames(old)
-
+        self.disc().rename(Names("Me", "Mine", ["First", "Second", "Third"]))
         said = self.rip(*options, "--again", "--hole", "4", "526", okay=False)
         self.assertIn("Song 2 can't be read. Old copy kept.", said)
-        self.assertFalse(old.exists())
-        self.assertEqual(len(list(self.root.rglob("*.flac"))), 3)
+        self.assertEqual((self.disc().album, len(self.disc().tracks)), ("Mine", 3))
+        copy, = Card(self.root).unfinished()
+        self.assertEqual((copy.artist, copy.album, copy.disc, copy.songs, copy.of, copy.nearly_done), ("Me", "Mine", self.disc().id, 2, 3, False))
+        self.assertGreater(copy.size, 100000)
+        self.disc().rename(Names("Me", "Ours", ["First", "2nd", "Third"]))   # the dock goes by that
+        self.assertIn("Done", self.rip(*options))
+        self.assertEqual(Card(self.root).unfinished(), [])
+        self.assertEqual([p.name for p in (self.root / "Music/Me").iterdir()], ["Ours (2)"])
+        self.assertEqual(disc_card.read_tags(self.root / "Music/Me/Ours (2)/02 2nd.flac")["TITLE"], "2nd")
+        self.assertEqual(self.disc().names().titles, ["First", "2nd", "Third"])
+
+    def waiting(self):
+        """One disc that is fine, with a fresh copy that waits for a song."""
+        self.rip("--tracks", "3", "--cd-text", "A", "B")
+        self.rip("--tracks", "3", "--cd-text", "A", "B", "--again", "--hole", "4", "526", okay=False)
+        return next((self.root / disc_card.COPIES).iterdir())
+
+    def test_deleting_an_unfinished_copy(self):
+        folder = self.waiting()
+        before = {p: p.read_bytes() for p in (self.root / "Music").rglob("*.flac")}
+        card = Card(self.root)
+        for wrong in ("", "..", "../rips", "nothing"):
+            self.assertRaises(CardError, card.delete_unfinished, wrong)
+        card.delete_unfinished(folder.name)
+        self.assertFalse(folder.exists())
+        self.assertEqual({p: p.read_bytes() for p in (self.root / "Music").rglob("*.flac")}, before)
+        self.assertIn("Already on this nuno", self.rip("--tracks", "3", "--cd-text", "A", "B"))
+
+    def test_a_copy_that_the_dock_was_moving(self):
+        """Nothing here may change what it has written down until it is done."""
+        progress = self.waiting() / "progress.txt"
+        text = progress.read_text()
+        progress.write_text(text + "ready -1.00 0.900000 12345678\nto /Music/A/B (2)\n")
         disc = self.disc()
-        for track in disc.tracks:
-            path = disc.place(track[5])
-            self.assertEqual(path.parent, self.root / "Music/On Disc/Original")
-            tags = disc_card.read_tags(path)
-            self.assertEqual((tags["ALBUMARTIST"], tags["ALBUM"]), ("On Disc", "Original"))
-        kept = disc.place(disc.tracks[1][5])
-        tags = disc_card.read_tags(kept)
-        self.assertEqual((kept.name, tags["TITLE"], tags["ARTIST"]), ("02 Paper Boats.flac", "Paper Boats", "On Disc"))
-        self.assertFalse({"DATE", "GENRE", "DISCNUMBER", "DISCTOTAL"}.intersection(tags))
-        for field in ("CUSTOM", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK"):
-            self.assertEqual(tags[field], before[field])
-        self.assertEqual(frames(kept), audio)
-        self.assertIn("Already on this nuno", self.rip(*options))
+        self.assertTrue(Card(self.root).unfinished()[0].nearly_done)
+        self.assertRaises(CardError, Card(self.root).delete_unfinished, progress.parent.name)
+        self.assertRaises(CardError, disc.rename, Names("C", "D", ["1", "2", "3"]))
+        self.assertRaises(CardError, disc.set_genre, "Pop")
+        self.assertRaises(CardError, disc.set_cover, JPEG)
+        self.assertTrue(progress.exists())
+        self.assertEqual(self.disc().names().titles, disc.names().titles)
+        progress.write_text(text + "ready -1.00 0.9000")     # that line was never finished
+        self.assertFalse(Card(self.root).unfinished()[0].nearly_done)
+        ready = "ready -1.00 0.900000 12345678\n"
+        for damaged in (text.replace("\nbegin\n", "\n") + ready, text + "\0\0\n" + ready, text + "\0\0\n", ""):
+            progress.write_text(damaged)                    # the dock lets that be
+            self.disc().set_genre("Pop")
+            if ready in damaged:                            # but a part of it may be in the music
+                self.assertRaisesRegex(CardError, "may share", Card(self.root).delete_unfinished, progress.parent.name)
+        self.assertTrue(progress.exists())
+        Card(self.root).delete_unfinished(progress.parent.name)
+        self.assertEqual(Card(self.root).unfinished(), [])
 
     def test_a_genre_added_to_a_named_disc_reaches_the_missing_song(self):
         options = ("--tracks", "3", "--cd-text", "A", "B")
@@ -308,8 +335,8 @@ class Discs(Tested):
         self.assertEqual([p.name for p in (self.root / "Music/A").iterdir()], ["B"])
         self.assertEqual(len(list((self.root / "Music/A/B").iterdir())), 3)
         self.assertIn("Done", self.rip("--tracks", "3", "--cd-text", "A", "B", "--again"))
-        self.assertEqual([p.name for p in (self.root / "Music/A").iterdir()], ["B"])
-        self.assertEqual(len(list((self.root / "Music/A/B").iterdir())), 3)
+        self.assertEqual([p.name for p in (self.root / "Music/A").iterdir()], ["B (2)"])
+        self.assertEqual(len(list((self.root / "Music/A/B (2)").iterdir())), 3)
 
     def test_two_discs_with_one_name(self):
         self.rip("--tracks", "3")
@@ -376,9 +403,12 @@ class Discs(Tested):
                 break
             self.assertEqual(len(list((self.root / "Music").rglob("*.flac"))), 3)
             missing = [t for t in self.disc().tracks if not self.disc().place(t[5]).is_file()]
-            self.assertLessEqual(len(missing), 1)    # at most the one that was moving
-            self.rip("--tracks", "3")                # the dock puts that right
-            self.assertEqual([t for t in self.disc().tracks if not self.disc().place(t[5]).is_file()], [])
+            self.assertEqual(missing, [])           # not even the one that was moving
+            self.assertIn("Already on this nuno", self.rip("--tracks", "3"))
+            self.disc().rename(Names("New", "Name", ["a", "b", "c"]))
+            self.assertEqual(sorted(str(p.relative_to(self.root / "Music")) for p in (self.root / "Music").rglob("*.flac")),
+                             ["New/Name/01 a.flac", "New/Name/02 b.flac", "New/Name/03 c.flac"])
+            self.assertEqual([t[5] for t in self.disc().tracks], ["/Music/New/Name/01 a.flac", "/Music/New/Name/02 b.flac", "/Music/New/Name/03 c.flac"])
         self.assertTrue(finished)
         self.assertGreater(stop, 5)
 
@@ -569,6 +599,18 @@ class Page(Tested):
         self.assertEqual([f["album"] for f in opened["found"]], ["One"])
         used = self.ask("/use", {"id": disc.id, "which": 0})
         self.assertEqual((used["album"], used["tracks"][2]["title"], used["year"]), ("One", "Song 3", "1999"))
+
+    def test_unfinished_copies(self):
+        self.rip("--tracks", "3", "--cd-text", "A", "B")
+        self.assertEqual(self.ask("/state")["unfinished"], [])
+        self.rip("--tracks", "3", "--cd-text", "A", "B", "--again", "--hole", "4", "526", okay=False)
+        shown, = self.ask("/state")["unfinished"]
+        self.assertEqual((shown["artist"], shown["album"], shown["songs"], shown["of"], shown["nearly_done"]), ("A", "B", 2, 3, False))
+        self.assertEqual(self.ask("/delete", {"name": "../rips"}, okay=False), 400)
+        self.assertEqual(self.ask("/delete", {}, okay=False), 400)
+        self.ask("/delete", {"name": shown["name"]})
+        self.assertEqual(self.ask("/state")["unfinished"], [])
+        self.assertEqual(len(self.ask("/state")["discs"]), 1)
 
     def test_typed_names_and_a_picture(self):
         self.rip("--tracks", "3")

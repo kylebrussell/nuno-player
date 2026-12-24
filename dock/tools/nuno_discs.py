@@ -90,7 +90,9 @@ class Desk:
         with self.lock:
             return {"card": card.root.name or str(card.root), "job": self.job, "can_eject": self.can_eject(card),
                     "names": disc_names.describe(card.root / ".nuno" / "names.db"),
-                    "discs": [self.describe(d) for d in card.discs()]}
+                    "discs": [self.describe(d) for d in card.discs()],
+                    "unfinished": [{"name": c.name, "artist": c.artist, "album": c.album, "songs": c.songs, "of": c.of,
+                                    "bytes": c.size, "nearly_done": c.nearly_done and not c.damaged} for c in card.unfinished()]}
 
     def describe(self, disc) -> dict:
         cover = disc.cover()
@@ -189,6 +191,11 @@ class Desk:
         with self.lock:
             self.card().disc(disc_id).set_cover(data)
         return self.open(disc_id)
+
+    def delete_unfinished(self, name) -> dict:
+        with self.lock:
+            self.card().delete_unfinished(name)
+        return {}
 
     def get_names(self, tell, export=None):
         """All disc names, onto the card. What was fetched before is used again for a month."""
@@ -327,6 +334,7 @@ class Page(http.server.BaseHTTPRequestHandler):
                     "/look": lambda: desk.look(asked["id"], True),
                     "/use": lambda: desk.use(asked["id"], int(asked.get("which", 0))),
                     "/rename": lambda: desk.rename(asked["id"], asked["names"]),
+                    "/delete": lambda: desk.delete_unfinished(asked["name"]),
                     "/fill": lambda: desk.start(desk.fill_all),
                     "/names": lambda: desk.start(desk.get_names),
                     "/cancel": desk.cancel, "/forget": desk.forget, "/eject": desk.eject,

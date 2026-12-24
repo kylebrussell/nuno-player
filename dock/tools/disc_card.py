@@ -6,15 +6,19 @@ rules as in dock/core/album.c, so that the dock and this program agree about the
 import dataclasses
 import os
 import re
+import shutil
 import struct
 import sys
 from pathlib import Path
 
 LOGS = ".nuno/rips"
+COPIES = ".nuno/copying"  # albums that the dock has not finished
 NAME_BYTES = 127        # what the dock and the player keep of a name
 PADDING = 8192          # left in a file when it has to be written afresh
 TRACK_LINE = re.compile(r"track (\d+) sectors (\d+) .*?reread (\d+) doubtful (\d+) lost (\d+) file (/.*)$")
+SUM = re.compile(r"track (\d+) .*? md5 ([0-9a-f]{32}) ")
 MISSING_LINE = re.compile(r"missing (\d+) title (.*)$")
+TITLE_LINE = re.compile(r"title (\d+) (.*)$")
 COVERS = ("cover.jpg", "folder.jpg", "front.jpg", "album.jpg", "cover.png", "folder.png")  # as in the player
 
 
@@ -81,7 +85,8 @@ class Names:
                      self.disc if in_set else 0, self.discs if in_set else 0)
 
     def folder(self, copy: int = 1) -> str:
-        return f"/Music/{file_part(self.artist, 60)}/{file_part(self.album, 80)}" + (f" ({copy})" if copy > 1 else "")
+        disc = f" (Disc {self.disc})" if self.disc > 1 and self.discs > 1 else ""
+        return f"/Music/{file_part(self.artist, 60)}/{file_part(self.album, 80)}{disc}" + (f" ({copy})" if copy > 1 else "")
 
     def file(self, number: int, title: str) -> str:
         disc = f"{self.disc}-" if self.disc else ""
@@ -123,6 +128,15 @@ def read_tags(path) -> dict:
             if kind == 4:
                 return {k.upper(): v for k, _, v in (line.partition("=") for line in _comments(data)[1])}
     return {}
+
+
+def audio_sum(path) -> str:
+    """The checksum that a FLAC file has of its own sound, or "" if there is none."""
+    try:
+        with open(path, "rb") as file:
+            return next((data[18:34].hex() for kind, data in _blocks(file) if kind == 0), "")
+    except (CardError, OSError):
+        return ""
 
 
 def write_tags(path, changes: dict):
@@ -182,6 +196,7 @@ class Disc:
             raise CardError(f"{log.name} is not a disc's log")
         value = {}
         self.tracks = []        # number, sectors, reread, doubtful, lost, path
+        self.titles = {}        # number -> title, of the songs that are there
         self.missing = {}       # number -> title: the dock could not read these
         self.performers = {}    # number -> artist, where different from the album's
         self.spots = []
@@ -192,6 +207,8 @@ class Disc:
                 self.tracks.append([int(v) for v in track.groups()[:5]] + [track.group(6)])
             elif missing := MISSING_LINE.match(line):
                 self.missing[int(missing.group(1))] = missing.group(2)
+            elif title := TITLE_LINE.match(line):
+                self.titles[int(title.group(1))] = title.group(2)
             elif key == "performer":
                 number, _, artist = rest.partition(" ")
                 if number.isdecimal() and artist:
@@ -210,6 +227,22 @@ class Disc:
         starts = value.get("toc", "0").split()
         self.starts, self.leadout = [(int(s.rstrip("d")), s.endswith("d")) for s in starts[:-1]], int(starts[-1])
         self.drive, self.offset, self.check = value.get("drive", ""), value.get("offset", ""), value.get("check", "")
+        self._find_moved()
+
+    def _find_moved(self):
+        """If renaming was cut short, one song can be in the new folder while the log has its old place."""
+        if not self.folder or any(".." in Path(p).parts for p in [self.folder] + [t[5] for t in self.tracks]):
+            return
+        gone = [t for t in self.tracks if not self.place(t[5]).is_file()]
+        if not gone or not self.place(self.folder).is_dir():
+            return
+        sums = {int(m.group(1)): m.group(2) for m in map(SUM.match, self.lines) if m}
+        known = {self.place(t[5]) for t in self.tracks}
+        there = {audio_sum(p): p for p in self.place(self.folder).glob("*.flac") if p not in known}
+        for track in gone:
+            path = there.get(sums.get(track[0]))
+            if path:
+                track[5] = f"{self.folder}/{path.name}"
 
     @property
     def songs(self) -> list:
@@ -243,11 +276,11 @@ class Disc:
         return next((folder / n for n in COVERS if (folder / n).is_file()), None) if folder else None
 
     def names(self) -> Names:
-        """Read the tags, using the log for songs that have no file yet."""
+        """Reads the tags, and the log for songs that have no file."""
         found = {t[0]: read_tags(self.place(t[5])) for t in self.tracks if self.place(t[5]).is_file()}
         first = next(iter(found.values()), {"DATE": self.year, "GENRE": self.genre,
                                             "DISCNUMBER": str(self.disc), "DISCTOTAL": str(self.discs)})
-        tags = [found.get(n, {"TITLE": self.missing.get(n, ""), "ARTIST": self.performers.get(n, "")}) for n in self.songs]
+        tags = [found.get(n, {"TITLE": self.missing.get(n) or self.titles.get(n, ""), "ARTIST": self.performers.get(n, "")}) for n in self.songs]
         number = lambda key: int(first.get(key, "0")) if first.get(key, "0").isdigit() else 0
         return Names(self.artist, self.album, [t.get("TITLE", "") for t in tags],
                      ["" if t.get("ARTIST", "") == self.artist else t.get("ARTIST", "") for t in tags],
@@ -258,12 +291,14 @@ class Disc:
         paths = {t[0]: t[5] for t in self.tracks}
         lines = []
         for line in self.lines:
-            track, missing = TRACK_LINE.match(line), MISSING_LINE.match(line)
+            track, missing, title = TRACK_LINE.match(line), MISSING_LINE.match(line), TITLE_LINE.match(line)
             key = line.partition(" ")[0]
             if key in ("year", "genre", "discnumber", "performer"):
                 continue  # replaced together below, including any that were cleared
             if missing:
                 line = line[:missing.start(2)] + self.missing[int(missing.group(1))]
+            elif title:
+                line = line[:title.start(2)] + self.titles[int(title.group(1))]
             elif track:
                 line = line[:track.start(6)] + paths[int(track.group(1))]
             elif key in values:
@@ -285,11 +320,17 @@ class Disc:
         os.replace(fresh, self.log)
         self.lines = lines
 
+    def _check(self):
+        """The dock goes by this log and these files when it finishes a new copy of the disc."""
+        if not self.complete:
+            raise CardError("This disc's log is damaged. Copy the disc again: put it in and hold the dock's button.")
+        if any(copy.nearly_done for copy in unfinished(self.root) if copy.disc == self.id):
+            raise CardError("The dock was interrupted while it replaced this album. Put the disc in again first.")
+
     def rename(self, names: Names, source: str = "user"):
         """Gives the disc's files other names, inside and out. Whatever interrupts it, the
         log always says where each file is."""
-        if not self.complete:
-            raise CardError("The dock has not finished this disc. Put it in again first.")
+        self._check()
         names = names.tidied()
         if len(names.titles) != len(self.songs):
             raise CardError("That is a different number of songs")
@@ -314,6 +355,7 @@ class Disc:
             raise CardError("All 99 folders with that album name are in use. Choose another name.")
         self.place(folder).mkdir(parents=True, exist_ok=True)
         self.missing = {n: title[n] for n in self.missing}  # for when the dock gets hold of them after all
+        self.titles = {n: title[n] for n in self.titles}
         self.performers = {n: by for n, by in artist.items() if by}
         self.year, self.genre, self.disc, self.discs = names.year, names.genre, names.disc, names.discs
         for track in self.tracks:
@@ -321,6 +363,7 @@ class Disc:
                 "TITLE": title[track[0]], "ARTIST": artist[track[0]] or names.artist, "ALBUM": names.album,
                 "ALBUMARTIST": names.artist, "DATE": names.year, "GENRE": names.genre,
                 "DISCNUMBER": str(names.disc or ""), "DISCTOTAL": str(names.discs or "")})
+        self._write_log(names.artist, names.album, folder, source)   # so it says where to look for a song that moved
         for track in self.tracks:
             target = targets[track[0]]
             before = self.place(track[5])
@@ -338,6 +381,7 @@ class Disc:
 
     def set_genre(self, genre: str):
         """Only that: for a disc whose names are good."""
+        self._check()
         genre = tidy(genre)
         for track in self.tracks:
             if self.place(track[5]).is_file():
@@ -349,6 +393,7 @@ class Disc:
         kind = "jpg" if picture[:3] == b"\xff\xd8\xff" else "png" if picture[:8] == b"\x89PNG\r\n\x1a\n" else None
         if not kind:
             raise CardError("The picture has to be a JPEG or PNG file")
+        self._check()
         folder = self.place(self.folder)
         old = self.cover()
         fresh = folder / "cover.tmp"
@@ -356,6 +401,57 @@ class Disc:
         os.replace(fresh, folder / f"cover.{kind}")
         if old and old != folder / f"cover.{kind}":
             old.unlink()
+
+
+class Unfinished:
+    """A copy that was stopped, or that waits for a song. The dock keeps it out of the music."""
+
+    def __init__(self, folder: Path):
+        self.folder, self.name = folder, folder.name
+        self.artist = self.album = self.disc = ""
+        self.songs = self.of = 0
+        self.nearly_done = False    # all is copied, and the dock may have moved a part of it
+        self.damaged = False        # the dock does not go on with this one
+        try:
+            data = (folder / "progress.txt").read_bytes()
+        except OSError:
+            data = b""
+        lines = data.decode("utf-8", "replace").split("\n")[:-1]    # the last one may be half a line
+        there, titles = set(), set()
+        for line in lines:
+            key, _, rest = line.partition(" ")
+            if key == "disc":
+                self.disc = rest
+            elif key == "artist":
+                self.artist = rest
+            elif key == "album":
+                self.album = rest
+            elif title := TITLE_LINE.match(line):
+                titles.add(int(title.group(1)))
+            elif track := re.match(r"track (\d+) sectors .* file ", line):
+                there.add(int(track.group(1)))
+            elif key == "ready":
+                self.nearly_done = True
+        self.songs, self.of = len(there), len(titles)
+        if not lines or lines[0] != "nuno-copy 1" or "begin" not in lines or any(c < " " for line in lines for c in line):
+            self.disc, self.damaged = "", True
+        self.size = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+
+    def delete(self):
+        """What makes it a copy goes first. The dock clears away what is left after that."""
+        if self.nearly_done and self.damaged:   # cut off during a move, a song has two names. Without one the other is lost
+            raise CardError("The dock's notes about this copy are damaged, and it may share songs with your music. "
+                            "Let your computer check the card for errors before you delete the copy yourself.")
+        if self.nearly_done:
+            raise CardError("The dock had almost finished this one. Put the disc in again, and it will be done in a moment.")
+        (self.folder / "progress.txt").unlink(missing_ok=True)
+        shutil.rmtree(self.folder)
+
+
+def unfinished(root: Path) -> list:
+    folder = Path(root) / COPIES
+    found = [Unfinished(p) for p in folder.iterdir() if p.is_dir() and not p.is_symlink()] if folder.is_dir() else []
+    return sorted(found, key=lambda c: (c.artist.lower(), c.album.lower(), c.name))
 
 
 def _occupied(target: Path, source: Path) -> bool:
@@ -392,6 +488,15 @@ class Card:
             if disc.id == disc_id:
                 return disc
         raise CardError("That disc is not on the card any more")
+
+    def unfinished(self) -> list:
+        return unfinished(self.root)
+
+    def delete_unfinished(self, name: str):
+        for copy in self.unfinished():
+            if copy.name == name:
+                return copy.delete()
+        raise CardError("That copy is not on the card any more")
 
     @staticmethod
     def find():
