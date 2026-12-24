@@ -73,6 +73,20 @@ static bool exists(void *context, const char *path) {
     return stat(full, &info) == 0;
 }
 
+static FileStatus identify(void *context, const char *path, uint64_t *id) {
+    char full[2048];
+    struct stat info;
+    if (id) *id = 0u;
+    place(context, path, full);
+    if (lstat(full, &info) != 0) {
+        return errno == ENOENT || errno == ENOTDIR ? FILE_MISSING : FILE_UNKNOWN;
+    }
+    if (id && S_ISREG(info.st_mode) && info.st_size > 0) {
+        *id = info.st_ino;
+    }
+    return FILE_PRESENT;
+}
+
 static bool make_folder(void *context, const char *path) {
     char full[2048];
     PosixCard *card = context;
@@ -118,7 +132,8 @@ static uint64_t free_bytes(void *context) {
 DockFiles PosixFiles(PosixCard *card) {
     return (DockFiles){
         .context = card, .open = open_file, .read = read_file, .write = write_file, .seek = seek_file, .size = size_of,
-        .sync = sync_file, .close = close_file, .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file,
+        .sync = sync_file, .close = close_file, .edit = edit_file, .exists = exists, .identify = identify,
+        .make_folder = make_folder, .rename = rename_file,
         .compare = compare, .remove = remove_file, .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
 }

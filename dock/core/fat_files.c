@@ -106,6 +106,24 @@ static bool exists(void *context, const char *path) {
     return f_stat(path, NULL) == FR_OK;
 }
 
+static FileStatus identify(void *context, const char *path, uint64_t *id) {
+    if (id) *id = 0u;
+    FILINFO info;
+    FRESULT result = f_stat(path, id ? &info : NULL);
+    if (result == FR_NO_FILE || result == FR_NO_PATH) return FILE_MISSING;
+    if (result != FR_OK) return FILE_UNKNOWN;
+    if (!id || (info.fattrib & AM_DIR) || !info.fsize) return FILE_PRESENT;
+
+    /* FatFs exposes the first cluster on the open file. A rename keeps it,
+     * even when another file used to have the destination's name. */
+    DockFile *file = open_file(context, path, false);
+    if (!file) return FILE_UNKNOWN;
+    DWORD cluster = file->fil.obj.sclust;
+    if (!close_file(file) || cluster < 2u) return FILE_UNKNOWN;
+    *id = cluster;
+    return FILE_PRESENT;
+}
+
 static bool make_folder(void *context, const char *path) {
     (void)context;
     FRESULT result = f_mkdir(path);
@@ -168,7 +186,8 @@ bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
     *files = (DockFiles){
         .open = open_file, .read = read_file, .write = write_file, .sync = sync_file,
         .seek = seek_file, .size = size_of, .close = close_file,
-        .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .compare = compare, .remove = remove_file,
+        .edit = edit_file, .exists = exists, .identify = identify, .make_folder = make_folder,
+        .rename = rename_file, .compare = compare, .remove = remove_file,
         .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
     return true;

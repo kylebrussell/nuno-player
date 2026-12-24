@@ -1,5 +1,6 @@
 /* The dock as a whole: a CD drive and a player on its hub, and somebody's hands. */
 #include "fat_files.h"
+#include "posix_files.h"
 #include "session.h"
 #include "sim_usb.h"
 #include "test_disc_pcm.h"
@@ -13,6 +14,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #define DISC 4000u
 #define CARD (160u * 2048u) /* sectors: 160 MB */
@@ -301,6 +303,73 @@ static void test_which_names_are_one_file(void) {
         TEST_ASSERT_FALSE(files.exists(files.context, "/Music/Band"));
         TEST_ASSERT_TRUE(FatFiles_Unmount());
     }
+}
+
+/* The old file and the one about to replace it coexist. Only the latter
+ * should have the same ID as the installed song after the rename. */
+static uint64_t check_file_identity(DockFiles files) {
+    const char *song = "/Music/01.flac", *part = "/copying.tmp";
+    uint64_t old = 1u, fresh, installed;
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.identify(files.context, song, &old)); /* no Music yet */
+    TEST_ASSERT_EQUAL_UINT64(0, old);
+    TEST_ASSERT_TRUE(files.make_folder(files.context, "/Music"));
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, "/Music", &old));
+    TEST_ASSERT_EQUAL_UINT64(0, old);
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.identify(files.context, song, NULL));
+    DockFile *file = files.open(files.context, song, true);
+    TEST_ASSERT_NOT_NULL(file);
+    TEST_ASSERT_TRUE(files.close(file));
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, &old));
+    TEST_ASSERT_EQUAL_UINT64(0, old);
+
+    const char *paths[] = { song, part };
+    for (unsigned i = 0; i < 2; i++) {
+        file = files.open(files.context, paths[i], true);
+        TEST_ASSERT_NOT_NULL(file);
+        TEST_ASSERT_TRUE(files.write(file, "same", 4u));
+        TEST_ASSERT_TRUE(files.close(file));
+    }
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, &old));
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, part, &fresh));
+    TEST_ASSERT_TRUE(old && fresh && old != fresh);
+    TEST_ASSERT_TRUE(files.rename(files.context, part, song, true));
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.identify(files.context, part, NULL));
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, NULL));
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, &installed));
+    TEST_ASSERT_EQUAL_UINT64(fresh, installed);
+    return installed;
+}
+
+static void test_identifying_an_install_after_remount(void) {
+    const BYTE formats[] = { FM_FAT32, FM_EXFAT };
+    for (unsigned i = 0; i < 2; i++) {
+        CardDrive drive;
+        DockFiles files;
+        format(formats[i]);
+        TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+        TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+        uint64_t installed = check_file_identity(files);
+        TEST_ASSERT_TRUE(FatFiles_Unmount());
+
+        TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+        uint64_t id = installed;
+        s_player.fail_reads = 3; /* all three attempts to read a directory */
+        TEST_ASSERT_EQUAL(FILE_UNKNOWN, files.identify(files.context, "/Music/01.flac", &id));
+        TEST_ASSERT_EQUAL_UINT64(0, id);
+        TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, "/MUSIC/01.FLAC", &id));
+        TEST_ASSERT_EQUAL_UINT64(installed, id);
+        TEST_ASSERT_TRUE(FatFiles_Unmount());
+    }
+}
+
+static void test_identifying_an_install_in_the_simulator(void) {
+    PosixCard card = { .root = "dock-identity-XXXXXX" };
+    TEST_ASSERT_NOT_NULL(mkdtemp(card.root));
+    DockFiles files = PosixFiles(&card);
+    check_file_identity(files);
+    files.remove(files.context, "/Music/01.flac");
+    files.remove_folder(files.context, "/Music");
+    TEST_ASSERT_EQUAL(0, rmdir(card.root));
 }
 
 static void test_taken_away_and_put_back(void) {
@@ -1076,6 +1145,8 @@ int main(void) {
     RUN_TEST(test_one_disc_after_another);
     RUN_TEST(test_case_only_rerip_on_fat);
     RUN_TEST(test_which_names_are_one_file);
+    RUN_TEST(test_identifying_an_install_after_remount);
+    RUN_TEST(test_identifying_an_install_in_the_simulator);
     RUN_TEST(test_taken_away_and_put_back);
     RUN_TEST(test_cradle_power_during_blocked_read);
     RUN_TEST(test_taken_away_during_power_cycle);
