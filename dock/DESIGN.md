@@ -125,6 +125,7 @@ Both power switches are off until the firmware turns them on (pull-downs on the 
 | `/.nuno/names.db` | disc names, made by the desktop tool |
 | `/.nuno/rips/<disc id>.txt` | what was copied and how well it went |
 | `/.nuno/rips/copying.tmp` | the song being written |
+| `/.nuno/rips/new.tmp` | the next version of a log, until it takes the old one's place |
 | `/.nuno/dock.ini` | settings |
 | `/.nuno/dock.bin` | new dock firmware, if any |
 
@@ -166,6 +167,24 @@ An unfinished log also records where to resume.
   on the next insertion. Folder cleanup removes only empty directories.
 - `kept N` follows a `track` line when the dock had to keep the earlier copy of an unreadable song.
   The warning lasts through a restart.
+
+FAT can't replace a file in one step. The old file is deleted, the new one gets its final name, and
+only then does it lose its temporary one. If the card is unplugged in between, a song or a log has only
+its temporary name, or it has two names for the same data. Deleting either name would then free data
+that the other still needs. Every copy therefore starts by finishing such a rename, whichever disc is in
+the drive:
+
+- If both names have the same file ID, the temporary one is emptied without freeing its data
+  (`detach` in `files.h`) and then deleted.
+- If `new.tmp` is whole and the log it belongs to is gone, it becomes that log.
+- If `copying.tmp` is the file in its log's `install` line, and both the original and the destination
+  are gone, it moves to the destination.
+- If a file can't be read, nothing is deleted and the dock reports a card error. Holding the button
+  gets past a file that never becomes readable. Its space stays in use, in case a song needs it.
+
+A damaged log doesn't lock its disc out. Lines that are too long or make no sense are skipped. If the
+line of a song is lost that way, its file can't be told from somebody else's, so the album stays as it is
+and the disc is copied to a folder of its own.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to

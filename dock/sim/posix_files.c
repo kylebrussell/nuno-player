@@ -87,6 +87,11 @@ static FileStatus identify(void *context, const char *path, uint64_t *id) {
     return FILE_PRESENT;
 }
 
+static bool detach(void *context, const char *path) {
+    (void)context, (void)path;
+    return true; /* a rename here is one step, so no two names share their data */
+}
+
 static bool make_folder(void *context, const char *path) {
     char full[2048];
     PosixCard *card = context;
@@ -132,7 +137,7 @@ static uint64_t free_bytes(void *context) {
 DockFiles PosixFiles(PosixCard *card) {
     return (DockFiles){
         .context = card, .open = open_file, .read = read_file, .write = write_file, .seek = seek_file, .size = size_of,
-        .sync = sync_file, .close = close_file, .edit = edit_file, .exists = exists, .identify = identify,
+        .sync = sync_file, .close = close_file, .edit = edit_file, .exists = exists, .identify = identify, .detach = detach,
         .make_folder = make_folder, .rename = rename_file,
         .compare = compare, .remove = remove_file, .remove_folder = remove_folder, .free_bytes = free_bytes,
     };

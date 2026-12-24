@@ -223,6 +223,25 @@ TrackMatch FlacWriter_CheckTrack(const DockFiles *files, const char *path, const
     return files->close(file) ? match : TRACK_ERROR;
 }
 
+bool FlacWriter_DiscOf(const DockFiles *files, const char *path, char *disc, size_t room) {
+    char magic[4], value[TAG_ROOM];
+    size_t got = 0;
+    uint64_t offset = 0;
+    disc[0] = '\0';
+    DockFile *file = files->open(files->context, path, false);
+    if (!file) {
+        return false;
+    }
+    bool ok = files->read(file, magic, 4u, &got);
+    if (ok && got == 4u && memcmp(magic, "fLaC", 4u) == 0) {
+        ok = find_tag(files, file, "MUSICBRAINZ_DISCID", value, &offset);
+    }
+    if (ok && offset && strlen(value) < room) {
+        strcpy(disc, value);
+    }
+    return files->close(file) && ok;
+}
+
 bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number) {
     return FlacWriter_CheckTrack(files, path, disc, number) == TRACK_MATCH;
 }

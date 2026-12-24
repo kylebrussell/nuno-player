@@ -1210,6 +1210,116 @@ static void test_a_pending_song_from_an_older_log(void) {
     }
 }
 
+static const char *s_lost_path, *s_leftover;
+static DockFile *s_lost;
+static bool s_let_go;
+
+static DockFile *open_lost(void *context, const char *path, bool write) {
+    DockFile *file = PosixFiles(&s_card).open(context, path, write);
+    if (strcmp(path, s_lost_path) == 0) s_lost = write ? NULL : file;
+    else if (file == s_lost) s_lost = NULL; /* that one was closed */
+    return file;
+}
+
+static bool read_lost(DockFile *file, void *data, size_t size, size_t *got) {
+    *got = 0;
+    return file != s_lost && PosixFiles(&s_card).read(file, data, size, got);
+}
+
+static bool let_go(void *context, const char *path) {
+    s_let_go = s_let_go || strcmp(path, s_leftover) == 0;
+    return PosixFiles(&s_card).detach(context, path);
+}
+
+/* A leftover might share its data with a song, or be the only one there is. If that can't be found
+ * out, the copy stops until somebody insists, and even then the data isn't freed. */
+static void test_a_leftover_that_can_never_be_checked(void) {
+    char log[PATH_ROOM], command[512];
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    snprintf(log, sizeof(log), LOG_FOLDER "/%s.txt", s_ripper.ids.musicbrainz);
+    const struct { const char *leftover, *made_from, *lost; } cases[] = {
+        { LOG_FOLDER "/copying.tmp", FIRST_SONG, LOG_FOLDER "/copying.tmp" },
+        { LOG_FOLDER "/new.tmp", log, LOG_FOLDER "/new.tmp" },
+        { LOG_FOLDER "/copying.tmp", FIRST_SONG, log },
+    };
+    for (unsigned i = 0; i < 3; i++) {
+        snprintf(command, sizeof(command), "cp 'card_stopped%s' 'card_stopped%s'", cases[i].made_from, cases[i].leftover);
+        run_shell(command);
+        s_leftover = cases[i].leftover, s_lost_path = cases[i].lost, s_lost = NULL, s_let_go = false;
+        s_host.files.open = open_lost, s_host.files.read = read_lost, s_host.files.detach = let_go;
+        RipResult first = rip(false);
+        bool still_there = s_host.files.exists(&s_card, s_leftover), let_go_at_once = s_let_go;
+        RipResult second = rip(true);
+        s_host.files = PosixFiles(&s_card);
+        TEST_ASSERT_EQUAL(RIP_CARD_FAILED, first);
+        TEST_ASSERT_TRUE(still_there);
+        TEST_ASSERT_FALSE(let_go_at_once);
+        TEST_ASSERT_TRUE(s_let_go);
+        TEST_ASSERT_FALSE(s_host.files.exists(&s_card, s_leftover));
+        TEST_ASSERT_EQUAL(cases[i].lost == log ? RIP_CARD_FAILED : RIP_DONE, second); /* it can't do without the log */
+        check_disc("/Music/Someone/Test Disc");
+    }
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+}
+
+/* The damage may have taken the line that says where the leftover was going. */
+static void test_a_leftover_with_a_damaged_log(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    char command[512];
+    snprintf(command, sizeof(command), "cp 'card_stopped%s' card_stopped" LOG_FOLDER "/copying.tmp", FIRST_SONG);
+    run_shell(command);
+    run_shell("perl -i -pe 'print \"\\0\" x 512, \"\\n\" if /^track 2/' card_stopped/.nuno/rips/*.txt");
+    s_leftover = LOG_FOLDER "/copying.tmp", s_let_go = false;
+    s_host.files.detach = let_go;
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    TEST_ASSERT_TRUE(s_let_go);
+    TEST_ASSERT_FALSE(s_host.files.exists(&s_card, s_leftover));
+}
+
+/* Trying again cannot help here, unlike after a failed read. */
+static void test_a_damaged_spot_in_the_log(void) {
+    static const struct { const char *change; bool lost_a_song; } damage[] = {
+        { "print \"x\" x 3000, \"\\n\" if /^track 2/", false },
+        { "print \"\\0\" x 3000, \"\\n\" if /^track 2/", false },
+        { "s/^track 2.*\\n/\"\\0\" x 3000/e", true },
+        { "s/^track 2.*\\n/\"\\xFF\" x 512/e", true },
+        { "s/^track 2.*\\n/\"\\0\" x 300/e", true },
+        { "s/^track 2.*\\n/\"x\" x 3000/e", true },
+        { "$_ = \"\\0\" x length", true },
+    };
+    char command[256];
+    for (unsigned i = 0; i < sizeof(damage) / sizeof(damage[0]); i++) {
+        setUp();
+        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        uint32_t before = crc_of_file(FIRST_SONG);
+        snprintf(command, sizeof(command), "perl -i -pe '%s' card_stopped/.nuno/rips/*.txt", damage[i].change);
+        run_shell(command);
+        TEST_ASSERT_EQUAL_MESSAGE(damage[i].lost_a_song ? RIP_DONE : RIP_ALREADY_THERE, rip(false), damage[i].change);
+        TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+        if (damage[i].lost_a_song) { /* it could be anybody's, so it stays */
+            TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(FIRST_SONG));
+            check_disc("/Music/Someone/Test Disc (2)");
+        } else {
+            TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+        }
+        TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Test Disc"));
+    }
+}
+
+/* The reader takes in this much at a time. What follows in the same line is not a line. */
+static void test_the_end_of_a_line_that_is_too_long(void) {
+    char command[256];
+    s_host.report = stop_at_song_two;
+    TEST_ASSERT_EQUAL(RIP_STOPPED, rip(false));
+    s_host.report = report;
+    snprintf(command, sizeof(command), "for f in card_stopped/.nuno/rips/*.txt; do perl -e 'print \"x\" x %u, \"folder /Music/Wrong\\n\"' >> \"$f\"; done",
+             TOC_MAX_TRACKS * 12u + 1u + 3u + 11u + 1u);
+    run_shell(command);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music"));
+    check_disc("/Music/Someone/Test Disc");
+}
+
 /* A forced copy has replaced some songs. The rest get the names it began with too, not
  * those of their old files, and nothing from a later lookup. */
 static void test_the_rest_of_a_forced_copy_keeps_its_names(void) {
@@ -1560,6 +1670,10 @@ int main(int count, char **arguments) {
         RUN_TEST(test_a_pending_song_the_drive_can_no_longer_read);
         RUN_TEST(test_a_pending_song_from_an_older_log);
         RUN_TEST(test_the_rest_of_a_forced_copy_keeps_its_names);
+        RUN_TEST(test_a_leftover_that_can_never_be_checked);
+        RUN_TEST(test_a_leftover_with_a_damaged_log);
+        RUN_TEST(test_a_damaged_spot_in_the_log);
+        RUN_TEST(test_the_end_of_a_line_that_is_too_long);
     } else if (strcmp(s_part, "unread") == 0) {
         RUN_TEST(test_a_wholly_lost_track_does_not_replace_good_audio);
         RUN_TEST(test_an_earlier_copy_keeps_its_doubts);

@@ -124,6 +124,16 @@ static FileStatus identify(void *context, const char *path, uint64_t *id) {
     return FILE_PRESENT;
 }
 
+static bool detach(void *context, const char *path) {
+    DockFile *file = edit_file(context, path);
+    if (!file) return false;
+    file->fil.obj.sclust = 0u;
+    file->fil.obj.objsize = 0u;
+    file->fil.obj.stat = 0u;
+    bool ok = write_file(file, "", 0u); /* marks the entry as changed, so that closing saves it */
+    return close_file(file) && ok;
+}
+
 static bool make_folder(void *context, const char *path) {
     (void)context;
     FRESULT result = f_mkdir(path);
@@ -131,10 +141,16 @@ static bool make_folder(void *context, const char *path) {
 }
 
 static bool rename_file(void *context, const char *from, const char *to, bool replace) {
-    (void)context;
     FRESULT result = f_rename(from, to);
-    if (replace && result == FR_EXIST && f_unlink(to) == FR_OK) {
-        result = f_rename(from, to);
+    if (replace && result == FR_EXIST) {
+        uint64_t here, there;
+        if (identify(context, from, &here) != FILE_PRESENT || identify(context, to, &there) != FILE_PRESENT) return false;
+        if (here && here == there) {
+            /* The card was unplugged while this file had both names. Only the old name has to go:
+             * removing either in the usual way would free the data of both. */
+            return detach(context, from) && f_unlink(from) == FR_OK;
+        }
+        result = f_unlink(to) == FR_OK ? f_rename(from, to) : FR_DENIED;
     }
     return result == FR_OK;
 }
@@ -186,7 +202,8 @@ bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
     *files = (DockFiles){
         .open = open_file, .read = read_file, .write = write_file, .sync = sync_file,
         .seek = seek_file, .size = size_of, .close = close_file,
-        .edit = edit_file, .exists = exists, .identify = identify, .make_folder = make_folder,
+        .edit = edit_file, .exists = exists, .identify = identify, .detach = detach,
+        .make_folder = make_folder,
         .rename = rename_file, .compare = compare, .remove = remove_file,
         .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
