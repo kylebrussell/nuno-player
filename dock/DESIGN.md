@@ -128,8 +128,9 @@ Both power switches are off until the firmware turns them on (pull-downs on the 
 | `/.nuno/dock.ini` | settings |
 | `/.nuno/dock.bin` | new dock firmware, if any |
 
-The dock checks the disc ID and track number in a FLAC before reusing or replacing it. Other programs
-may have rewritten the tags: names count in any case, and `2`, `02` and `2/12` are the same number.
+The dock checks the disc ID and track number in a FLAC before reusing or replacing it. It accepts
+tag names in any case and reads `2`, `02` and `2/12` as the same number. If the dock cannot read
+the log or check a file, it reports a card error and leaves the album in place for another try.
 
 In the log, every song has one of three lines:
 
@@ -147,13 +148,19 @@ An unfinished log also records where to resume.
 
 - While `replacing` is present, the original album's names and folder still apply if no new song
   can be read. The `into F` and `target` lines save the new folder and names in case the disc or
-  database gives a different answer next time. A `title N T` line preserves the intended title
-  when a song still has its old filename.
+  database gives a different answer next time. If all songs were kept in place, the dock can
+  restore the original album even when there is no pending song. A `title N T` line preserves
+  the intended title when a song still has its old filename.
 - `pending N file F` identifies the one song the dock could have installed since the last log update.
   The dock checks the disc ID and track number before replacing that file. A different copy of the
   same song at another destination blocks the copy until the conflict is resolved.
-  If neither that file nor any other song of this copy is on the card, the dock starts over: it
-  looks the names up again and picks a free folder.
+  Before the first install the dock can choose a free folder and look up the names again.
+  If the lookup fails, it uses the saved target names.
+- Before renaming `copying.tmp`, the dock appends its measurements in a `ready` record and
+  saves its file ID in an `install` line. A rename preserves the first cluster on FAT and the
+  inode in the simulator. That distinguishes the new song from an original with the same path
+  and tags. If the card disconnects after the rename, the dock can recover the measurements
+  without reading that song from the CD again. The next log update replaces these lines.
 - `moved N file F` means song N is safe at its new location. The dock checks that F is a separate
   copy of that song before removing it. If the original is read-only, the dock stops and retries
   on the next insertion. Folder cleanup removes only empty directories.
