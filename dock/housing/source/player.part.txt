@@ -1,0 +1,29 @@
+partdown 2
+part "Player" {
+  // rough: only the outside, the screen, the wheel and the USB opening are shown.
+  material "6061-T6"
+  mass 105 g
+  com [0, 0.42, 46]
+  bought
+  designation ""
+  color "#7fa3b8"
+  // Drawn standing: z up along the player, -y its front, and the origin where the plug meets its lower edge.
+  sketch plan on xy { outline = rect(51.2, 13.9, center: [0, 0.42], corner: 6.4) }
+  shell = extrude(plan, 91.5)
+  let front = 0.42 - 6.95
+  sketch window_plan on xz(6.53) { window = rect(34, 26.3, center: [0, 91.5 - 19.25], corner: 1) }
+  window = cut(window_plan, depth: 0.5)
+  sketch glass_plan on xz(6.53) { glass = rect(33, 25.3, center: [0, 91.5 - 19.25], corner: 1) }
+  glass = extrude(glass_plan, 0.3, from: -0.5)
+  sketch wheel_plan on xz(6.53) { ring = circle(d: 38.15, center: [0, 28.7]) - circle(d: 36.9, center: [0, 28.7]) }
+  wheel_gap = cut(wheel_plan, depth: 0.5)
+  sketch hub_plan on xz(6.53) { ring = circle(d: 13.6, center: [0, 28.7]) - circle(d: 12.8, center: [0, 28.7]) }
+  hub_gap = cut(hub_plan, depth: 0.4)
+  // The opening in the end piece, then the USB socket behind it.
+  sketch opening_plan on shell.bottom { opening = rect(12.5, 6.6, corner: 3.2) }
+  opening = cut(opening_plan, depth: 1.5)
+  sketch socket_plan on opening.floor { socket = rect(8.34, 2.56, corner: 1.2) }
+  socket = cut(socket_plan, depth: 6.6)
+  color glass "#1f2a30"
+  frame seat = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

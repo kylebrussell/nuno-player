@@ -255,9 +255,14 @@ static struct {
     unsigned repeats;
 } s_down;
 
-void discardInput(void) {
+bool discardInput(void) {
+    bool touched = false;
+    for (unsigned i = 0u; i < s_queue.count; ++i) {
+        touched = touched || s_queue.events[(s_queue.first + i) % QUEUE_SIZE].type != EVENT_RELEASE;
+    }
     s_queue.count = 0u;
     s_down.button = 0u;
+    return touched;
 }
 
 static void choose(UIState *state) {

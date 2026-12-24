@@ -1,0 +1,84 @@
+partdown 2
+part "Cradle" {
+  material "PETG"
+  color "#e4e6e7"
+  made by print(walls: 5, infill: 40)
+  or made by print(process: "SLS"), material "PA12"
+
+  param lean: angle = 12 in 8..18 "Lean of the player"
+  param pad: length = 1 in 0.5..2 "Thickness of the soft pads"
+  param side_gap: length = 0.7 in 0.4..1.5 "Gap at the player's sides"
+  param wall: length = 3.2 in 2.8..5 "Wall thickness"
+  param back_wall: length = 8.6 in 5..9 "Back rest thickness"
+  param front_lip: length = 6.5 in 4..8 "Height of the front lip"
+  param back_height: length = 50 in 35..60 "Height of the back rest"
+  let deck = 23.6
+  let s = sin(lean)
+  let c = cos(lean)
+  // Where the plug's axis meets the player's lower edge.
+  let seat = [0, 132, 40]
+  // The player's own outline is 51.2 x 13.9, and its middle lies 0.42 behind the plug.
+  let cup_w = 51.2 + 2 * side_gap
+  let cup_d = 13.9 + 2 * pad
+  let out_w = cup_w + 2 * wall
+  let out_d = cup_d + wall + back_wall
+  // The back rest is thicker than the front, so the middle moves back.
+  let mid = 0.42 + (back_wall - wall) / 2
+
+  // Leaning axes: x is the dock's right, y runs to the back, z up along the player.
+  frame leaning = place(origin: seat, z: [0, s, c], x: [1, 0, 0])
+  // Looking from the side: x to the back, y up along the player.
+  frame side_on = place(origin: seat, z: [1, 0, 0], x: [0, c, -s])
+  // Looking at the front: x to the right, y up along the player.
+  frame face_on = place(origin: seat, z: [0, -c, s], x: [1, 0, 0])
+
+  // The cradle is the player's own outline, grown and leaned.
+  sketch body_plan on leaning { outline = rect(out_w, out_d, center: [0, mid], corner: 6.4 + pad + wall) }
+  body = extrude(body_plan, back_height + 24, from: -24)
+
+  // The front stays low so that thumbs reach the wheel, and sweeps up to the back rest.
+  sketch sweep_plan on side_on {
+    away = path([-40, front_lip], line([-4, front_lip]), spline([[3.2, front_lip + 3], [6.2, front_lip + 11], [7.2, front_lip + 22], [7.4, front_lip + 32]], smooth: both), line([7.4, 120]), line([-40, 120]))
+  }
+  sweep = cut(sweep_plan)
+  // The back rest thins towards its top, where it carries less.
+  let back = 0.42 + cup_d / 2
+  sketch taper_plan on side_on { away = polygon([[back + back_wall, front_lip], [back + 3.6, back_height + 2], [back + 3.6, back_height + 30], [back + 40, back_height + 30], [back + 40, front_lip]]) }
+  taper = cut(taper_plan, both: true)
+  // Round top corners.
+  sketch top_plan on face_on { keep_in = rect(out_w, back_height + 40, center: [0, (back_height - 40) / 2], corner: [0, 0, 16, 16]) }
+  round_top = cut(top_plan, outside: true)
+
+  base_cut = cut(below: xy(deck))
+  // A wide, low foot carries a shove out to the ribs under the deck.
+  sketch foot_plan on xy(deck) { foot = rect(100, 38.5, center: [0, 133.75], corner: 13) }
+  foot = extrude(foot_plan, 4)
+
+  soft_foot = fillet(edges(foot.top, body, concave), 3)
+  soft_edge = fillet(edges(foot.top, foot.sides), 1.5)
+  // The cup that the player stands in, with a pad under it, behind it and in front of it.
+  frame cup_floor = place(origin: [0, 132 - pad * s, 40 - pad * c], z: [0, -s, -c], x: [1, 0, 0])
+  sketch cup_plan on cup_floor { cup = rect(cup_w, cup_d, center: [0, -0.42], corner: 6.4 + pad) }
+  cup = cut(cup_plan, depth: 90)
+
+  // The plug board drops in here from below, and its cable goes on into the case.
+  frame below = place(origin: seat, z: [0, s, c], x: [1, 0, 0])
+  sketch cavity_plan on below { cavity = rect(22, 7.7, center: [0, -1.65], corner: 1) }
+  cavity = cut(cavity_plan, depth: 40)
+  // Two flats that the plug board rests against.
+  sketch rest_plan on face_on { rests = rect(7, 9, center: [8, -7.5]) + rect(7, 9, center: [-8, -7.5]) }
+  rests = extrude(rest_plan, 2.6, from: -3)
+  // why: tall slots, so the plug can be set 1 mm up or down. The screws go in from behind, with the player in place.
+  sketch slot_plan on face_on { slots = repeat(slot(from: [0, -1.1], to: [0, 1.1], width: 2.4), at: [[-7.25, -7.3], [7.25, -7.3]]) }
+  plug_slots = cut(slot_plan, depth: 6)
+  sketch access_plan on face_on { access = repeat(slot(from: [0, -1.1], to: [0, 1.1], width: 5), at: [[-7.25, -7.3], [7.25, -7.3]]) }
+  access = cut(access_plan, depth: 30, from: 4.4)
+
+  // Flat-headed screws come up through the deck into these.
+  frame under = place(origin: [0, 0, deck], z: [0, 0, -1], x: [1, 0, 0])
+  cradle_screws = hole(under, at: [[-42, -121.5], [42, -121.5], [-42, -145.5], [42, -145.5]], d: 2.6, depth: 3.2)
+
+  frame origin = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame lean_seat = place(origin: seat, z: [0, s, c], x: [1, 0, 0])
+  frame print_bed = place(origin: [0, 128.9, deck], z: [0, 0, -1])
+}

@@ -1,0 +1,16 @@
+partdown 2
+part "Drive screw" {
+  // rough: a plain rod and head, with no thread drawn.
+  material "Steel" (density: 0.00785 g/mm3)
+  bought
+  color "#a9adb0"
+  designation "M2 x 5 pan head screw with washer"
+  // The origin is under the head, and the screw points down.
+  sketch rod_plan on xy { rod = circle(d: 2) }
+  rod = extrude(rod_plan, 4.7, down: true)
+  sketch washer_plan on xy(-0.3) { washer = circle(d: 4.5) }
+  washer = extrude(washer_plan, 0.3)
+  sketch head_plan on xy(-0.1) { head = circle(d: 3.8) }
+  head = extrude(head_plan, 1.7)
+  frame seat = place(origin: [0, 0, -0.3], z: [0, 0, 1], x: [1, 0, 0])
+}

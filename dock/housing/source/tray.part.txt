@@ -1,0 +1,25 @@
+partdown 2
+part "Drive tray" {
+  // rough: the tray and bezel come with the drive.
+  material "ABS"
+  mass 40 g
+  bought
+  designation ""
+  color "#3a3d40"
+  param drive_h: length = 9.5 in 9.5..12.7 "Drive height"
+  sketch plan on xy(1.5) { outline = rect(124, 123.3, center: [0, 61.35], corner: 3) }
+  tray = extrude(plan, drive_h - 3.2)
+  sketch disc_plan on tray.top { well = circle(d: 121.5, center: [0, 60.8]) }
+  well = cut(disc_plan, depth: drive_h - 5)
+  sketch hub_plan on well.floor { hub = circle(d: 28, center: [0, 60.8]) }
+  hub = extrude(hub_plan, 1)
+  sketch pin_plan on hub.top { pin = circle(d: 14.6, center: [0, 60.8]) }
+  pin = extrude(pin_plan, 1.6)
+  sketch bezel_plan on xz(0.2) { face = rect(128, drive_h, center: [0, drive_h / 2], corner: 0.8) }
+  bezel = extrude(bezel_plan, 6.3)
+  sketch eject_plan on bezel.front { key = slot(from: [44, drive_h / 2], to: [52, drive_h / 2], width: 3) }
+  eject = extrude(eject_plan, 0.3)
+  color bezel "#4a4d50"
+  frame rail = place(origin: [0, 0, 0], z: [0, -1, 0], x: [1, 0, 0])
+  frame spindle = place(hub.top, at: [0, 60.8])
+}

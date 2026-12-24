@@ -1,0 +1,20 @@
+partdown 2
+part "CD drive" {
+  // rough: a plain box in the standard size. The connector's height is not in the standard, so measure a real drive.
+  material "Steel and plastic" (density: 0.001 g/mm3)
+  bought
+  designation "Slim SATA laptop CD or DVD drive, tray-loading, {drive_h} mm high"
+  mass 105 g
+  color "#b9bdc0"
+  param drive_h: length = 9.5 in 9.5..12.7 "Height"
+  sketch plan on xy { outline = rect(128, 126.1, center: [0, 6.5 + 63.05], corner: 1) }
+  can = extrude(plan, drive_h)
+  sketch bay_plan on can.front { bay = rect(125, drive_h - 2, center: [0, drive_h / 2]) }
+  bay = cut(bay_plan, depth: 124)
+  let screw_z = [3.2, 5.7][round((drive_h - 9.5) / 3.2)]
+  rear_screws = hole(can.back, at: [[11.4, screw_z], [-1.1, screw_z], [-33.4, screw_z]], thread: "M2", depth: 1.4)
+  sketch plug_plan on can.back { recess = rect(24, 5, center: [42.75, 5.3]) }
+  recess = cut(plug_plan, depth: 2)
+  frame seat = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame rail = place(origin: [0, 6.5, 0], z: [0, -1, 0], x: [1, 0, 0])
+}

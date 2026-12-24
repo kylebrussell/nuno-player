@@ -1,0 +1,10 @@
+partdown 2
+part "Steel plate" {
+  material "1018 steel"
+  bought
+  color "#8d9296"
+  designation "Steel plate 100 x 80 x 2 mm"
+  sketch plan on xy(19) { plate = rect(100, 80, center: [0, 51], corner: 2) }
+  plate = extrude(plan, 2)
+  frame origin = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

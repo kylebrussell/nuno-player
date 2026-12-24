@@ -9,6 +9,7 @@
 #include "platform/sim/sim_window.h"
 #include "platform/sim/storage_file.h"
 
+#include "nuno/audio_pipeline.h"
 #include "nuno/audio_task.h"
 #include "nuno/music_library.h"
 #include "nuno/settings.h"
@@ -467,6 +468,48 @@ static int artworkThread(void *context) {
 }
 
 /* ------------------------------------------------------------------ */
+/* On the disc dock                                                   */
+/* ------------------------------------------------------------------ */
+
+/* dock/sim's nuno-rip writes what the real dock would tell the player over USB. */
+typedef struct {
+    const char *path;      /* or NULL */
+    const char *music;
+    uint32_t looked;
+    RipStatus rip;
+    bool shown;
+} Dock;
+
+static void followDock(Dock *dock, UIState *state, uint32_t now) {
+    if (!dock->path || now - dock->looked < 100U) {
+        return;
+    }
+    dock->looked = now;
+    uint8_t data[sizeof(RipStatus) + 1U];
+    RipStatus rip = {0};
+    FILE *file = fopen(dock->path, "rb");
+    if (!file) {
+        dock->shown = false;
+        return;
+    }
+    size_t size = fread(data, 1, sizeof(data), file);
+    fclose(file);
+    if (!RipStatus_Read(&rip, data, size) || memcmp(&rip, &dock->rip, sizeof(rip)) == 0) {
+        return;
+    }
+    bool finished = rip.stage >= RIP_STAGE_DONE && dock->rip.stage < RIP_STAGE_DONE && dock->shown;
+    dock->rip = rip;
+    dock->shown = true;
+    if (finished) { /* the player has its card back */
+        AudioTask_Lock();
+        PlayingMemory_Save();
+        (void)AudioPipeline_Stop();
+        AudioTask_Unlock();
+        SimAudio_LoadLibrary(state, dock->music);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Scripted input, for screenshots                                    */
 /* ------------------------------------------------------------------ */
 
@@ -540,6 +583,7 @@ static void printUsage(void) {
            "  --shot <file>    save a picture of the window and quit; with --keys, one per 's'\n"
            "  --keys <script>  c m p > < for the buttons, ! before one to hold it, d u to turn\n"
            "                   the wheel, . to wait a tenth of a second, s to take a picture\n"
+           "  --dock <file>    show what the disc dock is doing, as written by nuno-rip --status\n"
            "Settings are only remembered without --shot and --keys.\n");
     printDeviceList();
 }
@@ -548,6 +592,7 @@ int main(int argc, char **argv) {
     const DeviceProfile *startProfile = DeviceProfiles_Default();
     const char *musicPath = NULL; /* the bundled samples */
     Script script = { NULL, NULL, 0, 0, 0 };
+    Dock dock = {0};
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--list") == 0) {
@@ -561,6 +606,9 @@ int main(int argc, char **argv) {
             script.next = value;
         } else if (value && strcmp(argv[i], "--music") == 0) {
             musicPath = value;
+            dock.music = value;
+        } else if (value && strcmp(argv[i], "--dock") == 0) {
+            dock.path = value;
         } else if (value && strcmp(argv[i], "--device") == 0) {
             startProfile = DeviceProfiles_FindById(value);
             if (!startProfile) {
@@ -681,9 +729,17 @@ int main(int argc, char **argv) {
         }
         handleMouseHold(&wheelState, currentTime);
 
+        followDock(&dock, &uiState, currentTime);
+        if (dock.shown && discardInput() && dock.rip.stage >= RIP_STAGE_DONE) {
+            dock.shown = false; /* a touch clears the result, and only that */
+        }
         SimAudio_UpdateUI(&uiState, currentTime);
         (void)Artwork_TakeNews(); /* every frame is drawn anyway */
-        MenuRenderer_Render(&uiState, currentTime);
+        if (dock.shown) {
+            MenuRenderer_RenderRip(&uiState, &dock.rip, currentTime);
+        } else {
+            MenuRenderer_Render(&uiState, currentTime);
+        }
         SimWindow_Show(wheelState.leftDown ? wheelState.activeButton : 0);
         if (scripted && !runScript(&script, currentTime)) {
             running = false;

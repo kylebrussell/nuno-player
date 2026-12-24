@@ -1,0 +1,4 @@
+"Refs","Value","Footprint","MPN","Notes","Qty"
+"C1","100nF","Capacitor_SMD:C_0603_1608Metric","","X7R 25V","1"
+"J4","MAIN BOARD","nuno:Hirose_FH34SRJ-12S-0.5SH_1x12-1MP_P0.50mm_Horizontal","Hirose FH34SRJ-12S-0.5SH(50)","0.5 mm flat cable, contacts on both sides","1"
+"J5","USB-C plug","Connector_USB:USB_C_Plug_Molex_105444","Molex 105444-0001","USB 2.0-only Type-C Plug connector","1"

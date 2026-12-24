@@ -1,0 +1,14 @@
+partdown 2
+part "Cradle screw" {
+  // rough: a plain rod and head, with no thread drawn.
+  material "Steel" (density: 0.00785 g/mm3)
+  bought
+  color "#a9adb0"
+  designation "M3 x 5 countersunk screw"
+  // The origin is under the head, and the screw points down.
+  sketch rod_plan on xy { rod = circle(d: 3) }
+  rod = extrude(rod_plan, 5, down: true)
+  sketch head_plan on xy { head = circle(d: 5.6) }
+  head = extrude(head_plan, 1.65, down: true, draft: 38 deg)
+  frame seat = place(origin: [0, 0, -2.4], z: [0, 0, 1], x: [1, 0, 0])
+}

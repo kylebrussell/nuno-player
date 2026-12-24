@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nuno discs</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --back: #eceeef; --panel: #ffffff; --line: #d3d7da; --text: #1d2327; --soft: #5d676e;
+  --metal-1: #fbfcfc; --metal-2: #d9dde0; --blue: #2465b8; --blue-text: #ffffff;
+  --good: #22743a; --mend: #8a5a00; --bad: #b3261e; --empty: #dfe3e6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #17191b; --panel: #212427; --line: #3a3f43; --text: #eceeef; --soft: #a3adb4;
+    --metal-1: #34393d; --metal-2: #26292c; --blue: #6ea4e8; --blue-text: #0d1720;
+    --good: #72c98a; --mend: #e0b050; --bad: #f2918a; --empty: #2e3337;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--back); color: var(--text); font: 15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+button, input { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 7px 14px; cursor: pointer; }
+button.main { background: var(--blue); border-color: var(--blue); color: var(--blue-text); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, input:focus-visible, .disc:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+header { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 14px 24px;
+  background: linear-gradient(var(--metal-1), var(--metal-2)); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
+h1 { font-size: 19px; margin: 0; }
+#card { color: var(--soft); margin-right: auto; }
+main { max-width: 1180px; margin: 0 auto; padding: 24px 24px 110px; }
+.quiet { color: var(--soft); }
+#grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(168px, 43%), 1fr)); gap: 26px 20px; list-style: none; padding: 0; margin: 0; }
+.disc { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 0; border-radius: 8px; }
+.art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: 6px; background: var(--empty); overflow: hidden;
+  border: 1px solid var(--line); margin-bottom: 9px; }
+.art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.art svg { width: 46%; opacity: .45; }
+.disc b, .disc span:not(.art) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disc b { font-weight: 600; }
+.good { color: var(--good); } .mend { color: var(--mend); } .bad { color: var(--bad); }
+.empty { text-align: center; padding: 12vh 20px; max-width: 520px; margin: 0 auto; }
+.empty h2 { font-size: 22px; margin: 18px 0 6px; }
+.empty svg { width: 110px; opacity: .7; }
+#extra { margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+#extra p { margin: 0; flex: 1 1 340px; }
+#job { position: fixed; inset: auto 0 0 0; background: var(--panel); border-top: 1px solid var(--line); padding: 14px 24px; display: flex; gap: 16px; align-items: center; z-index: 5; }
+#job[hidden] { display: none; }
+#job div { flex: 1; min-width: 0; }
+progress { width: 100%; height: 8px; accent-color: var(--blue); }
+dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); padding: 0; width: min(880px, calc(100vw - 28px)); max-height: calc(100vh - 40px); }
+dialog::backdrop { background: rgb(0 0 0 / .42); }
+#sheet { padding: 22px 24px; }
+.top { display: grid; grid-template-columns: 190px 1fr; gap: 22px; }
+.top .art { cursor: pointer; padding: 0; margin: 0 0 6px; }
+.fields { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px 12px; align-content: start; }
+.fields label { grid-column: span 6; font-size: 13px; color: var(--soft); }
+.fields label.third { grid-column: span 2; }
+input:not([type=file]) { width: 100%; border: 1px solid var(--line); border-radius: 7px; background: var(--back); color: var(--text); padding: 6px 9px; margin-top: 2px; }
+.found { margin: 18px 0 0; padding: 14px 16px; border-radius: 10px; background: var(--back); }
+.found p { margin: 0 0 8px; }
+.found li { display: flex; gap: 12px; align-items: center; padding: 5px 0; }
+.found ul { list-style: none; margin: 0; padding: 0; }
+.found li span { flex: 1; min-width: 0; }
+table { width: 100%; border-collapse: collapse; margin-top: 18px; }
+th { text-align: left; font-size: 13px; font-weight: 500; color: var(--soft); padding: 4px 6px; }
+td { padding: 3px 6px; vertical-align: middle; }
+td:first-child, td.time { color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; position: sticky; bottom: 0; background: var(--panel); padding: 14px 0 2px; margin-top: 12px; border-top: 1px solid var(--line); }
+.foot .say { flex: 1 1 220px; }
+.hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 640px) {
+  header, main { padding-left: 16px; padding-right: 16px; }
+  .top { grid-template-columns: 1fr; } .top .art { max-width: 190px; }
+  td.artist, th.artist { display: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>nuno discs</h1><span id="card" aria-live="polite"></span>
+  <button id="fill" class="main" hidden></button>
+  <button id="eject" hidden>Eject</button>
+</header>
+<main id="main"></main>
+<div id="job" role="status" hidden></div>
+<dialog id="dialog" aria-label="Disc"><div id="sheet"></div></dialog>
+<script>
+"use strict";
+const KEY = "{{KEY}}";
+const $ = id => document.getElementById(id);
+let state = null, shown = "", openId = null;
+
+function el(tag, given = {}, ...inside) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(given)) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== "list") e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...inside.filter(x => x !== null && x !== undefined && x !== false));
+  return e;
+}
+const DISC = '<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><circle cx="50" cy="50" r="46"/><circle cx="50" cy="50" r="15"/><circle cx="50" cy="50" r="6"/><path d="M50 14a36 36 0 0 1 36 36" stroke-linecap="round"/></svg>';
+const PLAYER = '<svg viewBox="0 0 60 104" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><rect x="3" y="3" width="54" height="98" rx="9"/><rect x="11" y="12" width="38" height="30" rx="2"/><circle cx="30" cy="70" r="19"/><circle cx="30" cy="70" r="7"/></svg>';
+
+async function ask(path, body, raw) {
+  const answer = await fetch(path, { method: "POST", headers: { "X-Key": KEY }, body: raw || JSON.stringify(body || {}) });
+  const said = await answer.json();
+  if (!answer.ok) throw new Error(said.error);
+  return said;
+}
+function art(disc) {
+  const box = el("span", { className: "art" });
+  if (disc.cover) box.append(el("img", { src: `/cover?key=${KEY}&id=${encodeURIComponent(disc.id)}&v=${disc.cover}`, alt: "" }));
+  else box.innerHTML = DISC;
+  return box;
+}
+const time = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function quality(disc) {
+  if (!disc.complete) return ["mend", "Not finished"];
+  if (disc.doubtful) return ["bad", `${Math.max(0.1, disc.doubtful / 75).toFixed(1)} s may be damaged`];
+  if (disc.reread) return ["good", "Scratches repaired"];
+  return ["good", disc.check.startsWith("twice") ? "Both readings match" : "Read without errors"];
+}
+function trackQuality(t) {
+  return t.doubtful ? ["bad", "Damaged"] : t.reread ? ["good", "Repaired"] : ["good", "Good"];
+}
+
+/* --- All discs --- */
+
+function drawMain() {
+  const look = JSON.stringify([state.card, state.discs, state.names]);
+  if (look === shown) return;
+  shown = look;
+  const main = $("main");
+  $("card").textContent = state.card ? `${state.card}, ${many(state.discs.length, "disc")}` : "";
+  const wanting = state.card ? state.discs.filter(d => d.complete && (!d.named || !d.cover)).length : 0;
+  $("fill").hidden = !wanting;
+  $("fill").textContent = `Get names and covers for ${many(wanting, "disc")}`;
+  $("eject").hidden = !state.can_eject;
+  if (!state.card) {
+    const box = el("div", { className: "empty" });
+    box.innerHTML = PLAYER;
+    box.append(el("h2", {}, "Connect your nuno"), el("p", { className: "quiet" }, "Use its USB cable, or put its card in a card reader. The CDs that you copied with the dock will appear here."));
+    main.replaceChildren(box);
+    return;
+  }
+  const parts = [];
+  if (!state.discs.length) {
+    const box = el("div", { className: "empty" });
+    box.innerHTML = DISC;
+    box.append(el("h2", {}, "No CDs yet"), el("p", { className: "quiet" }, "Put the nuno on its dock and a CD in the drive. When the lights turn green, connect the nuno here again."));
+    parts.push(box);
+  } else {
+    parts.push(el("ul", { id: "grid" }, ...state.discs.map(d => {
+      const [kind, words] = quality(d);
+      return el("li", {}, el("button", { className: "disc", onclick: () => openDisc(d.id) },
+        art(d), el("b", {}, d.album), el("span", { className: "quiet" }, d.artist),
+        el("span", { className: d.named ? kind : "mend" }, d.named ? words : "Needs a name")));
+    })));
+  }
+  const text = state.names
+    ? `The dock can name ${state.names[0].toLocaleString()} CDs by itself (list from ${state.names[1]}).`
+    : "The dock can name most CDs by itself if it has the list of disc names. Making it downloads 8 GB from MusicBrainz once and takes a while. The list itself is much smaller.";
+  parts.push(el("section", { id: "extra" }, el("p", { className: "quiet" }, text),
+    el("button", { onclick: () => act("/names") }, state.names ? "Update the list" : "Get the list")));
+  main.replaceChildren(...parts);
+}
+
+function drawJob() {
+  const job = state.job, box = $("job");
+  box.hidden = !job;
+  if (!job) return;
+  const line = el("div", { className: job.failed ? "bad" : "" }, job.text);
+  if (!job.finished) line.append(el("progress", { value: job.part, max: 1 }));
+  box.replaceChildren(line, el("button", { onclick: () => act(job.finished ? "/forget" : "/cancel") }, job.finished ? "OK" : "Stop"));
+}
+
+async function refresh() {
+  try {
+    state = await ask("/state");
+    document.body.inert = false;
+  } catch (e) {
+    state = { card: null, discs: [], job: { text: e instanceof TypeError ? "The program was closed. Start nuno_discs.py again." : e.message, part: 1, finished: true, failed: true } };
+  }
+  state.discs = state.discs || [];
+  drawMain();
+  drawJob();
+}
+async function act(path, body) {
+  try { await ask(path, body); } catch (e) { alert(e.message); }
+  refresh();
+}
+$("fill").onclick = () => act("/fill");
+$("eject").onclick = () => act("/eject");
+
+/* --- One disc --- */
+
+async function openDisc(id) {
+  openId = id;
+  try { drawDisc(await ask("/open", { id })); } catch (e) { alert(e.message); return; }
+  $("dialog").showModal();
+}
+$("dialog").addEventListener("close", () => { openId = null; refresh(); });
+
+function drawDisc(disc) {
+  const sheet = $("sheet"), say = el("span", { className: "say quiet", role: "status" });
+  const field = (label, value, third) => {
+    const input = el("input", { value: value || "", autocomplete: "off" });
+    return [el("label", { className: third ? "third" : "" }, label, input), input];
+  };
+  const [albumBox, album] = field("Album", disc.album), [artistBox, artist] = field("Artist", disc.artist);
+  const [yearBox, year] = field("Year", disc.year, true), [genreBox, genre] = field("Genre", disc.genre, true);
+  const [partBox, part] = field("Disc of a set", disc.disc ? `${disc.disc} of ${disc.discs}` : "", true);
+  part.placeholder = "1 of 2";
+  const rows = disc.tracks.map(t => {
+    const title = el("input", { value: t.title, "aria-label": `Title of song ${t.number}` });
+    const by = el("input", { value: t.artist, placeholder: "the same", "aria-label": `Artist of song ${t.number}` });
+    const [kind, words] = trackQuality(t);
+    return { title, by, row: el("tr", {}, el("td", {}, String(t.number)), el("td", {}, title), el("td", { className: "artist" }, by),
+      el("td", { className: "time" }, time(t.seconds)), el("td", { className: kind }, words)) };
+  });
+
+  const busy = async (words, work) => {
+    say.className = "say quiet";
+    say.textContent = words;
+    for (const b of sheet.querySelectorAll("button")) b.disabled = true;
+    try { drawDisc(await work()); $("sheet").querySelector(".say").textContent = "Saved"; }
+    catch (e) {
+      say.className = "say bad";
+      say.textContent = e.message;
+      for (const b of sheet.querySelectorAll("button")) b.disabled = false;
+    }
+  };
+  const save = () => busy("Saving", () => {
+    const [one, all] = (part.value.match(/\d+/g) || []);
+    return ask("/rename", { id: disc.id, names: { artist: artist.value, album: album.value, year: year.value, genre: genre.value, disc: one, discs: all,
+      tracks: rows.map(r => ({ title: r.title.value, artist: r.by.value })) } });
+  });
+  const pick = el("input", { type: "file", accept: "image/jpeg,image/png", className: "hide", tabIndex: -1, onchange: e =>
+    e.target.files[0] && busy("Saving the cover", () => ask(`/picture?id=${encodeURIComponent(disc.id)}`, null, e.target.files[0])) });
+  const cover = el("button", { className: "art", title: "Choose a picture", "aria-label": "Choose a cover picture", onclick: () => pick.click() });
+  cover.append(...art(disc).childNodes);
+
+  let found = null;
+  if (disc.complete) {
+    found = el("section", { className: "found" });
+    if (disc.found.length) {
+      found.append(el("p", {}, disc.found[0].exact ? "MusicBrainz knows this disc:" : "MusicBrainz doesn't know this pressing, but these are almost the same:"),
+        el("ul", {}, ...disc.found.slice(0, 6).map((f, i) => el("li", {},
+          el("span", {}, `${f.artist}: ${f.album}`, el("span", { className: "quiet" }, ` ${[f.disc ? `disc ${f.disc} of ${f.discs}` : "", f.year, f.where].filter(Boolean).join(", ")}`)),
+          el("button", { className: i || disc.named ? "" : "main", onclick: () => busy("Renaming the songs and getting the cover", () => ask("/use", { id: disc.id, which: i })) }, "Use this")))));
+    } else {
+      found.append(el("p", {}, disc.trouble || (disc.looked ? "MusicBrainz doesn't know this disc. You can type the names below." : "Look this disc up on the internet. Only its list of song lengths is sent.")),
+        el("button", { className: disc.named || disc.looked ? "" : "main", onclick: () => busy("Asking MusicBrainz", () => ask("/look", { id: disc.id })) }, disc.looked ? "Try again" : "Look it up"));
+    }
+  }
+  const [kind, words] = quality(disc);
+  sheet.replaceChildren(...[
+    el("div", { className: "top" }, el("div", {}, cover, pick, el("div", { className: kind }, words), el("div", { className: "quiet" }, `Copied with ${disc.drive}`)),
+      el("div", { className: "fields" }, albumBox, artistBox, yearBox, genreBox, partBox)),
+    disc.complete ? null : el("p", { className: "mend" }, "The dock hasn't finished this disc. Put it in again and it carries on where it stopped."),
+    found,
+    el("table", {}, el("thead", {}, el("tr", {}, ...[["No.", ""], ["Song", ""], ["Artist, if different", "artist"], ["Time", ""], ["Copy", ""]].map(([t, c]) => el("th", { className: c, scope: "col" }, t)))),
+      el("tbody", {}, ...rows.map(r => r.row))),
+    el("div", { className: "foot" }, say, el("button", { onclick: () => $("dialog").close() }, "Close"),
+      el("button", { className: "main", disabled: !disc.complete, onclick: save }, "Save"))].filter(Boolean));
+}
+
+refresh();
+setInterval(() => { if (!openId && !document.hidden) refresh(); }, 1500);
+</script>
+</body>
+</html>

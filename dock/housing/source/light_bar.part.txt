@@ -1,0 +1,13 @@
+partdown 2
+part "Light bar" {
+  material "PETG"
+  color "#f7f4ea"
+  made by print(walls: 2, infill: 100)
+  sketch bar_plan on xy(20.6) { bar = slot(from: [-18, 0], to: [18, 0], width: 3.1) }
+  bar = extrude(bar_plan, 3)
+  // The ledge is glued to the underside of the deck.
+  sketch ledge_plan on xy(20.2) { ledge = slot(from: [-18, 0], to: [18, 0], width: 6.4) }
+  ledge = extrude(ledge_plan, 1)
+  frame origin = place(origin: [0, -108, 0], z: [0, 0, 1])
+  frame print_bed = place(bar.top, at: [0, 0])
+}

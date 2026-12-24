@@ -21,8 +21,9 @@ void handleRotation(int8_t direction, uint32_t now);
 void handleButtonPress(uint8_t button, uint32_t now);
 void handleButtonRelease(uint8_t button, uint32_t now);
 
-/* Forget all input so far, and any button that is down. */
-void discardInput(void);
+/* Forget all input so far, and any button that is down. True if there was a press or
+ * a turn among it. */
+bool discardInput(void);
 
 /* Act on what has happened since the last call. True if the screen has to be
  * drawn again. Call at least ten times a second while a button is down. */

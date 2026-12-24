@@ -1,0 +1,12 @@
+partdown 2
+part "Felt pads" {
+  material "Felt" (density: 0.0003 g/mm3)
+  bought
+  color "#8a9298"
+  designation "Self-adhesive felt, 1 mm"
+  // Drawn leaning with the player, like the plug board. One piece under it, open at the front to clear the plug.
+  param pad: length = 1 "Thickness"
+  sketch under_plan on xy(-pad) { pads = rect(45, 13, center: [0, 0.8], corner: 5) - rect(23, 20, center: [0, -7.4]) }
+  under = extrude(under_plan, pad)
+  frame seat = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

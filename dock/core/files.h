@@ -1,0 +1,33 @@
+#ifndef DOCK_FILES_H
+#define DOCK_FILES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* The player's card, as the ripper sees it: a FAT volume on the dock, a folder of
+ * the computer in the simulator. Paths start with a slash. One of these at a time
+ * is open for writing, and one more for reading. */
+
+typedef struct DockFile DockFile;
+
+typedef struct {
+    void *context;
+    DockFile *(*open)(void *context, const char *path, bool write); /* write = start a new, empty file */
+    bool (*read)(DockFile *file, void *data, size_t size, size_t *got);
+    bool (*write)(DockFile *file, const void *data, size_t size);
+    bool (*seek)(DockFile *file, uint64_t position);
+    uint64_t (*size)(DockFile *file);
+    bool (*close)(DockFile *file);                /* false if something was not saved */
+    DockFile *(*edit)(void *context, const char *path); /* an existing file, to change in place */
+    bool (*exists)(void *context, const char *path);
+    bool (*make_folder)(void *context, const char *path); /* true if it is there afterwards */
+    bool (*rename)(void *context, const char *from, const char *to, bool replace);
+    void (*remove)(void *context, const char *path);    /* a file, or an empty folder */
+    uint64_t (*free_bytes)(void *context);              /* the largest number if it cannot tell */
+} DockFiles;
+
+/* Makes every folder on the way to `path`, which itself is a file. */
+bool Files_MakeWayFor(const DockFiles *files, const char *path);
+
+#endif /* DOCK_FILES_H */

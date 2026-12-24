@@ -1,0 +1,262 @@
+#include "session.h"
+
+#include "fat_files.h"
+
+#include <string.h>
+
+#define STEP_MS        50u
+#define DISC_CHECK_MS  500u
+#define TELL_MS        500u
+#define POWER_OFF_MS   700u    /* long enough for the player to notice */
+#define CARD_WAIT_MS   30000u  /* then ask again: it may have been flat, or switched off */
+#define EJECT_TRIES    10u     /* the card may still be saving */
+
+static void set_mood(DockSession *session, DockMood mood, uint16_t permille) {
+    const DockHost *host = session->host;
+    bool weak = host->weak_power(host->context);
+    DockView *view = &session->view;
+    if (view->mood != mood && !((view->mood == MOOD_COPYING || view->mood == MOOD_REPAIRING) &&
+                                (mood == MOOD_COPYING || mood == MOOD_REPAIRING))) {
+        view->since = host->now_ms(host->context);
+    }
+    view->mood = mood;
+    view->permille = permille;
+    view->player = session->player;
+    view->weak_power = weak;
+    host->show(host->context, view);
+}
+
+/* --- While copying ---------------------------------------------------- */
+
+static uint32_t rip_now_ms(void *context) {
+    const DockSession *session = context;
+    return session->host->now_ms(session->host->context);
+}
+
+static bool rip_report(void *context, const RipStatus *status) {
+    DockSession *session = context;
+    const DockHost *host = session->host;
+    if (host->button(host->context) != BUTTON_NONE) {
+        session->stop = true;
+    }
+    /* Hold the ripper's success message until both flush and eject succeed.
+     * An already copied disc skips the ripper's own finishing step. */
+    if (status->stage == RIP_STAGE_DONE || status->stage == RIP_STAGE_ALREADY) {
+        if (session->told.stage != RIP_STAGE_FINISHING) {
+            session->told = *status;
+            session->told.stage = RIP_STAGE_FINISHING;
+            session->told.message[0] = '\0';
+            CardDrive_Tell(session->card, &session->told);
+        }
+        return !session->stop && host->player_here(host->context);
+    }
+    if (status->stage <= RIP_STAGE_FINISHING) {
+        DockMood mood = status->stage == RIP_STAGE_IDENTIFYING ? MOOD_LOADING
+                      : status->stage == RIP_STAGE_REPAIRING ? MOOD_REPAIRING : MOOD_COPYING;
+        set_mood(session, mood, status->permille);
+    }
+    uint32_t now = host->now_ms(host->context);
+    bool news = status->track != session->told.track ||
+                (status->stage != session->told.stage && (status->stage >= RIP_STAGE_FINISHING || session->told.stage < RIP_STAGE_COPYING));
+    if (news || now - session->told_at >= TELL_MS) {
+        session->told_at = now;
+        session->told = *status;
+        CardDrive_Tell(session->card, status);
+    }
+    return !session->stop && host->player_here(host->context);
+}
+
+/* --- Player ----------------------------------------------------------- */
+
+static void charge(DockSession *session, bool idle) {
+    const DockHost *host = session->host;
+    bool fast = idle && session->player && !host->weak_power(host->context);
+    if (session->fast != fast) {
+        host->player_fast_charge(host->context, fast);
+        session->fast = fast;
+    }
+}
+
+static void watch_player(DockSession *session) {
+    const DockHost *host = session->host;
+    bool here = host->player_here(host->context);
+    if (here != session->player) {
+        session->player = here;
+        session->given_back = session->looked = false;
+        host->player_power(host->context, here);
+        session->asked_at = host->now_ms(host->context);
+    }
+    charge(session, true); /* the supply may have changed while docked */
+}
+
+/* The player keeps its card after we have ejected it, until it is plugged in anew. */
+static void ask_for_card(DockSession *session) {
+    const DockHost *host = session->host;
+    host->player_power(host->context, false);
+    host->wait(host->context, POWER_OFF_MS);
+    watch_player(session);
+    if (!session->player) {
+        return;
+    }
+    host->player_power(host->context, true);
+    session->given_back = false;
+    session->asked_at = host->now_ms(host->context);
+}
+
+static bool give_back(DockSession *session, CardDrive *card, bool saved) {
+    const DockHost *host = session->host;
+    for (unsigned i = 0; i < EJECT_TRIES && host->player_here(host->context); i++) {
+        if (CardDrive_Eject(card)) {
+            session->given_back = true;
+            break;
+        }
+        host->wait(host->context, 200u);
+    }
+    if (!host->player_here(host->context)) {
+        return false; /* taken away, so a later session can resume */
+    }
+    if (saved && session->given_back) {
+        return true;
+    }
+    session->result = RIP_CARD_FAILED;
+    RipStatus error = { .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_FAILED };
+    strcpy(error.message, session->given_back ? "Can't save the card. Hold to retry." : "Can't eject the card. Hold to retry.");
+    CardDrive_Tell(card, &error);
+    set_mood(session, MOOD_FAILED, 0u);
+    return false;
+}
+
+static void look_for_update(DockSession *session) {
+    if (!session->looked) {
+        session->looked = true;
+        session->host->update(session->host->context, &session->rip.files);
+    }
+}
+
+/* --- Disc ------------------------------------------------------------- */
+
+static void copy_disc(DockSession *session, MmcDrive *drive, CardDrive *card) {
+    const DockHost *host = session->host;
+    RipSettings settings;
+
+    set_mood(session, MOOD_LOADING, 0u);
+    if (!FatFiles_Mount(card, &session->rip.files)) {
+        const RipStatus status = { .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_FAILED,
+                                   .message = "Format the card as FAT32 or exFAT" };
+        CardDrive_Tell(card, &status);
+        (void)give_back(session, card, true);
+        session->handled = true;
+        session->result = RIP_CARD_FAILED;
+        set_mood(session, MOOD_FAILED, 0u);
+        return;
+    }
+    charge(session, false); /* the drive needs the power now */
+    look_for_update(session);
+    RipSettings_Load(&settings, &session->rip.files);
+    session->rip.drive = drive;
+    session->card = card;
+    session->stop = false;
+    memset(&session->told, 0, sizeof(session->told));
+    session->result = Ripper_Run(&session->ripper, &session->rip, &settings, session->seen, session->again);
+    bool saved = FatFiles_Unmount();
+    session->card = NULL;
+    bool released = give_back(session, card, saved);
+    watch_player(session);
+    if (!session->player) {
+        set_mood(session, MOOD_NEEDS_PLAYER, 0u); /* taken away: carry on when it is back */
+        return;
+    }
+    session->handled = true;
+    session->again = false;
+    if (!released) {
+        return;
+    }
+    bool good = session->result == RIP_DONE || session->result == RIP_ALREADY_THERE;
+    if (good) {
+        CardDrive_Tell(card, &session->ripper.status);
+    }
+    if (session->result == RIP_DRIVE_GONE) {
+        host->restart_cd_drive(host->context);
+    } else if (session->stop || (good && settings.eject)) {
+        (void)Mmc_OpenTray(drive);
+    }
+    set_mood(session, good ? MOOD_DONE : session->stop ? MOOD_RESTING : MOOD_FAILED, good ? 1000u : 0u);
+}
+
+static void check_disc(DockSession *session, MmcDrive *drive) {
+    const DockHost *host = session->host;
+    uint32_t now = host->now_ms(host->context);
+    if (now - session->disc_checked_at < DISC_CHECK_MS && drive) {
+        return;
+    }
+    session->disc_checked_at = now;
+    session->disc = drive ? Mmc_DiscState(drive) : DISC_NONE;
+    if (session->disc == DISC_DRIVE_GONE) {
+        host->restart_cd_drive(host->context);
+        session->disc = DISC_NONE;
+    }
+    if (session->disc == DISC_NONE || session->disc == DISC_TRAY_OPEN) {
+        session->handled = session->again = false;
+    }
+}
+
+void Dock_Init(DockSession *session, const DockHost *host, uint32_t *seen) {
+    memset(session, 0, sizeof(*session));
+    session->host = host;
+    session->seen = seen;
+    session->disc = DISC_NONE;
+    session->rip.context = session;
+    session->rip.now_ms = rip_now_ms;
+    session->rip.report = rip_report;
+    session->disc_checked_at = host->now_ms(host->context) - DISC_CHECK_MS;
+}
+
+void Dock_Step(DockSession *session) {
+    const DockHost *host = session->host;
+    host->wait(host->context, STEP_MS);
+    watch_player(session);
+    MmcDrive *drive = host->cd_drive(host->context);
+    check_disc(session, drive);
+
+    DockButton button = host->button(host->context);
+    if (button == BUTTON_HOLD && session->disc == DISC_READY) {
+        session->handled = false;
+        session->again = true;
+    } else if (button == BUTTON_PRESS && drive) {
+        (void)Mmc_OpenTray(drive);
+    }
+
+    CardDrive *card = session->player && !session->given_back ? host->card(host->context) : NULL;
+    if (session->disc == DISC_LOADING) {
+        set_mood(session, MOOD_LOADING, 0u);
+    } else if (session->disc == DISC_READY && !session->handled) {
+        if (!session->player) {
+            set_mood(session, MOOD_NEEDS_PLAYER, 0u);
+        } else if (card) {
+            copy_disc(session, drive, card);
+        } else {
+            set_mood(session, MOOD_LOADING, 0u);
+            if (session->given_back || host->now_ms(host->context) - session->asked_at > CARD_WAIT_MS) {
+                ask_for_card(session);
+            }
+        }
+    } else {
+        if (card) { /* nothing to do for it: let it be used while it charges */
+            bool saved = true;
+            if (!session->looked && FatFiles_Mount(card, &session->rip.files)) {
+                look_for_update(session);
+                saved = FatFiles_Unmount();
+            }
+            if (!give_back(session, card, saved)) {
+                return;
+            }
+        }
+        if (session->disc == DISC_UNREADABLE) {
+            set_mood(session, MOOD_FAILED, 0u);
+        } else if (session->view.mood != MOOD_DONE && !(session->view.mood == MOOD_FAILED && session->handled)) {
+            set_mood(session, MOOD_RESTING, 0u);
+        } else {
+            set_mood(session, session->view.mood, session->view.permille); /* the player or power may have changed */
+        }
+    }
+}

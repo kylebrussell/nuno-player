@@ -9,6 +9,7 @@ There is a board design and firmware for it, but no hardware has been built yet.
 - **Board**: [`hardware/`](hardware/README.md), a 43.6 x 87.5 mm board that fits a second-generation iPod mini shell on paper. Designed and rule-checked, not fabricated.
 - **Firmware**: builds for that board. Its drivers are tested on a computer against models of the chips, never on real ones.
 - **Simulator**: the same menus, audio pipeline and decoders on your desktop.
+- **Disc Ripper**: [`dock/`](dock/README.md), a dock with a CD drive that copies your CDs to the player. Board, firmware, software and printed case, also designed but not built.
 
 ![Main menu, music, Cover Flow, an album, Now Playing, the full cover, and the classic and dark colours](images/screens.png)
 
@@ -59,6 +60,8 @@ High-resolution files reach the DAC at their own rate. 32-bit and floating-point
 
 **USB:** connect the player to a computer while it is switched on and the card appears as a drive. Playback stops until you eject it or pull the cable. **Always eject first**, or the last files you copied may be damaged. On a charger it plays as normal.
 
+**CDs:** on the [Disc Ripper dock](dock/README.md), the player shows how far the copy is and then its result. Any touch clears that and brings back the menus, with the new album in them.
+
 **Controls:**
 
 | | In menus | In Now Playing |
@@ -87,6 +90,8 @@ The drivers, controls, menus, music list, decoders, covers, playback, stored set
 git submodule update --init --depth 1 external/unity external/tinyusb external/alac external/fdk-aac
 cmake -S . -B build && cmake --build build && ctest --test-dir build
 ```
+
+The dock has [its own tests](dock/README.md#building).
 
 ## Simulator Quick Start
 
@@ -123,6 +128,8 @@ one-line append.
   restarting; playback and menu position carry over
 - `--shot <file.bmp>` – render one frame of the current device and exit
   (headless preview capture)
+- `--dock <file>` – show what the disc dock tells the player; see
+  [how to try it](dock/README.md#building)
 - `--keys <script>` – press buttons and turn the wheel from a script, with
   `--shot` saving a picture wherever it says `s`; `--help` lists the keys
 

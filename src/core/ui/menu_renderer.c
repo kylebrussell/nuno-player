@@ -313,3 +313,14 @@ void MenuRenderer_RenderMessage(const char *const *lines, size_t count) {
     ui_moving = false;
     s_view.drawn = false;
 }
+
+void MenuRenderer_RenderRip(const UIState *state, const RipStatus *rip, uint32_t now) {
+    ui_moving = false;
+    s_view.sliding = false;
+    s_view.drawn = false;
+    snprintf(s_view.title, sizeof(s_view.title), "%s", RipView_Title(rip));
+    Display_Clear();
+    RipView_Draw(rip, now);
+    draw_title_bar(state, 0, 0);
+    Display_Update();
+}

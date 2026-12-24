@@ -1,0 +1,13 @@
+partdown 2
+part "Compact disc" {
+  material "Polycarbonate" (density: 0.0012 g/mm3)
+  bought
+  designation ""
+  color "#d9dee6"
+  sketch plan on xy { disc = circle(d: 120) - circle(d: 15) }
+  disc = extrude(plan, 1.2)
+  sketch label_plan on disc.top { ring = circle(d: 117) - circle(d: 42) }
+  label = extrude(label_plan, 0.05)
+  color label "#e8b45a"
+  frame hole = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

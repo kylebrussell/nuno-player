@@ -1,0 +1,110 @@
+{
+ "title": "Test deck",
+ "format": "3.144",
+ "target": 2,
+ "maxDeflection_mm": 4,
+ "body": "top_shell",
+ "inputs": [
+  "30 * (cradle.zmax - top_shell.zmax + 45) / 28.5",
+  "cradle.ymax",
+  "cradle.ymin"
+ ],
+ "partMaterial": "PETG",
+ "madeFor": {
+  "loads": "source=d1mqd2412166136261;axis=z;parts=0bapn,4,4 0k8o8,1,1 1ugzm,1,1 597tz,1,0 6avgc,1,0 7vj03,1,0 bepmm,1,1 cie9w,4,0 d7gt2,1,1 fwrwo,4,4 gkhcv,1,1 ji1qf,3,3 jui1l,1,1 l6v6z,1,0 ojxsz,1,1 otr1t,1,1 r2mxi,1,1 rvfg0,1,1 teei1,2,0 yk7b0,1,1 zco49,1,1 zne2r,2,2 znhmw,2,0;0bapn:contact=-70,70,-46.3,-46.3,41.7,41.7,-41.7,-41.7,46.3,46.3 0,166,102.7,102.7,155.7,155.7,107.3,107.3,160.3,160.3 6,23.6,13.5,13.5,13.5,13.5,21.4,21.4,21.4,21.4;0k8o8:contact=-70,70,-21.2,21.2 0,166,104.8,111.2 6,23.6,20.2,23.6;1ugzm:contact=-70,70,-48,48 0,166,101,162.4 6,23.6,8.4,20.2;bepmm:contact=-70,70,-50,50 0,166,11,91 6,23.6,19,21;d7gt2:contact=-70,70,-64,64 0,166,6.5,132.6 6,23.6,6,12.7;fwrwo:contact=-70,70,-44.8,-44.8,39.2,39.2,-39.2,-39.2,44.8,44.8 0,166,118.7,118.7,142.7,142.7,124.3,124.3,148.3,148.3 6,23.6,21.2,21.2,21.2,21.2,23.6,23.6,23.6,23.6;gkhcv:contact=-70,70,-59.9,60 0,166,7.3,127.3 6,23.6,7.5,8.8;ji1qf:contact=-70,70,-13.7,-1.1,31.1,-9.2,3.3,35.6 0,166,131.5,131.5,131.5,137.8,137.8,137.8 6,23.6,6,6,6,8.6,8.6,8.6;jui1l:contact=-70,70,-50,50 0,166,114.5,154.3 6,23.6,23.6,23.6;ojxsz:contact=-70,70,-70,70 0,166,0,166 6,23.6,6,16.4;otr1t:contact=-70,70,-10,10 0,166,127,134.8 6,23.6,22.8,23.6;r2mxi:contact=-70,70,-57.8,-27.8 0,166,132.7,149.7 6,23.6,6,13;rvfg0:contact=-70,70,-64,64 0,166,0,129.5 6,23.6,6,12.7;yk7b0:contact=-70,70,-42.5,-29.5 0,166,101.5,114.5 6,23.6,18.6,23.6;zco49:contact=-70,70,-21,23.5 0,166,141,157 6,23.6,7.7,15.1;zne2r:contact=-70,70,-61.5,55.9,-55.9,61.5 0,166,153.8,153.8,159.4,159.4 6,23.6,6.6,6.6,21,21;ojxsz:material=PETG;zne2r:material=Steel;30 * (cradle.zmax - top_shell.zmax + 45) / 28.5=114.2812;cradle.ymax=154.319;cradle.ymin=114.5;#=nifp9w",
+  "touches": "0=0.95;0:ojxsz=0.34;0:zne2r=0.95;1=0.95;1:ojxsz=0.34;1:zne2r=0.95;2=1;2:ojxsz=1;3=1;3:ojxsz=1;4=1;4:ojxsz=1;5=1;5:ojxsz=1;6=1;6:ojxsz=1;7=1;7:1ugzm=1;7:fwrwo=1;8=1;8:1ugzm=1;8:fwrwo=1;9=1;9:jui1l=1;10=1;10:jui1l=1",
+  "strength": "formed=",
+  "answer": "source=d1mqd2412166136261;axis=z;solid=3831091352;strength=3627942582;up=[0,0,1];asked=1148896267;seconds=32",
+  "edges": "1lthm7p=x -42~-42 -50~50 middle min0:-45.3 max0:-38.7,y 118~118 98.6~162.69 near min0:118.2 max1:113.3,z 21.2~21.2 21.2~21.2 near min:21.2 min:21.2|cradle_screws concave [0,0,-1] from [-45.3,118.2,21.2] to [-38.7,124.8,22.8] 0t7z-lbb2-81-j25c-r5me-@wr45|button_hole hole [0,0,-1] from [-41.3,102.7,21.2] to [-30.7,113.3,23.6] 0t7z-lpm3-71-@qe14;18f8jmy=x 42~42 -50~50 middle min0:38.7 max0:45.3,y 118~118 98.6~162.69 near min0:118.2 max1:108.2,z 21.2~21.2 21.2~21.2 near min:21.2 min:21.2|cradle_screws concave [0,0,-1] from [38.7,118.2,21.2] to [45.3,124.8,22.8] 0t7z-em1k-81-6mgn-1fgp-@1b98|bosses convex [0,0,1] from [40.8,101.8,17] to [47.2,108.2,21.2] 0t7z-em1k-206-ywia-iuse-@y94u;1pceb8p=x -35~-35 -67.8~67.8 near max0:-40.3 min1:-11,y 150~150 2.2~163.8 near max0:147.2 max:163.8,z 23.6~23.6 23.6~23.6 near min:23.6 min:23.6|cradle_screws hole [0,0,-1] from [-43.7,143.8,22.8] to [-40.3,147.2,23.6] 0t7z-bkrc-74-ow3f-2s3p-@7hrk|cable_way concave [0,0,-1] from [-11,133,21.2] to [-8,136,23.6] 0t7z-bkrc-125-irav-kucm-@21nm;p2uqi6=x 35~35 -67.8~67.8 near min0:40.3 max1:11,y 150~150 2.2~163.8 near max0:147.2 max:163.8,z 23.6~23.6 23.6~23.6 near min:23.6 min:23.6|cradle_screws hole [0,0,-1] from [40.3,143.8,22.8] to [43.7,147.2,23.6] 0t7z-seke-74-mpci-wayw-@o79j|cable_way concave [0,0,-1] from [8,133,21.2] to [11,136,23.6] 0t7z-seke-125-ldmo-7j19-@djdd"
+ },
+ "partBox": [
+  [-70,0,6],
+  [70,166,23.6]
+ ],
+ "partUp": [0,0,1],
+ "down": [0,0,-1],
+ "seconds": 0,
+ "clamps": [
+  {
+   "name": "Left case screw",
+   "faces": [
+    "close_screws hole [0,0,1] from [-60,155.3,14.9] to [-57.4,157.9,22.5] 0t7z-m3x4-314-1cuv-@vcxl"
+   ]
+  },
+  {
+   "name": "Right case screw",
+   "faces": [
+    "close_screws hole [0,0,1] from [57.4,155.3,14.9] to [60,157.9,22.5] 0t7z-s0yb-314-4h00-@e9ya"
+   ]
+  },
+  {
+   "name": "Front right clip",
+   "faces": [
+    "tongue_a flat [0.5,0,0.87] from [67,10,8] to [68.4,30,8.8] 0t7z-lpm3-115-@iuze"
+   ],
+   "rests": true
+  },
+  {
+   "name": "Front left clip",
+   "faces": [
+    "tongues_left flat [-0.5,0,0.87] from [-68.4,10,8] to [-67,30,8.8] 0t7z-m3x4-115-iig8-@pbfx"
+   ],
+   "rests": true
+  },
+  {
+   "name": "Middle right clip",
+   "faces": [
+    "tongue_b flat [0.5,0,0.87] from [67,81,8] to [68.4,113,8.8] 0t7z-lpm3-115-@9f81"
+   ],
+   "rests": true
+  },
+  {
+   "name": "Middle left clip",
+   "faces": [
+    "tongues_left flat [-0.5,0,0.87] from [-68.4,81,8] to [-67,113,8.8] 0t7z-o4ff-115-xa64-@7c7q"
+   ],
+   "rests": true
+  },
+  {
+   "name": "Rim on the base",
+   "faces": [
+    "rebate flat [0,0,-1] from [-68.9,1.65,16.4] to [25.5,164.9,16.4] 0t7z-m3x4-2-d2iv-@4ia0"
+   ],
+   "rests": true
+  }
+ ],
+ "forces": [
+  {
+   "name": "Front left screw",
+   "faces": [
+    "hollow flat [0,0,-1] from [-50,98.6,21.2] to [50,162.69,21.2] 0t7z-uocd-87-2x3s-c11l-@og17"
+   ],
+   "spot": [-42,118,21.2],
+   "newtons": [0,0,57]
+  },
+  {
+   "name": "Front right screw",
+   "faces": [
+    "hollow flat [0,0,-1] from [-50,98.6,21.2] to [50,162.69,21.2] 0t7z-uocd-87-2x3s-c11l-@og17"
+   ],
+   "spot": [42,118,21.2],
+   "newtons": [0,0,57]
+  },
+  {
+   "name": "Cradle back left",
+   "faces": [
+    "deck_cut flat [0,0,1] from [-67.8,2.2,23.6] to [67.8,163.8,23.6] 0t7z-lpm3-97-@ozkd"
+   ],
+   "spot": [-35,150,23.6],
+   "newtons": [0,0,-57]
+  },
+  {
+   "name": "Cradle back right",
+   "faces": [
+    "deck_cut flat [0,0,1] from [-67.8,2.2,23.6] to [67.8,163.8,23.6] 0t7z-lpm3-97-@ozkd"
+   ],
+   "spot": [35,150,23.6],
+   "newtons": [0,0,-57]
+  }
+ ]
+}

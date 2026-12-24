@@ -139,6 +139,46 @@ void UsbDrive_ShareCard(bool shared) {
     xSemaphoreGive(s_card_lock);
 }
 
+/* --- Disc dock -------------------------------------------------------- */
+
+static RipStatus s_rip;
+static uint32_t s_rip_news;
+
+/* Keep the result through eject, unplug and charging. A host configuring the
+ * drive for a new session needs its own screen, even if the App has yet to
+ * pick up the previous dock's last message. */
+void tud_mount_cb(void) {
+    taskENTER_CRITICAL();
+    if (!atomic_load(&s_ejected) && s_rip.stage != RIP_STAGE_IDLE) {
+        s_rip = (RipStatus){ .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_IDLE };
+        ++s_rip_news;
+    }
+    taskEXIT_CRITICAL();
+}
+
+static bool take_rip(const void *data, size_t size) {
+    static RipStatus status; /* only the USB task gets here */
+    if (!RipStatus_Read(&status, data, size)) {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    s_rip = status;
+    ++s_rip_news;
+    taskEXIT_CRITICAL();
+    return true;
+}
+
+bool UsbDrive_GetRip(RipStatus *status, uint32_t *seen) {
+    taskENTER_CRITICAL();
+    bool news = s_rip_news != *seen;
+    if (news) {
+        *status = s_rip;
+        *seen = s_rip_news;
+    }
+    taskEXIT_CRITICAL();
+    return news;
+}
+
 /* --- Drive ------------------------------------------------------------ */
 
 void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor[8], uint8_t product[16], uint8_t revision[4]) {
@@ -217,10 +257,11 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
 }
 
 int32_t tud_msc_scsi_cb(uint8_t lun, const uint8_t command[16], void *buffer, uint16_t bufsize) {
-    (void)buffer;
-    (void)bufsize;
     if (command[0] == 0x35u) { /* SYNCHRONIZE CACHE */
         return sync_card(lun, false) ? 0 : -1;
+    }
+    if (command[0] == RIP_STATUS_COMMAND && take_rip(buffer, bufsize)) {
+        return bufsize;
     }
     (void)tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x20u, 0x00u);
     return -1;

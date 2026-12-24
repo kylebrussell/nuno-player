@@ -243,6 +243,8 @@ static void connect_at(tusb_speed_t speed) {
 
 void setUp(void) {
     memset(s_pipes, 0, sizeof(s_pipes));
+    s_rip = (RipStatus){0};
+    s_rip_news = 0;
     for (size_t i = 0; i < sizeof(s_card); ++i) s_card[i] = (uint8_t)(i * 7u + (i >> 9));
     s_card_present = true;
     s_card_fails = false;
@@ -448,6 +450,79 @@ static void test_eject_prevents_a_pending_share(void) {
     TEST_ASSERT_EQUAL(1, write10(1, 1, data));
 }
 
+/* What the disc dock tells about the CD that it is copying. */
+static int tell(const void *data, uint32_t size) { return scsi((uint8_t[6]){ RIP_STATUS_COMMAND }, 6, NULL, data, size); }
+
+static void test_hears_from_the_disc_dock(void) {
+    RipStatus sent = { .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_COPYING, .track = 3,
+                       .tracks = 12, .permille = 250, .seconds_left = 400, .album = "Album", .artist = "Artist", .title = "Song" };
+    RipStatus got = {0};
+    uint32_t seen = 0;
+    connect_at(TUSB_SPEED_HIGH);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(0, tell(&sent, sizeof(sent))); /* also without a card */
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL_MEMORY(&sent, &got, sizeof(sent));
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* no news */
+
+    /* Text without an end, and more than all of it. */
+    RipStatus wild = sent;
+    memset(wild.album, 'a', sizeof(wild.album));
+    memset(wild.message, 'm', sizeof(wild.message));
+    wild.permille = 65000;
+    TEST_ASSERT_EQUAL(0, tell(&wild, sizeof(wild)));
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(sizeof(got.album) - 1u, strlen(got.album));
+    TEST_ASSERT_EQUAL(sizeof(got.message) - 1u, strlen(got.message));
+    TEST_ASSERT_EQUAL(1000, got.permille);
+
+    /* Not from a dock that we know. */
+    RipStatus other[4] = { sent, sent, sent, sent };
+    other[0].magic ^= 1u, other[1].version++, other[2].stage = 99;
+    for (int i = 0; i < 3; i++) TEST_ASSERT_EQUAL(1, tell(&other[i], sizeof(sent)));
+    TEST_ASSERT_EQUAL(1, tell(&sent, 100));
+    TEST_ASSERT_EQUAL(1, tell(other, 2u * sizeof(sent)));
+    TEST_ASSERT_EQUAL(1, scsi((uint8_t[6]){ RIP_STATUS_COMMAND }, 6, NULL, NULL, 0));
+    TEST_ASSERT_EQUAL(SCSI_SENSE_ILLEGAL_REQUEST, sense(NULL));
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen));
+
+    uint8_t sector[SECTOR_SIZE]; /* and it is still a drive */
+    TEST_ASSERT_EQUAL(0, write10(5, 1, &sent));
+    TEST_ASSERT_EQUAL(0, read10(5, 1, sector));
+    TEST_ASSERT_EQUAL_MEMORY(&sent, sector, sizeof(sector));
+}
+
+static void test_a_new_computer_clears_the_dock_result(void) {
+    RipStatus sent = { .magic = RIP_STATUS_MAGIC, .version = RIP_STATUS_VERSION, .stage = RIP_STAGE_FINISHING };
+    RipStatus got;
+    uint32_t seen = 0;
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_EQUAL(0, tell(&sent, sizeof(sent)));
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(RIP_STAGE_FINISHING, got.stage);
+
+    TEST_ASSERT_EQUAL(0, eject());
+    sent.stage = RIP_STAGE_DONE; /* the dock waits for the eject to succeed */
+    TEST_ASSERT_EQUAL(0, tell(&sent, sizeof(sent)));
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(RIP_STAGE_DONE, got.stage);
+    connect_at(TUSB_SPEED_HIGH);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* a bus reset after eject keeps the result */
+    UsbDrive_SetCable(false);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* leave the result up when lifted off */
+    UsbDrive_SetCable(true);
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen)); /* a charger is fine too */
+
+    connect_at(TUSB_SPEED_HIGH);
+    UsbDrive_ShareCard(true);
+    TEST_ASSERT_EQUAL(0, ready());
+    TEST_ASSERT_TRUE(UsbDrive_GetRip(&got, &seen));
+    TEST_ASSERT_EQUAL(RIP_STAGE_IDLE, got.stage); /* show the computer's eject warning */
+    TEST_ASSERT_FALSE(UsbDrive_GetRip(&got, &seen));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_describes_itself);
@@ -461,5 +536,7 @@ int main(void) {
     RUN_TEST(test_past_errors_do_not_block_eject);
     RUN_TEST(test_eject_blocks_writes_before_the_app_polls);
     RUN_TEST(test_eject_prevents_a_pending_share);
+    RUN_TEST(test_hears_from_the_disc_dock);
+    RUN_TEST(test_a_new_computer_clears_the_dock_result);
     return UNITY_END();
 }

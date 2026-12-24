@@ -1,0 +1,90 @@
+partdown 2
+part "Base" {
+  material "PETG"
+  color "#d3d6d8"
+  made by print(walls: 3, infill: 20)
+  or made by print(process: "SLS"), material "PA12"
+
+  param drive_h: length = 9.5 in 9.5..12.7 "Height of the CD drive"
+  param width: length = 140 "Width"
+  param depth: length = 166 "Depth"
+  param wall: length = 2.4 "Wall thickness"
+  param snug: length = 0.6 in 0.3..1.5 "Gap beside the drive"
+  let lift = drive_h - 9.5
+  let seam = 14.4 + lift
+  // Slots line up with the drive's screws, so a screwdriver reaches them from behind.
+  let vents = row(from: [-46.05, 7.4], to: [43.55, 7.4], count: 15)
+
+  // why: the front corners stay small, or the drive's straight bezel would stick out of them.
+  sketch plan on xy { outline = rect(width, depth, center: [0, depth / 2], corner: [8, 8, 18, 18]) }
+  // The tray that everything sits in.
+  tub = extrude(plan, seam)
+  foot_edge = chamfer(edges(tub.bottom, tub.sides), 1.2)
+  hollow = shell(open: tub.top, wall: wall)
+
+  // The drive's own bezel fills this opening.
+  sketch mouth_plan on xy(seam) { opening = rect(130, 6.5 + 10, center: [0, -10 + 16.5 / 2]) }
+  mouth = cut(mouth_plan, depth: seam - 2)
+
+  // A thin lip lines the top shell up all round.
+  sketch lip_plan on xy(seam) {
+    outer = offset(rect(width, depth, center: [0, depth / 2], corner: [8, 8, 18, 18]), -1.3)
+    inner = offset(rect(width, depth, center: [0, depth / 2], corner: [8, 8, 18, 18]), -2.4)
+    front_gap = rect(200, 20, center: [0, 0])
+    plug_gap = rect(17, 10, center: [32, depth])
+    ring = outer - inner - front_gap - plug_gap
+  }
+  lip = extrude(lip_plan, 1.95)
+
+  // Four low pads carry the drive.
+  sketch pad_plan on xy(1) { pads = repeat(rect(16, 12, corner: 2), at: [[-50, 20], [50, 20], [-50, 118], [50, 118]]) }
+  pads = extrude(pad_plan, 2.2)
+
+  // Ribs guide the drive's sides.
+  sketch guide_plan on xy(1) { guides = repeat(rect(68.2 - 64 - snug, 8, center: [(68.2 + 64 + snug) / 2, 0]), at: [[0, 38], [0, 72], [0, 122]]) }
+  guides = extrude(guide_plan, 10)
+  more_guides = mirror(guides, across: yz)
+
+  // The bracket that the drive is screwed to from behind.
+  sketch bracket_plan on xy(1) { bracket = rect(58, 3.2, center: [11, 134.3]) }
+  bracket = extrude(bracket_plan, 11)
+  // why: tall slots, so that both drive heights fit: their rear holes sit 3.2 and 5.7 mm up.
+  sketch slot_plan on bracket.back { slots = repeat(slot(from: [0, 5.9], to: [0, 9.3], width: 2.5), at: [[11.4, 0], [-1.1, 0], [-33.4, 0]]) }
+  screw_slots = cut(slot_plan, depth: 4)
+  brace_a = rib([[136, 9], [142.5, 2]], on: yz(-16.8), thickness: 2.4)
+  brace_b = rib([[136, 9], [142.5, 2]], on: yz(17), thickness: 2.4)
+  brace_c = rib([[136, 9], [142.5, 2]], on: yz(38.8), thickness: 2.4)
+
+  // Two posts take the screws that close the case.
+  sketch post_plan on xy(1) { posts = circle(d: 10, center: [-58.7, 156.6]) + circle(d: 10, center: [58.7, 156.6]) }
+  // The top shell stands on these posts and on the lip, which leaves a fine shadow line between the halves.
+  posts = extrude(post_plan, seam - 0.5)
+  close_screws = hole(tub.bottom, at: [[-58.7, -156.6], [58.7, -156.6]], d: 3.4, counterbore_d: 6.6, counterbore_depth: 9 + lift)
+
+  // The top shell's tongues click in here.
+  sketch catch_plan on xy(8.7 + lift) {
+    front = rect(2.6, 22, center: [67.5, 20]) + rect(2.6, 22, center: [-67.5, 20])
+    middle = rect(2.6, 34, center: [67.5, 97]) + rect(2.6, 34, center: [-67.5, 97])
+  }
+  catches = cut(catch_plan, depth: 2.8)
+
+  // Air slots, and the way in for the screwdriver.
+  sketch vent_plan on tub.back { slots = repeat(slot(from: [0, -1.7], to: [0, 1.7], width: 5.1), at: vents) }
+  vents_back = cut(vent_plan, depth: 4)
+
+  // Shallow seats for four stick-on feet.
+  foot_seats = hole(tub.bottom, at: [[-56, -9], [56, -9], [-47, -158], [47, -158]], d: 12.8, depth: 0.8)
+
+  // Where the drive's screws bear on the bracket.
+  let screw_z = 3.2 + [3.2, 5.7][round((drive_h - 9.5) / 3.2)]
+  frame drive_screw_1 = place(origin: [-11.4, 135.9, screw_z], z: [0, 1, 0])
+  frame drive_screw_2 = place(origin: [1.1, 135.9, screw_z], z: [0, 1, 0])
+  frame drive_screw_3 = place(origin: [33.4, 135.9, screw_z], z: [0, 1, 0])
+  frame close_left = place(origin: [-58.7, 156.6, 9 + lift], z: [0, 0, -1])
+  frame close_right = place(origin: [58.7, 156.6, 9 + lift], z: [0, 0, -1])
+  frame origin = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame top_seat = place(origin: [0, 0, lift], z: [0, 0, 1])
+  frame drive_seat = place(origin: [0, 0, 3.2], z: [0, 0, 1])
+  frame feet = axis(foot_seats, at: tub.bottom)
+  frame print_bed = place(tub.bottom, at: [0, -83])
+}

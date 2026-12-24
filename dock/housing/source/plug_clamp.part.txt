@@ -1,0 +1,21 @@
+partdown 2
+part "Plug clamp" {
+  material "PETG"
+  color "#e4e6e7"
+  made by print(walls: 4, infill: 100)
+  // Drawn leaning with the player: z runs up along it, -y to its front, and the origin is where the plug meets its lower edge.
+  param board_t: length = 0.8 "Thickness of the plug board"
+  param thick: length = 3.2 in 2.8..3.6 "Thickness"
+  sketch plan on xz(board_t / 2) { bar = rect(20.9, 9, center: [0, -7.4], corner: 1.5) }
+  bar = extrude(plan, thick)
+  // Clears the parts on the plug board.
+  sketch relief_plan on bar.back { relief = rect(7.6, 12, center: [0, -7.4]) }
+  relief = cut(relief_plan, depth: 1.6)
+  screw_holes = hole(bar.front, at: [[-7.25, -7.3], [7.25, -7.3]], d: 2.3)
+  // Two M2 nuts press in here.
+  sketch nut_plan on bar.front { nuts = repeat(polygon([[2.05, 1.18], [0, 2.37], [-2.05, 1.18], [-2.05, -1.18], [0, -2.37], [2.05, -1.18]]), at: [[-7.25, -7.3], [7.25, -7.3]]) }
+  nut_seats = cut(nut_plan, depth: 1.7)
+  frame nuts = axis(screw_holes, at: bar.front)
+  frame seat = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame print_bed = place(bar.back, at: [0, -7.4])
+}
