@@ -124,11 +124,15 @@ static bool put_line(const DockFiles *files, DockFile *file, const char *format,
 
 static const char *const SOURCES[] = { "none", "cd-text", "database", "user" };
 
-static bool track_path(const Ripper *ripper, unsigned index, char path[PATH_ROOM]) {
+static bool path_in(const char *folder, const Album *album, const Toc *toc, unsigned index, char path[PATH_ROOM]) {
     char name[PATH_ROOM];
-    Album_FileName(&ripper->album, &ripper->toc, index, name);
-    int n = snprintf(path, PATH_ROOM, "%s/%s", ripper->folder, name);
+    Album_FileName(album, toc, index, name);
+    int n = snprintf(path, PATH_ROOM, "%s/%s", folder, name);
     return n > 0 && n < (int)PATH_ROOM;
+}
+
+static bool track_path(const Ripper *ripper, unsigned index, char path[PATH_ROOM]) {
+    return path_in(ripper->folder, &ripper->album, &ripper->toc, index, path);
 }
 
 static bool in_folder(const char *path, const char *folder) {
@@ -239,6 +243,8 @@ static bool write_log(Ripper *ripper, bool complete) {
         char target[PATH_ROOM];
         if (next < toc->count) {
             ok = track_path(ripper, next, target) && put_line(files, file, "pending %u file %s", toc->track[next].number, target);
+            /* So if a file turns up there without a record from prepare_install, it isn't ours. */
+            if (ok && files->identify(files->context, target, NULL) == FILE_MISSING) ok = put_line(files, file, "install none");
         }
     }
     for (unsigned i = 0; i < toc->count && ok; i++) {
@@ -511,7 +517,9 @@ static bool recover_install(Ripper *ripper, const RippedTrack *ready, uint64_t i
             ripper->leaving.number = number;
             strcpy(ripper->leaving.path, old->path);
         }
+        bool kept = old->unread;
         *old = *ready;
+        old->unread = kept;
     } else {
         /* Older logs have no measurements for a pending file. Keep it
          * available if reading the disc again fails. An original at the
@@ -523,6 +531,47 @@ static bool recover_install(Ripper *ripper, const RippedTrack *ready, uint64_t i
         }
     }
     ripper->before.ahead = true;
+    return true;
+}
+
+/* While a copy is stopped, somebody can put the same album there themselves, from another player
+ * say. Then the folder has every song, and one that can't be ours, as at most the pending song is
+ * ahead of the log. That folder is theirs from now on, with all it has under the album's names. An
+ * old song of ours that has another name, or is elsewhere, still makes way for its new copy. */
+static bool leave_album_to_them(Ripper *ripper, bool pending_may_be_ours, bool *ok) {
+    const DockFiles *files = &ripper->host->files;
+    const Album *names = ripper->replacing ? &ripper->before.target : &ripper->before.album;
+    const char *folder = ripper->replacing ? ripper->before.into : ripper->folder;
+    bool leave[TOC_MAX_TRACKS] = { false }, theirs = false;
+    for (unsigned i = 0; i < ripper->toc.count; i++) {
+        const RippedTrack *track = &ripper->track[i];
+        unsigned number = ripper->toc.track[i].number;
+        if (ripper->toc.track[i].data) continue;
+        leave[i] = track->done && !track->unread && in_folder(track->path, folder);
+        if (leave[i]) continue;
+        char path[PATH_ROOM];
+        if (!path_in(folder, names, &ripper->toc, i, path) || !logged_track(ripper, path, number, ok)) return false;
+        if (track->earlier) {
+            FileRelation relation = strcmp(track->path, path) == 0 ? FILES_SAME : files->compare(files->context, track->path, path);
+            *ok = relation != FILES_UNKNOWN;
+            if (!*ok) return false;
+            leave[i] = relation == FILES_SAME;
+        }
+        theirs = theirs || (!leave[i] && !(pending_may_be_ours && number == ripper->before.pending));
+    }
+    if (!theirs) return false;
+    for (unsigned i = 0; i < ripper->toc.count; i++) {
+        if (leave[i]) memset(&ripper->track[i], 0, sizeof(ripper->track[i]));
+    }
+    if (ripper->leaving.path[0]) { /* we still have that one, and need it again */
+        RippedTrack *track = &ripper->track[ripper->leaving.number - ripper->toc.first];
+        if (logged_track(ripper, ripper->leaving.path, ripper->leaving.number, ok)) {
+            track->earlier = true;
+            strcpy(track->path, ripper->leaving.path);
+        }
+        ripper->leaving.path[0] = '\0';
+    }
+    if (!ripper->replacing) ripper->before.folder[0] = '\0';
     return true;
 }
 
@@ -541,7 +590,7 @@ static LogState read_log(Ripper *ripper, bool again) {
     RippedTrack ready = {0};
     uint64_t id = 0;
     unsigned listed = 0;
-    bool complete = false, all_there = true, ok = true;
+    bool complete = false, all_there = true, ok = true, not_yet = false, theirs = false;
     for (char *line; ok && (line = next_line(files)) != NULL;) {
         unsigned number, sectors, crc, v1, v2, peak, blocks, reread, doubtful, lost, first, count, high, low;
         int loud, name = 0;
@@ -595,6 +644,8 @@ static LogState read_log(Ripper *ripper, bool again) {
                 ripper->track[i].earlier = true;
                 strcpy(ripper->track[i].path, line + name);
             }
+        } else if (strcmp(line, "install none") == 0) {
+            not_yet = true;
         } else if (ready.done && sscanf(line, "install %x %x", &high, &low) == 2) {
             id = (uint64_t)high << 32 | low;
         } else if (sscanf(line, "spot %u %u %u", &number, &first, &count) == 3 ||
@@ -642,6 +693,14 @@ static LogState read_log(Ripper *ripper, bool again) {
     if (saved->artist[0]) strcpy(ripper->status.artist, saved->artist);
     if (saved->title[0]) strcpy(ripper->status.album, saved->title);
     strcpy(ripper->before.folder, ripper->folder);
+    not_yet = not_yet && !id;
+    if (ripper->before.pending) {
+        /* Older logs don't say whether the pending song was installed, so it may be ours. */
+        uint64_t there = 0;
+        if (id && files->identify(files->context, ripper->before.destination, &there) == FILE_UNKNOWN) return LOG_FAILED;
+        theirs = leave_album_to_them(ripper, !not_yet && there == id, &ok);
+        if (!ok) return LOG_FAILED;
+    }
     bool some_there = false, known = true;
     for (unsigned i = 0; i < ripper->toc.count; i++) {
         some_there = some_there || ripper->track[i].earlier;
@@ -650,10 +709,10 @@ static LogState read_log(Ripper *ripper, bool again) {
     }
     ripper->before.finished = complete && known;
     if (ripper->before.pending) {
-        if (!recover_install(ripper, ready.done ? &ready : NULL, id)) return LOG_FAILED;
-        if (!ripper->before.ahead && (ripper->replacing || !some_there)) {
-            /* It was cut short before its first song was saved. Start over: the names may be
-             * better by now, and another disc may have taken the folder. */
+        if (!theirs && !not_yet && !recover_install(ripper, ready.done ? &ready : NULL, id)) return LOG_FAILED;
+        if (theirs || (!ripper->before.ahead && (ripper->replacing || !some_there))) {
+            /* It was cut short before its first song was saved, or that album is somebody else's now.
+             * Start over: the names may be better, and the folder may be taken. */
             char *folder = ripper->replacing ? ripper->before.into : ripper->folder;
             remove_if_empty(files, folder);
             folder[0] = '\0';
@@ -1074,9 +1133,14 @@ static bool bring_along(Ripper *ripper, unsigned index) {
         files->remove(files->context, PART_FILE);
         return false;
     }
-    if (!files->rename(files->context, PART_FILE, target, exists)) return false; /* the next copy settles it */
     strcpy(old, track->path);
     strcpy(track->path, target);
+    bool installing = prepare_install(ripper, index);
+    if (!installing || !files->rename(files->context, PART_FILE, target, exists)) {
+        if (!installing) files->remove(files->context, PART_FILE); /* else the next copy settles it */
+        strcpy(track->path, old);
+        return false;
+    }
     ripper->leaving.number = number;
     strcpy(ripper->leaving.path, old);
     if (!write_log(ripper, false)) return false;
@@ -1228,7 +1292,9 @@ static RipResult run(Ripper *ripper, bool again) {
         const RippedTrack *track = &ripper->track[i];
         ripper->status.unread += track->unread;
         got_some = got_some || (track->done && !track->unread);
-        kept_some = kept_some || (track->done && track->unread);
+        /* If that folder is somebody else's now, there is no old album to go back to. The log stays
+         * unfinished, and the next copy goes on. */
+        kept_some = kept_some || (track->done && track->unread && (ripper->replacing || in_folder(track->path, ripper->before.folder)));
     }
     if (!got_some) { /* not one song, so all is as it was */
         remove_if_empty(&host->files, ripper->folder);

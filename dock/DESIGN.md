@@ -162,6 +162,8 @@ An unfinished log also records where to resume.
   inode in the simulator. That distinguishes the new song from an original with the same path
   and tags. If the card disconnects after the rename, the dock can recover the measurements
   without reading that song from the CD again. The next log update replaces these lines.
+- `install none` follows a `pending` line when there was no file at F yet. If one is there later and the
+  log has no real `install` line, it isn't from the dock, so the dock doesn't replace it.
 - `moved N file F` means song N is safe at its new location. The dock checks that F is a separate
   copy of that song before removing it. If the original is read-only, the dock stops and retries
   on the next insertion. Folder cleanup removes only empty directories.
@@ -185,6 +187,13 @@ the drive:
 A damaged log doesn't lock its disc out. Lines that are too long or make no sense are skipped. If the
 line of a song is lost that way, its file can't be told from somebody else's, so the album stays as it is
 and the disc is copied to a folder of its own.
+
+Somebody can also copy the same album over from another player while a copy is stopped. The dock takes the
+folder for theirs if it has every song of the disc and at least one that can't be from this copy, since only
+the pending song can be ahead of the log. It then leaves the folder alone and copies the disc to one of its
+own. An old song of ours that a forced copy was replacing still goes when its new copy is safe. If only
+some songs were copied over, or only some have the names that the dock would give them, the copy stops until
+the conflict is resolved, unless it had saved none yet.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to
