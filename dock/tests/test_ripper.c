@@ -738,6 +738,88 @@ static void test_somebodys_own_copy_is_left_alone(void) {
     TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
 }
 
+/* Only the first song has reached the new folder when the card goes away.
+ * The next rename would have recorded it in the log. */
+static bool cut_after_first_install(void *context, const char *from, const char *to, bool replace) {
+    if (!rename_until_cut(context, from, to, replace)) return false;
+    if (strcmp(to, "/Music/Someone/New Disc/01 One.flac") == 0) s_cut_before = s_steps + 1u;
+    return true;
+}
+
+static void names_during_cut(const char *album, const char *first) {
+    const char *const titles[] = { first, "Two", "Three", "Four" };
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), album, "Someone", titles, NULL, 4);
+}
+
+static void interrupt_after_first_install(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    names_during_cut("New Disc", "One");
+    s_steps = s_cut_before = 0;
+    s_host.files.rename = cut_after_first_install;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    TEST_ASSERT_TRUE(s_card.broken);
+    s_card.broken = false;
+    s_host.files = PosixFiles(&s_card);
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone/New Disc"));
+    check_track("/Music/Someone/New Disc/01 One.flac", 0);
+}
+
+static void check_blocked_after_first_install(void) {
+    const char *first = "/Music/Someone/New Disc/01 One.flac";
+    uint32_t before = crc_of_file(first);
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(first));
+    TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
+    check_disc("/Music/Someone/Test Disc");
+}
+
+static void finish_after_first_install(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/New Disc"));
+    check_disc("/Music/Someone/New Disc");
+}
+
+/* Song four cannot have got there before the log of song one. Even a copy
+ * of the same song with somebody's own edits belongs to them. */
+static void test_a_later_song_appears_during_the_cut(void) {
+    static const char path[] = "/Music/Someone/New Disc/04 Four.flac";
+    interrupt_after_first_install();
+    run_shell("cd card_unread/Music/Someone && cp 'Test Disc/04 Four.flac' 'New Disc/04 Four.flac'");
+    edit_file(path, "TITLE=Four", "TITLE=Mine");
+    TEST_ASSERT_TRUE(FlacWriter_IsTrack(&s_host.files, path, s_ripper.ids.musicbrainz, 4));
+    uint32_t before = crc_of_file(path);
+    check_blocked_after_first_install();
+    TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(path));
+    TEST_ASSERT_EQUAL(0, unlink("card_unread/Music/Someone/New Disc/04 Four.flac"));
+    finish_after_first_install();
+}
+
+static void test_a_collision_during_the_cut_cannot_split_the_album(void) {
+    char contents[32];
+    interrupt_after_first_install();
+    run_shell("printf original > 'card_unread/Music/Someone/New Disc/02 Two.flac'");
+    check_blocked_after_first_install();
+    slurp("/Music/Someone/New Disc/02 Two.flac", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
+    TEST_ASSERT_EQUAL(0, unlink("card_unread/Music/Someone/New Disc/02 Two.flac"));
+    finish_after_first_install();
+}
+
+static void test_new_names_during_the_cut_cannot_strand_the_first_song(void) {
+    interrupt_after_first_install();
+    names_during_cut("Other Disc", "Uno");
+    finish_after_first_install();
+    TEST_ASSERT_EQUAL_STRING("New Disc", s_last.album);
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+}
+
+static void test_an_older_into_record_can_resume_the_first_song(void) {
+    interrupt_after_first_install();
+    run_shell("sed -i.old -E '/^(pending|target) /d' card_unread/.nuno/rips/*.txt");
+    finish_after_first_install();
+}
+
 /* A song that cannot be read again has to move to the album's new folder, but something
  * else has turned up there. */
 static void test_a_kept_song_does_not_replace_a_strangers_file(void) {
@@ -1059,6 +1141,10 @@ int main(int count, char **arguments) {
         RUN_TEST(test_old_folders_that_are_now_files_survive_cleanup);
         RUN_TEST(test_a_retained_song_can_finish_moving_after_a_card_error);
         RUN_TEST(test_somebodys_own_copy_is_left_alone);
+        RUN_TEST(test_a_later_song_appears_during_the_cut);
+        RUN_TEST(test_a_collision_during_the_cut_cannot_split_the_album);
+        RUN_TEST(test_new_names_during_the_cut_cannot_strand_the_first_song);
+        RUN_TEST(test_an_older_into_record_can_resume_the_first_song);
         RUN_TEST(test_a_kept_song_does_not_replace_a_strangers_file);
         RUN_TEST(test_a_file_left_behind_must_be_the_song);
         RUN_TEST(test_legacy_previous_paths_are_verified_and_retired);

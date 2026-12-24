@@ -89,13 +89,13 @@ static bool rename_file(void *context, const char *from, const char *to, bool re
     return !card->broken && (replace || (lstat(b, &info) != 0 && errno == ENOENT)) && rename(a, b) == 0;
 }
 
-static bool distinct(void *context, const char *a, const char *b) {
+static FileRelation compare(void *context, const char *a, const char *b) {
     char full[2][2048];
     struct stat info[2];
     place(context, a, full[0]);
     place(context, b, full[1]);
-    return stat(full[0], &info[0]) == 0 && stat(full[1], &info[1]) == 0 &&
-           (info[0].st_ino != info[1].st_ino || info[0].st_dev != info[1].st_dev);
+    if (stat(full[0], &info[0]) != 0 || stat(full[1], &info[1]) != 0) return FILES_UNKNOWN;
+    return info[0].st_ino == info[1].st_ino && info[0].st_dev == info[1].st_dev ? FILES_SAME : FILES_DISTINCT;
 }
 
 static void remove_file(void *context, const char *path) {
@@ -119,6 +119,6 @@ DockFiles PosixFiles(PosixCard *card) {
     return (DockFiles){
         .context = card, .open = open_file, .read = read_file, .write = write_file, .seek = seek_file, .size = size_of,
         .sync = sync_file, .close = close_file, .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file,
-        .distinct = distinct, .remove = remove_file, .remove_folder = remove_folder, .free_bytes = free_bytes,
+        .compare = compare, .remove = remove_file, .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
 }

@@ -278,12 +278,12 @@ static void test_which_names_are_one_file(void) {
             TEST_ASSERT_TRUE(files.write(file, "same", 4));
             TEST_ASSERT_TRUE(files.close(file));
         }
-        TEST_ASSERT_TRUE(files.distinct(files.context, paths[0], paths[1]));
-        TEST_ASSERT_FALSE(files.distinct(files.context, paths[1], paths[1]));
-        TEST_ASSERT_FALSE(files.distinct(files.context, paths[1], "/02 TWO.flac"));
-        TEST_ASSERT_FALSE(files.distinct(files.context, paths[0], "/01 \xC3\xA9T\xC3\x89.FLAC"));
-        TEST_ASSERT_FALSE(files.distinct(files.context, paths[0], "/03 Three.flac"));
-        TEST_ASSERT_FALSE(files.distinct(files.context, "/03 Three.flac", paths[0]));
+        TEST_ASSERT_EQUAL(FILES_DISTINCT, files.compare(files.context, paths[0], paths[1]));
+        TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[1], paths[1]));
+        TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[1], "/02 TWO.flac"));
+        TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[0], "/01 \xC3\xA9T\xC3\x89.FLAC"));
+        TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(files.context, paths[0], "/03 Three.flac"));
+        TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(files.context, "/03 Three.flac", paths[0]));
 
         /* The old album folder can be a regular file by the time cleanup resumes. */
         TEST_ASSERT_TRUE(files.make_folder(files.context, "/Music"));
