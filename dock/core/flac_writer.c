@@ -1,5 +1,6 @@
 #include "flac_writer.h"
 
+#include "checksum.h"
 #include "FLAC/metadata.h"
 
 #include <stdlib.h>
@@ -147,6 +148,85 @@ static uint32_t le32(const uint8_t *p) {
 static bool read_exact(const DockFiles *files, DockFile *file, void *data, size_t size) {
     size_t got;
     return files->read(file, data, size, &got) && got == size;
+}
+
+/* The vendor and each tag have a four-byte length. Keep the length and
+ * name even for the two values the dock fills in at the end of a disc. */
+static bool crc_field(const DockFiles *files, DockFile *file, uint32_t *left, bool tag, FlacMetadataCrc *crc) {
+    uint8_t length[4];
+    if (*left < 4u || !read_exact(files, file, length, 4u)) return false;
+    uint32_t size = le32(length);
+    if (size > *left - 4u) return false;
+    *left -= 4u + size;
+    crc->fixed = Crc32(crc->fixed, length, 4u);
+    uint32_t *value = &crc->fixed;
+    for (uint32_t at = 0; at < size;) {
+        char part[128];
+        size_t n = size - at < sizeof(part) ? size - at : sizeof(part);
+        if (!read_exact(files, file, part, n)) return false;
+        const size_t key = sizeof("REPLAYGAIN_ALBUM_GAIN=") - 1u;
+        size_t skip = 0;
+        if (tag && !at && n >= key) {
+            if (!strncasecmp(part, "REPLAYGAIN_ALBUM_GAIN=", key)) value = &crc->gain;
+            if (!strncasecmp(part, "REPLAYGAIN_ALBUM_PEAK=", key)) value = &crc->peak;
+            if (value != &crc->fixed) {
+                crc->fixed = Crc32(crc->fixed, part, key);
+                skip = key;
+            }
+        }
+        *value = Crc32(*value, part + skip, n - skip);
+        at += n;
+    }
+    return true;
+}
+
+static bool metadata_crc(const DockFiles *files, DockFile *file, FlacMetadataCrc *crc) {
+    uint8_t head[4], length[8];
+    if (!read_exact(files, file, head, 4u) || memcmp(head, "fLaC", 4u)) return false;
+    uint64_t end = files->size(file);
+    for (unsigned i = 0; i < 8u; i++) length[i] = (uint8_t)(end >> (8u * i));
+    crc->fixed = Crc32(0, length, sizeof(length));
+    bool comments = false;
+    for (uint64_t at = 4u; at + 4u <= end;) {
+        if (!read_exact(files, file, head, 4u)) return false;
+        bool last = (head[0] & 0x80u) != 0u;
+        uint8_t type = head[0] & 0x7Fu;
+        uint32_t bytes = (uint32_t)head[1] << 16 | (uint32_t)head[2] << 8 | head[3];
+        uint64_t next = at + 4u + bytes;
+        if (next >= end || type == 127u) return false;
+        if (at == 4u) {
+            uint8_t info[FLAC__STREAM_METADATA_STREAMINFO_LENGTH];
+            if (type != FLAC__METADATA_TYPE_STREAMINFO || bytes != sizeof(info) ||
+                !read_exact(files, file, info, bytes)) return false;
+            crc->fixed = Crc32(crc->fixed, info, bytes);
+        } else if (type == FLAC__METADATA_TYPE_VORBIS_COMMENT) {
+            uint8_t count[4];
+            if (comments || !crc_field(files, file, &bytes, false, crc) ||
+                bytes < 4u || !read_exact(files, file, count, 4u)) return false;
+            comments = true;
+            bytes -= 4u;
+            crc->fixed = Crc32(crc->fixed, count, 4u);
+            for (uint32_t n = le32(count); n; n--) {
+                if (!crc_field(files, file, &bytes, true, crc)) return false;
+            }
+            if (bytes) return false;
+        } else if (type == FLAC__METADATA_TYPE_STREAMINFO || (!last && !files->seek(file, next))) {
+            return false;
+        }
+        if (last) return true;
+        at = next;
+    }
+    return false;
+}
+
+bool FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc) {
+    DockFile *file = files->open(files->context, path, false);
+    if (!file) return false;
+    FlacMetadataCrc sum = {0};
+    bool ok = metadata_crc(files, file, &sum);
+    if (!files->close(file) || !ok) return false;
+    *crc = sum;
+    return true;
 }
 
 /* A zero offset means no such tag. False means the card could not be read. */
@@ -350,7 +430,7 @@ TagResult FlacWriter_PatchTag(const DockFiles *files, const char *path, const ch
     uint64_t found;
     bool ok = find_tag(files, file, name, before, &found);
     bool fits = ok && found && strlen(before) == strlen(value);
-    if (fits) ok = files->seek(file, found) && files->write(file, value, strlen(value));
+    if (fits && strcmp(before, value) != 0) ok = files->seek(file, found) && files->write(file, value, strlen(value));
     ok = files->close(file) && ok;
     return !ok ? TAG_FAILED : fits ? TAG_CHANGED : TAG_ABSENT;
 }
