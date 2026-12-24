@@ -595,6 +595,28 @@ static void protect_song_two(void *context, const char *path) {
     }
 }
 
+static void test_a_fresh_song_waits_for_its_original_to_be_removed(void) {
+    static const char *const titles[] = { "One", "Two", "Three", "Four" };
+    char log[8192];
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "New Disc", "Someone", titles, NULL, 4);
+    s_host.files.remove = protect_song_two;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false)); /* still read-only */
+    read_log_of_disc(log);
+    TEST_ASSERT_NOT_NULL(strstr(log, "\nmoved 2 file /Music/Someone/Test Disc/02 Two.flac\n"));
+    TEST_ASSERT_NULL(strstr(log, "\ncomplete\n"));
+    check_track("/Music/Someone/Test Disc/02 Two.flac", 1);
+    check_track("/Music/Someone/New Disc/02 Two.flac", 1);
+    s_host.files = PosixFiles(&s_card);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    check_disc("/Music/Someone/New Disc");
+    read_log_of_disc(log);
+    TEST_ASSERT_NULL(strstr(log, "\nmoved "));
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+}
+
 static void test_a_retained_song_can_finish_moving_after_a_card_error(void) {
     static const char *const titles[] = { "One", "Two", "Three", "Four" };
     TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
@@ -623,6 +645,30 @@ static bool rename_until_cut(void *context, const char *from, const char *to, bo
 static void remove_until_cut(void *context, const char *path) {
     if (step()) PosixFiles(&s_card).remove(context, path);
 }
+static void remove_folder_until_cut(void *context, const char *path) {
+    if (step()) PosixFiles(&s_card).remove_folder(context, path);
+}
+
+static void test_old_folders_that_are_now_files_survive_cleanup(void) {
+    static const char *const titles[] = { "One", "Two", "Three", "Four" };
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "New Disc", "Someone", titles, NULL, 4);
+    s_steps = 0;
+    s_cut_before = 4; /* the log says "moved 1", but the old copy is still there */
+    s_host.files.rename = rename_until_cut;
+    s_host.files.remove = remove_until_cut;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    s_card.broken = false;
+    s_host.files = PosixFiles(&s_card);
+    char log[8192], contents[32];
+    read_log_of_disc(log);
+    TEST_ASSERT_NOT_NULL(strstr(log, "\nmoved 1 file /Music/Someone/Test Disc/01 One.flac\n"));
+    run_shell("cd card_unread && mv 'Music/Someone/Test Disc' backup && printf unrelated > 'Music/Someone/Test Disc'");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    slurp("/Music/Someone/Test Disc", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("unrelated", contents);
+    check_disc("/Music/Someone/New Disc");
+}
 
 /* Wherever a forced copy with new names is cut short, no song is lost, and once it has
  * gone on, each is there once and all in one folder. */
@@ -646,6 +692,7 @@ static void cut_short_anywhere(bool all_readable) {
         s_steps = 0;
         s_host.files.rename = rename_until_cut;
         s_host.files.remove = remove_until_cut;
+        s_host.files.remove_folder = remove_folder_until_cut;
         RipResult result = rip(true);
         if (!s_card.broken) {
             TEST_ASSERT_EQUAL(expected, result);
@@ -1008,6 +1055,8 @@ int main(int count, char **arguments) {
         RUN_TEST(test_which_songs_are_missing);
         RUN_TEST(test_a_drive_that_falls_silent);
         RUN_TEST(test_a_restart_remembers_a_song_kept_from_before);
+        RUN_TEST(test_a_fresh_song_waits_for_its_original_to_be_removed);
+        RUN_TEST(test_old_folders_that_are_now_files_survive_cleanup);
         RUN_TEST(test_a_retained_song_can_finish_moving_after_a_card_error);
         RUN_TEST(test_somebodys_own_copy_is_left_alone);
         RUN_TEST(test_a_kept_song_does_not_replace_a_strangers_file);

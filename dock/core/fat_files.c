@@ -135,6 +135,14 @@ static void remove_file(void *context, const char *path) {
     (void)f_unlink(path);
 }
 
+static void remove_folder(void *context, const char *path) {
+    (void)context;
+    FILINFO info;
+    if (f_stat(path, &info) == FR_OK && (info.fattrib & AM_DIR)) {
+        (void)f_unlink(path); /* FatFs refuses a nonempty directory */
+    }
+}
+
 static uint64_t free_bytes(void *context) {
     (void)context;
     DWORD clusters = 0;
@@ -158,7 +166,7 @@ bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
         .open = open_file, .read = read_file, .write = write_file, .sync = sync_file,
         .seek = seek_file, .size = size_of, .close = close_file,
         .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .distinct = distinct, .remove = remove_file,
-        .free_bytes = free_bytes,
+        .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
     return true;
 }

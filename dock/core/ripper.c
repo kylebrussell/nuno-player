@@ -513,7 +513,7 @@ static void remove_if_empty(const DockFiles *files, const char *folder) {
     char path[PATH_ROOM];
     snprintf(path, sizeof(path), "%s", folder);
     for (unsigned level = 0; level < 2u && strncmp(path, "/Music/", 7u) == 0; level++) {
-        files->remove(files->context, path);
+        files->remove_folder(files->context, path);
         *strrchr(path, '/') = '\0';
     }
 }
@@ -528,23 +528,22 @@ static bool leave_behind(Ripper *ripper) {
         return true;
     }
     const RippedTrack *track = &ripper->track[ripper->leaving.number - ripper->toc.first];
-    bool ours = track->done && files->distinct(files->context, old, track->path) &&
-                FlacWriter_IsTrack(files, old, ripper->ids.musicbrainz, ripper->leaving.number);
-    if (ours) {
+    if (track->done && files->distinct(files->context, old, track->path) &&
+        FlacWriter_IsTrack(files, old, ripper->ids.musicbrainz, ripper->leaving.number)) {
         files->remove(files->context, old);
-        ours = files->exists(files->context, old);
-    }
-    if (!ours) {
-        char folder[PATH_ROOM];
-        strcpy(folder, old);
-        char *end = strrchr(folder, '/');
-        if (end) {
-            *end = '\0';
-            remove_if_empty(files, folder);
+        if (files->exists(files->context, old)) {
+            return false; /* keep "moved" until this succeeds */
         }
     }
+    char folder[PATH_ROOM];
+    strcpy(folder, old);
+    char *end = strrchr(folder, '/');
+    if (end) {
+        *end = '\0';
+        remove_if_empty(files, folder);
+    }
     ripper->leaving.path[0] = '\0';
-    return !ours || !track->unread;
+    return true;
 }
 
 /* Unreadable means just this song if the reader calls it dead, and otherwise that the
@@ -619,10 +618,8 @@ static RipResult rip_track(Ripper *ripper, unsigned index) {
                 strcpy(ripper->leaving.path, before.path);
             }
         }
-        if (!track->done || !write_log(ripper, false)) {
+        if (!track->done || !write_log(ripper, false) || !leave_behind(ripper)) {
             result = why_card_failed(ripper);
-        } else {
-            (void)leave_behind(ripper);
         }
     }
     if (!track->done) {
@@ -749,6 +746,7 @@ static bool bring_along(Ripper *ripper, unsigned index) {
         /* A read-only original must not silently leave two albums. Keep the
          * unfinished log pointing at it so the move can be retried. */
         strcpy(track->path, old);
+        ripper->leaving.path[0] = '\0';
         if (write_log(ripper, false)) files->remove(files->context, target);
         return false;
     }

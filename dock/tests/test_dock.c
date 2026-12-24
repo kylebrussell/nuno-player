@@ -284,6 +284,21 @@ static void test_which_names_are_one_file(void) {
         TEST_ASSERT_FALSE(files.distinct(files.context, paths[0], "/01 \xC3\xA9T\xC3\x89.FLAC"));
         TEST_ASSERT_FALSE(files.distinct(files.context, paths[0], "/03 Three.flac"));
         TEST_ASSERT_FALSE(files.distinct(files.context, "/03 Three.flac", paths[0]));
+
+        /* The old album folder can be a regular file by the time cleanup resumes. */
+        TEST_ASSERT_TRUE(files.make_folder(files.context, "/Music"));
+        TEST_ASSERT_TRUE(files.make_folder(files.context, "/Music/Band"));
+        const char *album = "/Music/Band/Album";
+        DockFile *file = files.open(files.context, album, true);
+        TEST_ASSERT_NOT_NULL(file);
+        TEST_ASSERT_TRUE(files.write(file, "mine", 4));
+        TEST_ASSERT_TRUE(files.close(file));
+        files.remove_folder(files.context, album);
+        files.remove_folder(files.context, "/Music/Band");
+        TEST_ASSERT_TRUE(files.exists(files.context, album)); /* also protects the nonempty parent */
+        files.remove(files.context, album);
+        files.remove_folder(files.context, "/Music/Band");
+        TEST_ASSERT_FALSE(files.exists(files.context, "/Music/Band"));
         TEST_ASSERT_TRUE(FatFiles_Unmount());
     }
 }

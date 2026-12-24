@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 struct DockFile {
     FILE *stream;
@@ -103,6 +104,12 @@ static void remove_file(void *context, const char *path) {
     (void)remove(full);
 }
 
+static void remove_folder(void *context, const char *path) {
+    char full[2048];
+    place(context, path, full);
+    (void)rmdir(full);
+}
+
 static uint64_t free_bytes(void *context) {
     const PosixCard *card = context;
     return card->free_bytes ? card->free_bytes : UINT64_MAX;
@@ -112,6 +119,6 @@ DockFiles PosixFiles(PosixCard *card) {
     return (DockFiles){
         .context = card, .open = open_file, .read = read_file, .write = write_file, .seek = seek_file, .size = size_of,
         .sync = sync_file, .close = close_file, .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file,
-        .distinct = distinct, .remove = remove_file, .free_bytes = free_bytes,
+        .distinct = distinct, .remove = remove_file, .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
 }
