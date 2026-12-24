@@ -143,16 +143,20 @@ The dock also reads the original `previous N file F` form, which has no measurem
 Optional `year Y`, `genre G`, `discnumber D TOTAL` and `performer N NAME` lines preserve
 the album details and guest credits for songs that don't have files yet.
 
-Four lines appear only while a copy is in progress:
+An unfinished log also records where to resume.
 
-- `replacing`: a forced copy hasn't saved its first new song yet, so the log still holds the original
-  album's names and folder.
-- `into F`: the folder that forced copy is going to. A copy that was cut short goes on there, even if its
-  first song was saved just before the log could say so.
-- `moved N file F`: song N is safe at its new place, and its old file F is about to be removed. The next
-  copy removes F if this one was cut short.
-- `kept N`: the song can't be read and the dock keeps an earlier copy. It follows the `track` line so a
-  restart won't lose the warning.
+- While `replacing` is present, the original album's names and folder still apply if no new song
+  can be read. The `into F` and `target` lines save the new folder and names in case the disc or
+  database gives a different answer next time. A `title N T` line preserves the intended title
+  when a song still has its old filename.
+- `pending N file F` identifies the one song the dock could have installed since the last log update.
+  The dock checks the disc ID and track number before replacing that file. A different copy of the
+  same song at another destination blocks the copy until the conflict is resolved.
+- `moved N file F` means song N is safe at its new location. The dock checks that F is a separate
+  copy of that song before removing it. If the original is read-only, the dock stops and retries
+  on the next insertion. Folder cleanup removes only empty directories.
+- `kept N` follows a `track` line when the dock had to keep the earlier copy of an unreadable song.
+  The warning lasts through a restart.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to
@@ -188,6 +192,11 @@ The smaller limit includes stops while checking readiness or clearing the drive'
 During startup the drive may alternate between "loading" and "no disc". Neither resets the
 timer or the count. On short discs the reader tries alternate places away from known stalls
 to clear the cache. If none works, the reader treats the next reading as possibly cached.
+
+After a restart the dock can ask about the tray with GET EVENT STATUS NOTIFICATION when
+the drive reports "no disc". A timeout disables that optional query until the dock restarts.
+The dock's button can still open the tray. A second press during spin-up leaves a queued
+eject in place if the drive refuses the command.
 
 After 46 unreadable sectors in a row, the reader asks only for the last of each 23 until one can be read.
 If a song starts like that and none of 16 places all over it can be read, the song is left out.
