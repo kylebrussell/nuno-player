@@ -22,7 +22,7 @@ typedef enum {
     RIP_STAGE_COPYING,
     RIP_STAGE_REPAIRING,   /* reading a damaged spot again */
     RIP_STAGE_FINISHING,
-    RIP_STAGE_DONE,
+    RIP_STAGE_DONE,        /* but look at `unread` */
     RIP_STAGE_ALREADY,     /* this disc is on the card */
     RIP_STAGE_FAILED,      /* message says why */
 } RipStage;
@@ -40,7 +40,8 @@ typedef struct {
     char artist[128];
     char title[128];       /* of the track */
     char message[96];
-    uint8_t reserved[16];
+    uint8_t unread;        /* songs that could not be read; the message says which */
+    uint8_t reserved[15];
 } RipStatus;
 
 _Static_assert(sizeof(RipStatus) == RIP_STATUS_SIZE, "RipStatus is sent as it is");
