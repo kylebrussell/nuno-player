@@ -195,6 +195,49 @@ class Discs(Tested):
         again.rename(names)
         self.assertEqual(sorted(p.name for p in self.disc().place(self.disc().folder).iterdir())[0], "01 One.flac")
 
+    def test_a_song_that_the_dock_could_not_read(self):
+        said = self.rip("--tracks", "3", "--hole", "4", "526", okay=False)      # all of song 2
+        self.assertIn("Song 2 can't be read", said)
+        disc = self.disc()
+        self.assertTrue(disc.complete)
+        self.assertEqual(([t[0] for t in disc.tracks], list(disc.missing), disc.songs), ([1, 3], [2], [1, 2, 3]))
+        desk = nuno_discs.Desk(self.root)
+        self.assertEqual(desk.state()["discs"][0]["missing"], [2])
+        rows = desk.open(disc.id)["tracks"]
+        self.assertEqual([(r["number"], r["missing"], r["seconds"]) for r in rows], [(1, False, 4), (2, True, 7), (3, False, 10)])
+        self.assertEqual(rows[1]["title"], "Track 2")
+
+        # It gets its name with the others, and has it when the dock can read it after all.
+        self.assertRaises(CardError, disc.rename, Names("A", "B", ["One", "Three"]))
+        disc.rename(Names("Me", "Mine", ["First", "Second: Half", "Third"], ["", "Guest", ""]))
+        folder = self.root / "Music/Me/Mine"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["01 First.flac", "03 Third.flac"])
+        self.assertEqual(disc_card.read_tags(folder / "03 Third.flac")["ARTIST"], "Me")
+        again = self.disc()
+        self.assertEqual((again.missing, again.names().titles), ({2: "Second: Half"}, ["First", "Second: Half", "Third"]))
+        kept = (folder / "03 Third.flac").read_bytes()[-3000:]
+        self.assertIn("Done", self.rip("--tracks", "3"))
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["01 First.flac", "02 Second - Half.flac", "03 Third.flac"])
+        tags = disc_card.read_tags(folder / "02 Second - Half.flac")
+        self.assertEqual([tags[k] for k in ("TITLE", "ALBUM", "ALBUMARTIST", "TRACKNUMBER")], ["Second: Half", "Mine", "Me", "2"])
+        self.assertEqual((folder / "03 Third.flac").read_bytes()[-3000:], kept)
+        self.assertEqual((self.disc().missing, len(self.disc().tracks), self.disc().source), ({}, 3, "user"))
+
+    def test_numbers_and_gains_changed_by_another_program(self):
+        self.rip("--tracks", "3", "--cd-text", "A", "B")
+        disc = self.disc()
+        for i, (number, *_, path) in enumerate(disc.tracks):
+            disc_card.write_tags(disc.place(path), {"TRACKNUMBER": [f"{number}/3", f"0{number}", f"0{number}/03"][i],
+                                                    "REPLAYGAIN_ALBUM_GAIN": "-5 dB"})
+        self.assertIn("Already on this nuno", self.rip("--tracks", "3", "--cd-text", "A", "B"))
+        disc.place(disc.tracks[1][5]).unlink()
+        self.assertIn("Done", self.rip("--tracks", "3", "--cd-text", "A", "B"))     # just that one
+        self.assertEqual([p.name for p in (self.root / "Music/A").iterdir()], ["B"])
+        self.assertEqual(len(list((self.root / "Music/A/B").iterdir())), 3)
+        self.assertIn("Done", self.rip("--tracks", "3", "--cd-text", "A", "B", "--again"))
+        self.assertEqual([p.name for p in (self.root / "Music/A").iterdir()], ["B"])
+        self.assertEqual(len(list((self.root / "Music/A/B").iterdir())), 3)
+
     def test_two_discs_with_one_name(self):
         self.rip("--tracks", "3")
         self.rip("--tracks", "4")
@@ -361,7 +404,7 @@ class FakeWeb:
 
 
 def answer_for(disc, exact=True, albums=("Night Drive",), front=True):
-    songs = [{"position": i, "title": f"Song {i}", "artist-credit": [{"name": "Trio", "joinphrase": ""}]} for i in range(1, len(disc.tracks) + 1)]
+    songs = [{"position": i, "title": f"Song {i}", "artist-credit": [{"name": "Trio", "joinphrase": ""}]} for i in range(1, len(disc.songs) + 1)]
     media = [{"position": 1, "tracks": songs, "discs": [{"id": disc.id if exact else "other"}]}]
     return {**({"id": disc.id} if exact else {}), "releases": [
         {"id": f"r{i}", "title": a, "status": "Official", "date": f"200{i}", "country": "GB", "media": media,
@@ -402,6 +445,16 @@ class Page(Tested):
                 return job
             time.sleep(0.05)
         self.fail("it never finished")
+
+    def test_a_disc_with_a_missing_song_is_found_too(self):
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)
+        disc = self.disc()
+        disc_names.fetch = FakeWeb({f"{disc_names.API}/discid/": json.dumps(answer_for(disc)).encode(), disc_names.COVERS: JPEG})
+        self.ask("/fill")
+        self.assertEqual(self.wait()["text"], "Completed 1 disc.")
+        self.assertEqual(sorted(p.name for p in (self.root / "Music/Trio/Night Drive").iterdir()), ["01 Song 1.flac", "03 Song 3.flac", "cover.jpg"])
+        self.assertEqual(self.ask("/state")["discs"][0]["missing"], [2])
+        self.assertEqual([t["title"] for t in self.ask("/open", {"id": disc.id})["tracks"]], ["Song 1", "Song 2", "Song 3"])
 
     def test_only_for_the_page_itself(self):
         with urllib.request.urlopen(self.address) as answer:

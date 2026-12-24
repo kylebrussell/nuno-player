@@ -14,6 +14,7 @@ LOGS = ".nuno/rips"
 NAME_BYTES = 127        # what the dock and the player keep of a name
 PADDING = 8192          # left in a file when it has to be written afresh
 TRACK_LINE = re.compile(r"track (\d+) sectors (\d+) .*?reread (\d+) doubtful (\d+) lost (\d+) file (/.*)$")
+MISSING_LINE = re.compile(r"missing (\d+) title (.*)$")
 COVERS = ("cover.jpg", "folder.jpg", "front.jpg", "album.jpg", "cover.png", "folder.png")  # as in the player
 
 
@@ -181,12 +182,15 @@ class Disc:
             raise CardError(f"{log.name} is not a disc's log")
         value = {}
         self.tracks = []        # number, sectors, reread, doubtful, lost, path
+        self.missing = {}       # number -> title: the dock could not read these
         self.spots = []
         for line in self.lines:
             track = TRACK_LINE.match(line)
             key, _, rest = line.partition(" ")
             if track:
                 self.tracks.append([int(v) for v in track.groups()[:5]] + [track.group(6)])
+            elif missing := MISSING_LINE.match(line):
+                self.missing[int(missing.group(1))] = missing.group(2)
             elif key == "spot":
                 self.spots.append([int(v) for v in rest.split()])
             else:
@@ -199,6 +203,16 @@ class Disc:
         starts = value.get("toc", "0").split()
         self.starts, self.leadout = [(int(s.rstrip("d")), s.endswith("d")) for s in starts[:-1]], int(starts[-1])
         self.drive, self.offset, self.check = value.get("drive", ""), value.get("offset", ""), value.get("check", "")
+
+    @property
+    def songs(self) -> list:
+        """The numbers of all songs on the disc, copied or not. Names come in this order."""
+        return sorted([t[0] for t in self.tracks] + list(self.missing))
+
+    def seconds(self, number: int) -> int:
+        i, ends = number - self.first, self.starts[1:] + [(self.leadout, False)]
+        gap = 11400 if ends[i][1] else 0    # before a data session, as in dock/core/toc.c
+        return max(0, ends[i][0] - gap - self.starts[i][0]) // 75
 
     @property
     def named(self) -> bool:
@@ -223,8 +237,9 @@ class Disc:
 
     def names(self) -> Names:
         """As they are in the files."""
-        tags = [read_tags(self.place(t[5])) if self.place(t[5]).is_file() else {} for t in self.tracks]
-        first = next((t for t in tags if t), {})
+        found = {t[0]: read_tags(self.place(t[5])) for t in self.tracks if self.place(t[5]).is_file()}
+        first = next(iter(found.values()), {})
+        tags = [found.get(n, {"TITLE": self.missing.get(n, "")}) for n in self.songs]
         number = lambda key: int(first.get(key, "0")) if first.get(key, "0").isdigit() else 0
         return Names(self.artist, self.album, [t.get("TITLE", "") for t in tags],
                      ["" if t.get("ARTIST", "") == self.artist else t.get("ARTIST", "") for t in tags],
@@ -235,9 +250,11 @@ class Disc:
         paths = {t[0]: t[5] for t in self.tracks}
         lines = []
         for line in self.lines:
-            track = TRACK_LINE.match(line)
+            track, missing = TRACK_LINE.match(line), MISSING_LINE.match(line)
             key = line.partition(" ")[0]
-            if track:
+            if missing:
+                line = line[:missing.start(2)] + self.missing[int(missing.group(1))]
+            elif track:
                 line = line[:track.start(6)] + paths[int(track.group(1))]
             elif key in values:
                 line = f"{key} {values[key]}"
@@ -256,12 +273,13 @@ class Disc:
         if not self.complete:
             raise CardError("The dock has not finished this disc. Put it in again first.")
         names = names.tidied()
-        if len(names.titles) != len(self.tracks):
+        if len(names.titles) != len(self.songs):
             raise CardError("That is a different number of songs")
-        missing = [t for t in self.tracks if not self.place(t[5]).is_file()]
-        if missing:
+        if any(not self.place(t[5]).is_file() for t in self.tracks):
             raise CardError("Some of its songs are gone from the card. Put the disc in again first.")
-        titles = [t or f"Track {track[0]}" for t, track in zip(names.titles, self.tracks)]
+        title = {n: t or f"Track {n}" for n, t in zip(self.songs, names.titles)}
+        artist = dict(zip(self.songs, names.artists))
+        titles = [title[t[0]] for t in self.tracks]
         old = self.folder
         cover = self.cover()
         for copy in range(1, 100):
@@ -276,9 +294,10 @@ class Disc:
         else:
             raise CardError("All 99 folders with that album name are in use. Choose another name.")
         self.place(folder).mkdir(parents=True, exist_ok=True)
-        for i, (track, title) in enumerate(zip(self.tracks, titles)):
+        self.missing = {n: title[n] for n in self.missing}  # for when the dock gets hold of them after all
+        for track in self.tracks:
             write_tags(self.place(track[5]), {
-                "TITLE": title, "ARTIST": names.artists[i] or names.artist, "ALBUM": names.album,
+                "TITLE": title[track[0]], "ARTIST": artist[track[0]] or names.artist, "ALBUM": names.album,
                 "ALBUMARTIST": names.artist, "DATE": names.year, "GENRE": names.genre,
                 "DISCNUMBER": str(names.disc or ""), "DISCTOTAL": str(names.discs or "")})
         for track, target in zip(self.tracks, targets):
