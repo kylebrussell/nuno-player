@@ -84,6 +84,7 @@ endif()
 add_test(NAME test_ripper_cut COMMAND test_ripper cut)
 add_test(NAME test_ripper_cut_kept COMMAND test_ripper cut_kept)
 add_test(NAME test_ripper_faults COMMAND test_ripper faults)
+add_test(NAME test_ripper_stopped COMMAND test_ripper stopped)
 add_test(NAME test_ripper_unread COMMAND test_ripper unread)
 
 find_package(Python3 3.9 COMPONENTS Interpreter)

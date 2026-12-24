@@ -326,6 +326,16 @@ static void read_name(Album *album, const Toc *toc, const char *line) {
     }
 }
 
+/* An album's folder and then its artist's, but each only goes if it is empty. */
+static void remove_if_empty(const DockFiles *files, const char *folder) {
+    char path[PATH_ROOM];
+    snprintf(path, sizeof(path), "%s", folder);
+    for (unsigned level = 0; level < 2u && strncmp(path, "/Music/", 7u) == 0; level++) {
+        files->remove_folder(files->context, path);
+        *strrchr(path, '/') = '\0';
+    }
+}
+
 /* Takes over the tracks that an earlier, unfinished copy left, and the names that
  * somebody gave to a disc that says nothing about itself. Returns true if the whole
  * disc is there. The status then has the names that it has there. */
@@ -362,8 +372,7 @@ static bool read_log(Ripper *ripper, bool again) {
                 ripper->before.twice = strncmp(line + 6, "twice", 5u) == 0;
                 ripper->before.c2 = strstr(line, " c2") != NULL;
             } else if (ripper->replacing && strncmp(line, "target ", 7u) == 0) {
-                if (strncmp(line + 7, "names ", 6u) == 0) memset(&ripper->album, 0, sizeof(ripper->album));
-                read_name(&ripper->album, &ripper->toc, line + 7);
+                read_name(&ripper->before.target, &ripper->toc, line + 7);
             } else if (strncmp(line, "folder ", 7u) == 0) {
                 size_t length = strlen(line + 7);
                 if (length < sizeof(ripper->folder)) { /* it was, when we wrote it */
@@ -445,7 +454,19 @@ static bool read_log(Ripper *ripper, bool again) {
         known = known && (ripper->toc.track[i].data || ripper->track[i].done || saved->track[i].title[0]);
     }
     ripper->before.finished = complete && known;
-    bool goes_on = (some_there || ripper->before.pending) && !ripper->replacing &&
+    if (ripper->before.pending) {
+        ripper->before.ahead = FlacWriter_IsTrack(files, ripper->before.destination, ripper->ids.musicbrainz, ripper->before.pending);
+        if (!ripper->before.ahead && (ripper->replacing || !some_there)) {
+            /* It was cut short before its first song was saved. Start over: the names may be
+             * better by now, and another disc may have taken the folder. */
+            char *folder = ripper->replacing ? ripper->before.into : ripper->folder;
+            remove_if_empty(files, folder);
+            folder[0] = '\0';
+        } else if (ripper->replacing) {
+            ripper->album = ripper->before.target;
+        }
+    }
+    bool goes_on = (some_there || ripper->before.ahead) && !ripper->replacing &&
                    !(complete && all_there) && !(ripper->before.finished && again);
     bool named = ripper->album.source == NAMES_NONE && saved->source != NAMES_NONE;
     if ((goes_on || named) && saved->artist[0] && saved->title[0]) {
@@ -577,16 +598,6 @@ static RipResult copy_window(Ripper *ripper, uint32_t start, uint32_t sectors, R
         begin_phase(ripper, 1u);
     }
     return RIP_DONE;
-}
-
-/* An album's folder and then its artist's, but each only goes if it is empty. */
-static void remove_if_empty(const DockFiles *files, const char *folder) {
-    char path[PATH_ROOM];
-    snprintf(path, sizeof(path), "%s", folder);
-    for (unsigned level = 0; level < 2u && strncmp(path, "/Music/", 7u) == 0; level++) {
-        files->remove_folder(files->context, path);
-        *strrchr(path, '/') = '\0';
-    }
 }
 
 /* A matching disc ID and number alone don't give us a claim on somebody's
@@ -803,7 +814,7 @@ static bool choose_folder(Ripper *ripper) {
             return true;
         }
         /* Don't split a partially copied album across two folders. */
-        if (ripper->before.pending) return false;
+        if (ripper->before.ahead) return false;
         for (unsigned i = 0; i < ripper->toc.count; i++) {
             if (ripper->track[i].done) {
                 return false;

@@ -79,6 +79,8 @@ typedef struct {
         char into[PATH_ROOM]; /* where a forced copy was going when it was cut short */
         unsigned pending;     /* only this song could have been installed ahead of the log */
         char destination[PATH_ROOM];
+        bool ahead;           /* and it was */
+        Album target;         /* the names that a forced copy was giving */
     } before;
 
     RipStatus status;

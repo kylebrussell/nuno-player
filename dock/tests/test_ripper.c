@@ -820,6 +820,165 @@ static void test_an_older_into_record_can_resume_the_first_song(void) {
     finish_after_first_install();
 }
 
+/* Somebody presses the button before the first song is saved. */
+static void stop_in_the_first_song(bool again) {
+    s_stop_at = 6;
+    TEST_ASSERT_EQUAL(RIP_STOPPED, rip(again));
+    TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_last.stage);
+    s_stop_at = 0;
+}
+
+static void other_disc(bool other) {
+    static const uint32_t start[] = { 0, 2000, 2800, 6000, DISC };
+    memcpy(s_drive.start, other ? start : START, sizeof(start));
+}
+
+/* Meanwhile the other disc of the set, with the same names, has taken the folder. */
+static void test_another_disc_takes_the_folder_of_a_stopped_one(void) {
+    for (unsigned forced = 0; forced < 2; forced++) {
+        const char *folder = forced ? "/Music/Someone/New Disc" : "/Music/Someone/Test Disc";
+        char second[64];
+        snprintf(second, sizeof(second), "%s (2)", folder);
+        setUp();
+        if (forced) {
+            TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+            names_during_cut("New Disc", "One");
+        }
+        stop_in_the_first_song(forced);
+        other_disc(true);
+        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        TEST_ASSERT_EQUAL(4, files_in(folder));
+        uint32_t before = crc_of_file(forced ? "/Music/Someone/New Disc/01 One.flac" : "/Music/Someone/Test Disc/01 One.flac");
+        other_disc(false);
+        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        check_disc(second);
+        TEST_ASSERT_EQUAL(4, files_in(second));
+        TEST_ASSERT_EQUAL(4, files_in(folder));
+        TEST_ASSERT_EQUAL(2, files_in("/Music/Someone"));
+        TEST_ASSERT_EQUAL_HEX32(before, crc_of_file(forced ? "/Music/Someone/New Disc/01 One.flac" : "/Music/Someone/Test Disc/01 One.flac"));
+        TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    }
+}
+
+/* Nothing was saved under the old names, so nothing holds on to them. */
+static void test_better_names_after_stopping_in_the_first_song(void) {
+    enum { WRONG, NONE, FORCED };
+    for (unsigned first = WRONG; first <= FORCED; first++) {
+        setUp();
+        if (first == FORCED) {
+            TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        }
+        names_during_cut("Bad Nmaes", "Uno");
+        if (first == NONE) s_drive.cd_text = NULL;
+        stop_in_the_first_song(first == FORCED);
+        s_drive.cd_text = s_text;
+        names_during_cut("Good Names", "One");
+        TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+        TEST_ASSERT_EQUAL_STRING("Good Names", s_last.album);
+        check_disc("/Music/Someone/Good Names");
+        TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Good Names"));
+        TEST_ASSERT_EQUAL(1, files_in("/Music/Someone")); /* and no empty folder */
+        TEST_ASSERT_EQUAL(1, files_in("/Music"));
+        TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    }
+}
+
+/* Exactly where the first song was going. */
+static void test_a_strangers_file_in_place_of_the_first_song(void) {
+    char contents[32];
+    stop_in_the_first_song(false);
+    run_shell("mkdir -p 'card_stopped/Music/Someone/Test Disc' && printf original > 'card_stopped/Music/Someone/Test Disc/01 One.flac'");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    slurp("/Music/Someone/Test Disc/01 One.flac", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone/Test Disc"));
+    check_disc("/Music/Someone/Test Disc (2)");
+
+    /* It can also turn up while the song is being copied again. */
+    setUp();
+    stop_in_the_first_song(false);
+    s_put_in_the_way = "/Music/Someone/Test Disc/01 One.flac";
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_NULL(s_put_in_the_way);
+    slurp("/Music/Someone/Test Disc/01 One.flac", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
+}
+
+/* With songs there, the copy does not start over: that would split the album. */
+static void test_a_strangers_file_after_some_songs(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    unsigned all = s_reports;
+    setUp();
+    s_stop_at = all / 2u;
+    TEST_ASSERT_EQUAL(RIP_STOPPED, rip(false));
+    s_stop_at = 0;
+    TEST_ASSERT_TRUE(s_host.files.exists(s_host.files.context, "/Music/Someone/Test Disc/01 One.flac"));
+    run_shell("printf original > 'card_stopped/Music/Someone/Test Disc/04 Four.flac'");
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    TEST_ASSERT_EQUAL(0, unlink("card_stopped/Music/Someone/Test Disc/04 Four.flac"));
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    check_disc("/Music/Someone/Test Disc");
+}
+
+/* A first copy whose first song was saved just before the card went away does go on
+ * under its names, and only in its folder. */
+static bool cut_after_the_first_song(void *context, const char *from, const char *to, bool replace) {
+    if (!rename_until_cut(context, from, to, replace)) return false;
+    if (strcmp(to, "/Music/Someone/Test Disc/01 One.flac") == 0) s_cut_before = s_steps + 1u;
+    return true;
+}
+
+static void test_a_first_copy_cut_after_its_first_song(void) {
+    char contents[32];
+    s_steps = s_cut_before = 0;
+    s_host.files.rename = cut_after_the_first_song;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_TRUE(s_card.broken);
+    s_card.broken = false;
+    s_host.files = PosixFiles(&s_card);
+    check_track("/Music/Someone/Test Disc/01 One.flac", 0);
+    names_during_cut("Other Disc", "Uno");
+
+    run_shell("printf original > 'card_stopped/Music/Someone/Test Disc/02 Two.flac'");
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    slurp("/Music/Someone/Test Disc/02 Two.flac", contents, sizeof(contents));
+    TEST_ASSERT_EQUAL_STRING("original", contents);
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+
+    TEST_ASSERT_EQUAL(0, unlink("card_stopped/Music/Someone/Test Disc/02 Two.flac"));
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL_STRING("Test Disc", s_last.album);
+    TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Test Disc"));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    check_disc("/Music/Someone/Test Disc");
+}
+
+/* A forced copy has replaced some songs. The rest get the names it began with too, not
+ * those of their old files, and nothing from a later lookup. */
+static void test_the_rest_of_a_forced_copy_keeps_its_names(void) {
+    static const char *const uno[] = { "Uno", "Dos", "Tres", "Cuatro" }, *const later[] = { "I", "II", "III", "IV" };
+    static const char *const guests[] = { "Guest", "Guest", "Guest", "Guest" };
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    unsigned all = s_reports;
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "New Disc", "Someone", uno, NULL, 4);
+    s_stop_at = all / 2u;
+    TEST_ASSERT_EQUAL(RIP_STOPPED, rip(true));
+    s_stop_at = 0;
+    TEST_ASSERT_TRUE(s_host.files.exists(s_host.files.context, "/Music/Someone/New Disc/01 Uno.flac"));
+    TEST_ASSERT_FALSE(s_host.files.exists(s_host.files.context, "/Music/Someone/New Disc/04 Cuatro.flac"));
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Later Disc", "Someone", later, guests, 4);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
+    TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/New Disc"));
+    Heard last = listen("/Music/Someone/New Disc/04 Cuatro.flac");
+    TEST_ASSERT_NOT_NULL(strstr(last.tags, "TITLE=Cuatro\n"));
+    TEST_ASSERT_NOT_NULL(strstr(last.tags, "ARTIST=Someone\n"));
+    TEST_ASSERT_NULL(strstr(last.tags, "Guest"));
+    free(last.pcm);
+}
+
 /* A song that cannot be read again has to move to the album's new folder, but something
  * else has turned up there. */
 static void test_a_kept_song_does_not_replace_a_strangers_file(void) {
@@ -1113,8 +1272,8 @@ static void test_settings(void) {
     TEST_ASSERT_EQUAL(0, s_settings.speed);
 }
 
-/* Three parts, so that they can run side by side. "faults" are the slow ones, "unread" is
- * about songs that cannot be read. */
+/* In parts, so that they can run side by side. "faults" are slow ones, "cut" and "stopped"
+ * are about copies that did not get to the end, "unread" about songs that cannot be read. */
 int main(int count, char **arguments) {
     s_part = count > 1 ? arguments[1] : s_part;
     s_pcm = make_pcm(DISC);
@@ -1128,6 +1287,13 @@ int main(int count, char **arguments) {
         RUN_TEST(test_cut_short_anywhere);
     } else if (strcmp(s_part, "cut_kept") == 0) {
         RUN_TEST(test_cut_short_anywhere_with_a_kept_song);
+    } else if (strcmp(s_part, "stopped") == 0) {
+        RUN_TEST(test_another_disc_takes_the_folder_of_a_stopped_one);
+        RUN_TEST(test_better_names_after_stopping_in_the_first_song);
+        RUN_TEST(test_a_strangers_file_in_place_of_the_first_song);
+        RUN_TEST(test_a_strangers_file_after_some_songs);
+        RUN_TEST(test_a_first_copy_cut_after_its_first_song);
+        RUN_TEST(test_the_rest_of_a_forced_copy_keeps_its_names);
     } else if (strcmp(s_part, "unread") == 0) {
         RUN_TEST(test_a_wholly_lost_track_does_not_replace_good_audio);
         RUN_TEST(test_an_earlier_copy_keeps_its_doubts);

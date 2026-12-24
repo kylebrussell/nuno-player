@@ -152,6 +152,8 @@ An unfinished log also records where to resume.
 - `pending N file F` identifies the one song the dock could have installed since the last log update.
   The dock checks the disc ID and track number before replacing that file. A different copy of the
   same song at another destination blocks the copy until the conflict is resolved.
+  If neither that file nor any other song of this copy is on the card, the dock starts over: it
+  looks the names up again and picks a free folder.
 - `moved N file F` means song N is safe at its new location. The dock checks that F is a separate
   copy of that song before removing it. If the original is read-only, the dock stops and retries
   on the next insertion. Folder cleanup removes only empty directories.
