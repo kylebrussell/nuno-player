@@ -209,19 +209,59 @@ class Discs(Tested):
 
         # It gets its name with the others, and has it when the dock can read it after all.
         self.assertRaises(CardError, disc.rename, Names("A", "B", ["One", "Three"]))
-        disc.rename(Names("Me", "Mine", ["First", "Second: Half", "Third"], ["", "Guest", ""]))
+        names = Names("Me", "Mine", ["First", "Second: Half", "Third"], ["", "Guest Artist", ""], "2006", "Pop", 2, 2)
+        disc.rename(names)
         folder = self.root / "Music/Me/Mine"
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["01 First.flac", "03 Third.flac"])
-        self.assertEqual(disc_card.read_tags(folder / "03 Third.flac")["ARTIST"], "Me")
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["2-01 First.flac", "2-03 Third.flac"])
+        self.assertEqual(disc_card.read_tags(folder / "2-03 Third.flac")["ARTIST"], "Me")
         again = self.disc()
-        self.assertEqual((again.missing, again.names().titles), ({2: "Second: Half"}, ["First", "Second: Half", "Third"]))
-        kept = (folder / "03 Third.flac").read_bytes()[-3000:]
+        self.assertEqual((again.missing, again.names()), ({2: "Second: Half"}, names))
+        self.assertEqual(desk.open(disc.id)["tracks"][1]["artist"], "Guest Artist")
+        kept = (folder / "2-03 Third.flac").read_bytes()[-3000:]
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)  # still unreadable: keep the names
+        self.assertEqual(self.disc().names(), names)
         self.assertIn("Done", self.rip("--tracks", "3"))
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["01 First.flac", "02 Second - Half.flac", "03 Third.flac"])
-        tags = disc_card.read_tags(folder / "02 Second - Half.flac")
-        self.assertEqual([tags[k] for k in ("TITLE", "ALBUM", "ALBUMARTIST", "TRACKNUMBER")], ["Second: Half", "Mine", "Me", "2"])
-        self.assertEqual((folder / "03 Third.flac").read_bytes()[-3000:], kept)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["2-01 First.flac", "2-02 Second - Half.flac", "2-03 Third.flac"])
+        tags = disc_card.read_tags(folder / "2-02 Second - Half.flac")
+        self.assertEqual([tags[k] for k in ("TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER", "DATE", "GENRE", "DISCNUMBER", "DISCTOTAL")],
+                         ["Second: Half", "Guest Artist", "Mine", "Me", "2", "2006", "Pop", "2", "2"])
+        self.assertEqual((folder / "2-03 Third.flac").read_bytes()[-3000:], kept)
         self.assertEqual((self.disc().missing, len(self.disc().tracks), self.disc().source), ({}, 3, "user"))
+
+    def test_a_genre_added_to_a_named_disc_reaches_the_missing_song(self):
+        options = ("--tracks", "3", "--cd-text", "A", "B")
+        self.rip(*options, "--hole", "4", "526", okay=False)
+        self.disc().set_genre(" Dream Pop ")
+        self.assertEqual(self.disc().source, "cd-text")
+        self.assertIn("Done", self.rip(*options))
+        self.assertEqual(disc_card.read_tags(self.root / "Music/A/B/02 Paper Boats.flac")["GENRE"], "Dream Pop")
+
+    def test_rename_clears_old_credits_and_disc_numbers_from_the_log(self):
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)
+        titles = ["One", "Two", "Three"]
+        self.disc().rename(Names("Me", "Mine", titles, ["Band", "Guest", ""], "2001", "Pop", 1, 3))
+        self.disc().set_genre("")
+        disc = self.disc()
+        self.assertFalse(any(line.startswith("genre ") for line in disc.lines))
+        self.assertIn("performer 1 Band", disc.lines)
+        self.assertIn("performer 2 Guest", disc.lines)
+        disc.rename(Names("Me", "Mine", titles))
+        self.assertFalse(any(line.startswith(("performer ", "year ", "genre ", "discnumber ")) for line in self.disc().lines))
+        self.assertIn("Done", self.rip("--tracks", "3"))
+        tags = disc_card.read_tags(self.root / "Music/Me/Mine/02 Two.flac")
+        self.assertEqual(tags["ARTIST"], "Me")
+        self.assertFalse({"DATE", "GENRE", "DISCNUMBER", "DISCTOTAL"}.intersection(tags))
+
+    def test_rename_leaves_room_for_the_missing_song(self):
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)
+        other = self.root / "Music/Me/Mine/02 Two.flac"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"another disc")
+        self.disc().rename(Names("Me", "Mine", ["One", "Two", "Three"]))
+        self.assertEqual(self.disc().folder, "/Music/Me/Mine (2)")
+        self.assertIn("Done", self.rip("--tracks", "3"))
+        self.assertTrue((self.root / "Music/Me/Mine (2)/02 Two.flac").is_file())
+        self.assertEqual(other.read_bytes(), b"another disc")
 
     def test_numbers_and_gains_changed_by_another_program(self):
         self.rip("--tracks", "3", "--cd-text", "A", "B")

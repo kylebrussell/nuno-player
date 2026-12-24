@@ -67,10 +67,10 @@ typedef struct {
     RippedTrack track[TOC_MAX_TRACKS];
     char folder[PATH_ROOM];
     struct {               /* what the log said before */
-        NamesSource source;
+        Album album;
         bool finished;     /* with every song there or known to be unreadable */
         bool twice, c2;
-        char artist[NAME_ROOM], title[NAME_ROOM], folder[PATH_ROOM];
+        char folder[PATH_ROOM];
     } before;
 
     RipStatus status;

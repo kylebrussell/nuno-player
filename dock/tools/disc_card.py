@@ -183,6 +183,7 @@ class Disc:
         value = {}
         self.tracks = []        # number, sectors, reread, doubtful, lost, path
         self.missing = {}       # number -> title: the dock could not read these
+        self.performers = {}    # number -> artist, where different from the album's
         self.spots = []
         for line in self.lines:
             track = TRACK_LINE.match(line)
@@ -191,6 +192,10 @@ class Disc:
                 self.tracks.append([int(v) for v in track.groups()[:5]] + [track.group(6)])
             elif missing := MISSING_LINE.match(line):
                 self.missing[int(missing.group(1))] = missing.group(2)
+            elif key == "performer":
+                number, _, artist = rest.partition(" ")
+                if number.isdecimal() and artist:
+                    self.performers[int(number)] = artist
             elif key == "spot":
                 self.spots.append([int(v) for v in rest.split()])
             else:
@@ -198,6 +203,8 @@ class Disc:
         self.id = value.get("disc", log.stem)
         self.artist, self.album = value.get("artist", ""), value.get("album", "")
         self.source, self.folder = value.get("names", "none"), value.get("folder", "")
+        self.year, self.genre = value.get("year", ""), value.get("genre", "")
+        self.disc, self.discs = map(int, value.get("discnumber", "0 0").split())
         self.complete = "complete" in value
         self.first = int(value.get("first", "1"))
         starts = value.get("toc", "0").split()
@@ -236,10 +243,11 @@ class Disc:
         return next((folder / n for n in COVERS if (folder / n).is_file()), None) if folder else None
 
     def names(self) -> Names:
-        """As they are in the files."""
+        """Read the tags, using the log for songs that have no file yet."""
         found = {t[0]: read_tags(self.place(t[5])) for t in self.tracks if self.place(t[5]).is_file()}
-        first = next(iter(found.values()), {})
-        tags = [found.get(n, {"TITLE": self.missing.get(n, "")}) for n in self.songs]
+        first = next(iter(found.values()), {"DATE": self.year, "GENRE": self.genre,
+                                            "DISCNUMBER": str(self.disc), "DISCTOTAL": str(self.discs)})
+        tags = [found.get(n, {"TITLE": self.missing.get(n, ""), "ARTIST": self.performers.get(n, "")}) for n in self.songs]
         number = lambda key: int(first.get(key, "0")) if first.get(key, "0").isdigit() else 0
         return Names(self.artist, self.album, [t.get("TITLE", "") for t in tags],
                      ["" if t.get("ARTIST", "") == self.artist else t.get("ARTIST", "") for t in tags],
@@ -252,6 +260,8 @@ class Disc:
         for line in self.lines:
             track, missing = TRACK_LINE.match(line), MISSING_LINE.match(line)
             key = line.partition(" ")[0]
+            if key in ("year", "genre", "discnumber", "performer"):
+                continue  # replaced together below, including any that were cleared
             if missing:
                 line = line[:missing.start(2)] + self.missing[int(missing.group(1))]
             elif track:
@@ -259,6 +269,14 @@ class Disc:
             elif key in values:
                 line = f"{key} {values[key]}"
             lines.append(line)
+            if key == "folder":
+                if self.year:
+                    lines.append(f"year {self.year}")
+                if self.genre:
+                    lines.append(f"genre {self.genre}")
+                if self.disc:
+                    lines.append(f"discnumber {self.disc} {self.discs}")
+                lines.extend(f"performer {n} {artist}" for n, artist in self.performers.items())
         fresh = self.log.with_name("new.tmp")
         with open(fresh, "w", encoding="utf-8", newline="\n") as out:
             out.write("\n".join(lines) + "\n")
@@ -279,14 +297,15 @@ class Disc:
             raise CardError("Some of its songs are gone from the card. Put the disc in again first.")
         title = {n: t or f"Track {n}" for n, t in zip(self.songs, names.titles)}
         artist = dict(zip(self.songs, names.artists))
-        titles = [title[t[0]] for t in self.tracks]
         old = self.folder
         cover = self.cover()
         for copy in range(1, 100):
             folder = names.folder(copy)
-            targets = [self.place(f"{folder}/{names.file(t[0], title)}") for t, title in zip(self.tracks, titles)]
-            # Even the current folder may contain music from another disc.
-            if any(_occupied(p, self.place(t[5])) for p, t in zip(targets, self.tracks)):
+            targets = {n: self.place(f"{folder}/{names.file(n, t)}") for n, t in title.items()}
+            # A later retry must be able to put the missing songs in this same folder.
+            if any(targets[n].exists() for n in self.missing):
+                continue
+            if any(_occupied(targets[t[0]], self.place(t[5])) for t in self.tracks):
                 continue
             if cover and _occupied(self.place(folder) / cover.name, cover):
                 continue
@@ -295,12 +314,15 @@ class Disc:
             raise CardError("All 99 folders with that album name are in use. Choose another name.")
         self.place(folder).mkdir(parents=True, exist_ok=True)
         self.missing = {n: title[n] for n in self.missing}  # for when the dock gets hold of them after all
+        self.performers = {n: by for n, by in artist.items() if by}
+        self.year, self.genre, self.disc, self.discs = names.year, names.genre, names.disc, names.discs
         for track in self.tracks:
             write_tags(self.place(track[5]), {
                 "TITLE": title[track[0]], "ARTIST": artist[track[0]] or names.artist, "ALBUM": names.album,
                 "ALBUMARTIST": names.artist, "DATE": names.year, "GENRE": names.genre,
                 "DISCNUMBER": str(names.disc or ""), "DISCTOTAL": str(names.discs or "")})
-        for track, target in zip(self.tracks, targets):
+        for track in self.tracks:
+            target = targets[track[0]]
             before = self.place(track[5])
             if before != target:
                 os.replace(before, target)
@@ -316,9 +338,12 @@ class Disc:
 
     def set_genre(self, genre: str):
         """Only that: for a disc whose names are good."""
+        genre = tidy(genre)
         for track in self.tracks:
             if self.place(track[5]).is_file():
-                write_tags(self.place(track[5]), {"GENRE": tidy(genre)})
+                write_tags(self.place(track[5]), {"GENRE": genre})
+        self.genre = genre
+        self._write_log(self.artist, self.album, self.folder, self.source)
 
     def set_cover(self, picture: bytes):
         kind = "jpg" if picture[:3] == b"\xff\xd8\xff" else "png" if picture[:8] == b"\x89PNG\r\n\x1a\n" else None

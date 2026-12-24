@@ -565,6 +565,34 @@ static void test_a_drive_that_falls_silent(void) {
     TEST_ASSERT_EQUAL(READER_SILENCES, s_drive.timeouts);
 }
 
+static void test_a_restart_remembers_a_song_kept_from_before(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    ruin(0, 1);
+    s_drive.scratch[1] = (Scratch){ .first = 6500, .count = 60, .slow_ms = 2000 };
+    s_drive.scratches = 2;
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip_until_it_ends(true));
+    TEST_ASSERT_EQUAL(1, s_drive.timeouts);
+    TEST_ASSERT_EQUAL(1, s_last.unread);
+    TEST_ASSERT_EQUAL_STRING("Song 2 can't be read. Old copy kept.", s_last.message);
+    check_disc("/Music/Someone/Test Disc");
+    char log[8192];
+    read_log_of_disc(log);
+    TEST_ASSERT_NULL(strstr(log, "\nkept ")); /* only until this attempt finishes */
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+}
+
+static void test_legacy_previous_paths_are_verified_and_retired(void) {
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(0, unlink("card_unread/Music/Someone/Test Disc/03 Three.flac"));
+    run_shell("cd card_unread && mv 'Music/Someone/Test Disc/02 Two.flac' 'Music/Someone/Test Disc/02 Old.flac' && "
+              "sed -i.old -E 's#^track 2 .* file .*#previous 2 file /Music/Someone/Test Disc/02 Old.flac#; "
+              "s#^track 3 .* file .*#previous 3 file /Music/Someone/Test Disc/04 Four.flac#; /^complete/d' .nuno/rips/*.txt");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(4, files_in("/Music/Someone/Test Disc"));
+    TEST_ASSERT_FALSE(s_host.files.exists(s_host.files.context, "/Music/Someone/Test Disc/02 Old.flac"));
+    check_disc("/Music/Someone/Test Disc"); /* track 3 could not claim track 4 */
+}
+
 /* --- Whose file is it? --- */
 
 static void test_a_tracks_number_may_be_written_in_many_ways(void) {
@@ -820,6 +848,8 @@ int main(int count, char **arguments) {
         RUN_TEST(test_a_late_song_gets_the_names_of_its_album);
         RUN_TEST(test_which_songs_are_missing);
         RUN_TEST(test_a_drive_that_falls_silent);
+        RUN_TEST(test_a_restart_remembers_a_song_kept_from_before);
+        RUN_TEST(test_legacy_previous_paths_are_verified_and_retired);
         RUN_TEST(test_a_tracks_number_may_be_written_in_many_ways);
         RUN_TEST(test_music_of_another_disc_or_track_is_left_alone);
         RUN_TEST(test_a_file_that_turns_up_while_copying);
