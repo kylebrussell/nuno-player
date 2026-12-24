@@ -92,7 +92,7 @@ static CardDrive *card(void *c) {
     return s_open ? &s_card : NULL;
 }
 static bool weak(void *c) { (void)c; return s_weak; }
-static void update(void *c, const DockFiles *files) { (void)c; s_updates += files->exists(files->context, "/.nuno/dock.bin"); }
+static void update(void *c, const DockFiles *files) { (void)c; s_updates += (files->look(files->context, "/.nuno/dock.bin") == FILE_PRESENT); }
 
 static void format(BYTE type) {
     static uint8_t work[65536];
@@ -161,7 +161,7 @@ static FLAC__StreamDecoderWriteStatus heard(const FLAC__StreamDecoder *d, const 
 }
 static void oops(const FLAC__StreamDecoder *d, FLAC__StreamDecoderErrorStatus s, void *c) { (void)d, (void)s; ((Listener *)c)->same = false; }
 
-static void check_card(void) {
+static void check_card_in(const char *folder) {
     static const char *const names[] = { "01 One", "02 Two", "03 Three" };
     static Listener l;
     DockFiles files;
@@ -172,7 +172,7 @@ static void check_card(void) {
     TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
     for (unsigned i = 0; i < 3; i++) {
         char path[128];
-        snprintf(path, sizeof(path), "/Music/Someone/Test Disc/%s.flac", names[i]);
+        snprintf(path, sizeof(path), "%s/%s.flac", folder, names[i]);
         TEST_ASSERT_EQUAL_MESSAGE(FR_OK, f_open(&l.fil, path, FA_READ), path);
         l.at = 0, l.want = s_pcm + START[i] * 2352u, l.same = true;
         FLAC__StreamDecoder *d = FLAC__stream_decoder_new();
@@ -183,6 +183,18 @@ static void check_card(void) {
         TEST_ASSERT_TRUE_MESSAGE(l.same, path);
         TEST_ASSERT_EQUAL_size_t((START[i + 1] - START[i]) * 2352u, l.at);
     }
+    TEST_ASSERT_TRUE(FatFiles_Unmount());
+}
+static void check_card(void) { check_card_in("/Music/Someone/Test Disc"); }
+
+/* A fresh copy goes next to the old one, which then goes. */
+static void check_fresh_copy(void) {
+    CardDrive drive;
+    DockFiles files;
+    check_card_in("/Music/Someone/Test Disc (2)");
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+    TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.look(files.context, "/Music/Someone/Test Disc"));
     TEST_ASSERT_TRUE(FatFiles_Unmount());
 }
 
@@ -239,7 +251,7 @@ static void test_one_disc_after_another(void) {
     s_button = BUTTON_HOLD; /* insists */
     live(20000);
     TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
-    check_card();
+    check_fresh_copy();
 }
 
 static void test_case_only_rerip_on_fat(void) {
@@ -260,8 +272,8 @@ static void test_case_only_rerip_on_fat(void) {
         s_button = BUTTON_HOLD;
         live(20000);
         TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
-        TEST_ASSERT_EQUAL_STRING("/Music/Someone/Test Disc/02 TWO.flac", s_dock.ripper.track[1].path);
-        check_card(); /* open each file under its original spelling and decode it */
+        TEST_ASSERT_EQUAL_STRING("/Music/Someone/Test Disc (2)/02 TWO.flac", s_dock.ripper.copy.track[1].path);
+        check_fresh_copy(); /* open each file under its original spelling and decode it */
     }
 }
 
@@ -297,50 +309,86 @@ static void test_which_names_are_one_file(void) {
         TEST_ASSERT_TRUE(files.close(file));
         files.remove_folder(files.context, album);
         files.remove_folder(files.context, "/Music/Band");
-        TEST_ASSERT_TRUE(files.exists(files.context, album)); /* also protects the nonempty parent */
+        TEST_ASSERT_TRUE(files.look(files.context, album) == FILE_PRESENT); /* also protects the nonempty parent */
         files.remove(files.context, album);
         files.remove_folder(files.context, "/Music/Band");
-        TEST_ASSERT_FALSE(files.exists(files.context, "/Music/Band"));
+        TEST_ASSERT_FALSE(files.look(files.context, "/Music/Band") == FILE_PRESENT);
         TEST_ASSERT_TRUE(FatFiles_Unmount());
     }
 }
 
-/* The old file and the one about to replace it coexist. Only the latter
- * should have the same ID as the installed song after the rename. */
-static uint64_t check_file_identity(DockFiles files) {
-    const char *song = "/Music/01.flac", *part = "/copying.tmp";
-    uint64_t old = 1u, fresh, installed;
-    TEST_ASSERT_EQUAL(FILE_MISSING, files.identify(files.context, song, &old)); /* no Music yet */
-    TEST_ASSERT_EQUAL_UINT64(0, old);
-    TEST_ASSERT_TRUE(files.make_folder(files.context, "/Music"));
-    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, "/Music", &old));
-    TEST_ASSERT_EQUAL_UINT64(0, old);
-    TEST_ASSERT_EQUAL(FILE_MISSING, files.identify(files.context, song, NULL));
-    DockFile *file = files.open(files.context, song, true);
-    TEST_ASSERT_NOT_NULL(file);
+static void write_file(DockFiles files, const char *path, const char *text) {
+    DockFile *file = files.open(files.context, path, true);
+    TEST_ASSERT_NOT_NULL_MESSAGE(file, path);
+    TEST_ASSERT_TRUE(files.write(file, text, strlen(text)));
     TEST_ASSERT_TRUE(files.close(file));
-    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, &old));
-    TEST_ASSERT_EQUAL_UINT64(0, old);
-
-    const char *paths[] = { song, part };
-    for (unsigned i = 0; i < 2; i++) {
-        file = files.open(files.context, paths[i], true);
-        TEST_ASSERT_NOT_NULL(file);
-        TEST_ASSERT_TRUE(files.write(file, "same", 4u));
-        TEST_ASSERT_TRUE(files.close(file));
-    }
-    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, &old));
-    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, part, &fresh));
-    TEST_ASSERT_TRUE(old && fresh && old != fresh);
-    TEST_ASSERT_TRUE(files.rename(files.context, part, song, true));
-    TEST_ASSERT_EQUAL(FILE_MISSING, files.identify(files.context, part, NULL));
-    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, NULL));
-    TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, song, &installed));
-    TEST_ASSERT_EQUAL_UINT64(fresh, installed);
-    return installed;
 }
 
-static void test_identifying_an_install_after_remount(void) {
+static void check_file(DockFiles files, const char *path, const char *text) {
+    char data[32] = "";
+    size_t got = 0;
+    DockFile *file = files.open(files.context, path, false);
+    TEST_ASSERT_NOT_NULL_MESSAGE(file, path);
+    TEST_ASSERT_TRUE(files.read(file, data, sizeof(data) - 1u, &got));
+    TEST_ASSERT_TRUE(files.close(file));
+    TEST_ASSERT_EQUAL_STRING(text, data);
+}
+
+/* The real card and the simulator's have to agree on all of this. */
+static void check_moving(DockFiles files) {
+    void *c = files.context;
+    char name[16];
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.look(c, "/from"));
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.look(c, "/from/01.flac")); /* nor is its folder */
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.list(c, "/from", 0, name, sizeof(name)));
+    TEST_ASSERT_TRUE(files.make_folder(c, "/from"));
+    TEST_ASSERT_TRUE(files.make_folder(c, "/to"));
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.list(c, "/from", 0, name, sizeof(name)));
+    write_file(files, "/from/01.flac", "one");
+    write_file(files, "/from/02.flac", "two");
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.list(c, "/from", 0, name, sizeof(name)));
+    TEST_ASSERT_EQUAL_STRING("01.flac", name);
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.list(c, "/from", 1, name, sizeof(name)));
+    TEST_ASSERT_EQUAL_STRING("02.flac", name);
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.list(c, "/from", 2, name, sizeof(name)));
+    TEST_ASSERT_EQUAL(FILE_UNKNOWN, files.list(c, "/from", 0, name, 4)); /* half a name is of no use */
+    TEST_ASSERT_EQUAL(FILES_SAME, files.compare(c, "/from", "/from"));
+    TEST_ASSERT_EQUAL(FILES_DISTINCT, files.compare(c, "/from", "/to"));
+    TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(c, "/from", "/nowhere"));
+
+    TEST_ASSERT_EQUAL(MOVE_GONE, files.move(c, "/nothing", "/to/nothing"));
+    TEST_ASSERT_EQUAL(MOVE_FAILED, files.move(c, "/from", "/nowhere/album")); /* that folder has to be there */
+    TEST_ASSERT_EQUAL(MOVE_DONE, files.move(c, "/from/01.flac", "/to/01.flac"));
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.look(c, "/from/01.flac"));
+    check_file(files, "/to/01.flac", "one");
+    write_file(files, "/from/01.flac", "mine");
+    TEST_ASSERT_EQUAL(MOVE_TAKEN, files.move(c, "/from/01.flac", "/to/01.flac"));
+    check_file(files, "/from/01.flac", "mine");
+    check_file(files, "/to/01.flac", "one");
+    TEST_ASSERT_EQUAL(MOVE_TAKEN, files.move(c, "/from", "/to"));
+    TEST_ASSERT_EQUAL(MOVE_DONE, files.move(c, "/from", "/to/An Album With a Longer Name"));
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.look(c, "/from"));
+    TEST_ASSERT_EQUAL(MOVE_DONE, files.move(c, "/from", "/to/An Album With a Longer Name")); /* before */
+    check_file(files, "/to/An Album With a Longer Name/01.flac", "mine");
+    check_file(files, "/to/An Album With a Longer Name/02.flac", "two");
+    files.remove_folder(c, "/to/An Album With a Longer Name");
+    TEST_ASSERT_EQUAL(FILE_PRESENT, files.look(c, "/to/An Album With a Longer Name")); /* it isn't empty */
+    files.remove(c, "/to/An Album With a Longer Name/01.flac");
+    files.remove(c, "/to/An Album With a Longer Name/02.flac");
+    files.remove_folder(c, "/to/An Album With a Longer Name");
+    files.remove(c, "/to/01.flac");
+    files.remove_folder(c, "/to");
+    TEST_ASSERT_EQUAL(FILE_MISSING, files.look(c, "/to"));
+}
+
+static void test_moving_in_the_simulator(void) {
+    PosixCard card = { .root = "dock-moving-XXXXXX" };
+    TEST_ASSERT_NOT_NULL(mkdtemp(card.root));
+    check_moving(PosixFiles(&card));
+    TEST_ASSERT_EQUAL(0, rmdir(card.root));
+}
+
+static void test_moving_on_a_card(void) {
     const BYTE formats[] = { FM_FAT32, FM_EXFAT };
     for (unsigned i = 0; i < 2; i++) {
         CardDrive drive;
@@ -348,28 +396,64 @@ static void test_identifying_an_install_after_remount(void) {
         format(formats[i]);
         TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
         TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
-        uint64_t installed = check_file_identity(files);
+        check_moving(files);
+        /* A card that doesn't answer proves nothing. */
+        write_file(files, "/01.flac", "one");
         TEST_ASSERT_TRUE(FatFiles_Unmount());
-
         TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
-        uint64_t id = installed;
-        s_player.fail_reads = 3; /* all three attempts to read a directory */
-        TEST_ASSERT_EQUAL(FILE_UNKNOWN, files.identify(files.context, "/Music/01.flac", &id));
-        TEST_ASSERT_EQUAL_UINT64(0, id);
-        TEST_ASSERT_EQUAL(FILE_PRESENT, files.identify(files.context, "/MUSIC/01.FLAC", &id));
-        TEST_ASSERT_EQUAL_UINT64(installed, id);
+        TEST_ASSERT_EQUAL(FILE_MISSING, files.look(files.context, "/02.flac"));
         TEST_ASSERT_TRUE(FatFiles_Unmount());
+        for (unsigned what = 0; what < 4; what++) {
+            char name[16];
+            TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+            s_player.fail_reads = 3; /* all three attempts */
+            if (what == 0) TEST_ASSERT_EQUAL(FILE_UNKNOWN, files.look(files.context, "/02.flac"));
+            if (what == 1) TEST_ASSERT_EQUAL(FILE_UNKNOWN, files.list(files.context, "/", 0, name, sizeof(name)));
+            if (what == 2) TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(files.context, "/01.flac", "/01.flac"));
+            if (what == 3) TEST_ASSERT_EQUAL(MOVE_FAILED, files.move(files.context, "/01.flac", "/02.flac"));
+            s_player.fail_reads = 0;
+            TEST_ASSERT_TRUE(FatFiles_Unmount());
+        }
     }
 }
 
-static void test_identifying_an_install_in_the_simulator(void) {
-    PosixCard card = { .root = "dock-identity-XXXXXX" };
-    TEST_ASSERT_NOT_NULL(mkdtemp(card.root));
-    DockFiles files = PosixFiles(&card);
-    check_file_identity(files);
-    files.remove(files.context, "/Music/01.flac");
-    files.remove_folder(files.context, "/Music");
-    TEST_ASSERT_EQUAL(0, rmdir(card.root));
+/* A file and a folder, cut short at each write. Moving again always gets there, with nothing lost. */
+static void test_a_move_that_is_cut_short(void) {
+    const BYTE formats[] = { FM_FAT32, FM_EXFAT };
+    for (unsigned i = 0; i < 4; i++) {
+        const char *from = i % 2u ? "/.nuno/album" : "/.nuno/album/01.flac";
+        const char *to = i % 2u ? "/Music/Someone With a Long Name/An Album With a Longer Name" : "/Music/Someone With a Long Name/01 A Song.flac";
+        const char *song = i % 2u ? "/Music/Someone With a Long Name/An Album With a Longer Name/01.flac" : to;
+        unsigned both = 0, cuts = 0;
+        for (unsigned cut = 1;; cut++) {
+            CardDrive drive;
+            DockFiles files;
+            tearDown(), setUp();
+            format(formats[i / 2u]);
+            TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+            TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+            TEST_ASSERT_TRUE(Files_MakeWayFor(&files, "/.nuno/album/01.flac"));
+            TEST_ASSERT_TRUE(Files_MakeWayFor(&files, to));
+            write_file(files, "/.nuno/album/01.flac", "one");
+            s_player.gone_after_writes = s_player.written + cut;
+            (void)files.move(files.context, from, to);
+            (void)FatFiles_Unmount();
+            if (!s_player.gone) break;
+            cuts++;
+            SimUsb_PlugIn(&s_player);
+            TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+            TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+            both += files.look(files.context, from) == FILE_PRESENT && files.look(files.context, to) == FILE_PRESENT;
+            TEST_ASSERT_EQUAL(MOVE_DONE, files.move(files.context, from, to));
+            TEST_ASSERT_EQUAL(FILE_MISSING, files.look(files.context, from));
+            check_file(files, song, "one");
+            write_file(files, "/.nuno/other", "two"); /* and its space isn't free */
+            check_file(files, song, "one");
+            TEST_ASSERT_TRUE(FatFiles_Unmount());
+        }
+        TEST_ASSERT_GREATER_THAN(1, cuts);
+        TEST_ASSERT_GREATER_THAN(0, both);
+    }
 }
 
 static void test_taken_away_and_put_back(void) {
@@ -626,11 +710,12 @@ static void test_a_slow_place_does_not_stop_the_copy(void) {
         TEST_ASSERT_LESS_OR_EQUAL(cycles + 1u, s_cycles); /* the player was not switched off for it */
         TEST_ASSERT_EQUAL(0, s_player.status.doubtful);
         TEST_ASSERT_TRUE(s_drive.open && s_player.ejected);
-        check_card();
+        if (forced) check_fresh_copy();
+        else check_card();
     }
 }
 
-static void test_kept_song_follows_the_album_after_a_restart(void) {
+static void test_a_fresh_copy_waits_for_a_song_it_lacks(void) {
     static const char *const titles[] = { "One", "Two", "Three" };
     const BYTE formats[] = { FM_FAT32, FM_EXFAT };
     for (unsigned i = 0; i < 2; i++) {
@@ -643,7 +728,7 @@ static void test_kept_song_follows_the_album_after_a_restart(void) {
         TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
 
         s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Test Disc", "Someone", titles, NULL, 3);
-        slow_drive(3500, 40, 2000); /* song three stalls after we kept song two */
+        slow_drive(3500, 40, 2000); /* song three stalls after we gave up on song two */
         s_drive.scratch[1] = (Scratch){ .first = 1501, .count = 299, .unreadable = true };
         s_drive.scratches = 2;
         put_disc_in();
@@ -651,11 +736,54 @@ static void test_kept_song_follows_the_album_after_a_restart(void) {
         s_button = BUTTON_HOLD;
         live(600000);
         TEST_ASSERT_EQUAL(1, s_restarts);
-        TEST_ASSERT_EQUAL(RIP_PARTLY, s_dock.result);
+        TEST_ASSERT_EQUAL(RIP_OLD_KEPT, s_dock.result);
+        TEST_ASSERT_EQUAL(RIP_STAGE_FAILED, s_player.status.stage);
         TEST_ASSERT_EQUAL_STRING("Song 2 can't be read. Old copy kept.", s_player.status.message);
-        TEST_ASSERT_EQUAL_STRING("/Music/Someone/Test Disc/02 Two.flac", s_dock.ripper.track[1].path);
+        TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+        TEST_ASSERT_TRUE(s_drive.open && s_player.ejected);
+        check_card_in("/Music/Someone/Before");
+
+        s_drive.scratches = 0; /* cleaned. Nobody has to hold the button again */
+        uint32_t read = s_drive.sectors_read;
+        put_disc_in();
+        live(20000);
+        TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+        TEST_ASSERT_LESS_THAN(1000, s_drive.sectors_read - read);
         check_card();
+        CardDrive drive;
+        DockFiles files;
+        TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
+        TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+        TEST_ASSERT_EQUAL(FILE_MISSING, files.look(files.context, "/Music/Someone/Before"));
+        TEST_ASSERT_TRUE(FatFiles_Unmount());
     }
+}
+
+static void take_away_near_the_end(void *context, const DockView *view) {
+    show(context, view);
+    if (view->mood == MOOD_COPYING && view->permille >= 700u) s_here = false, s_player.gone = true;
+}
+
+/* Once the card knows that somebody insisted, taking the player away doesn't start it all over. */
+static void test_a_fresh_copy_goes_on_when_the_player_is_back(void) {
+    s_here = true;
+    put_disc_in();
+    live(8000);
+    TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+    uint32_t read = s_drive.sectors_read;
+    put_disc_in();
+    live(600);
+    s_button = BUTTON_HOLD;
+    s_host.show = take_away_near_the_end;
+    live(20000);
+    s_host.show = show;
+    TEST_ASSERT_EQUAL(MOOD_NEEDS_PLAYER, s_view.mood);
+    TEST_ASSERT_FALSE(s_dock.again);
+    s_here = true;
+    live(20000);
+    TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+    TEST_ASSERT_LESS_THAN(3u * START[3], s_drive.sectors_read - read); /* twice would be all of it, twice */
+    check_fresh_copy();
 }
 
 static void slow_second_pass(void *context, const DockView *view) {
@@ -688,7 +816,8 @@ static void test_a_timeout_while_encoding_reclaims_the_partial_file(void) {
             DWORD reported, actual;
             TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&drive, &s_player.bot));
             TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
-            TEST_ASSERT_FALSE(files.exists(files.context, LOG_FOLDER "/copying.tmp"));
+            char name[16]; /* nothing is left of the hidden copy */
+            TEST_ASSERT_EQUAL(FILE_MISSING, files.list(files.context, COPY_FOLDER, 0, name, sizeof(name)));
             TEST_ASSERT_EQUAL(FR_OK, f_getfree("", &reported, &volume));
             volume->free_clst = 0xFFFFFFFFu; /* force a scan, bypass FAT32's FSInfo */
             TEST_ASSERT_EQUAL(FR_OK, f_getfree("", &actual, &volume));
@@ -1023,7 +1152,7 @@ static void put_file(const DockFiles *files, const uint8_t *data, size_t size) {
     DockFile *f = files->open(files->context, UPDATE_PATH, true);
     TEST_ASSERT_TRUE(f && files->write(f, data, size) && files->close(f));
 }
-static bool there(const DockFiles *files, const char *path) { return files->exists(files->context, path); }
+static bool there(const DockFiles *files, const char *path) { return (files->look(files->context, path) == FILE_PRESENT); }
 
 static void test_new_firmware(void) {
     static uint8_t file[40000 + 16];
@@ -1145,8 +1274,9 @@ int main(void) {
     RUN_TEST(test_one_disc_after_another);
     RUN_TEST(test_case_only_rerip_on_fat);
     RUN_TEST(test_which_names_are_one_file);
-    RUN_TEST(test_identifying_an_install_after_remount);
-    RUN_TEST(test_identifying_an_install_in_the_simulator);
+    RUN_TEST(test_moving_in_the_simulator);
+    RUN_TEST(test_moving_on_a_card);
+    RUN_TEST(test_a_move_that_is_cut_short);
     RUN_TEST(test_taken_away_and_put_back);
     RUN_TEST(test_cradle_power_during_blocked_read);
     RUN_TEST(test_taken_away_during_power_cycle);
@@ -1159,7 +1289,8 @@ int main(void) {
     RUN_TEST(test_other_things_in_the_way);
     RUN_TEST(test_a_slow_place_does_not_stop_the_copy);
     RUN_TEST(test_a_timeout_while_encoding_reclaims_the_partial_file);
-    RUN_TEST(test_kept_song_follows_the_album_after_a_restart);
+    RUN_TEST(test_a_fresh_copy_waits_for_a_song_it_lacks);
+    RUN_TEST(test_a_fresh_copy_goes_on_when_the_player_is_back);
     RUN_TEST(test_the_player_gets_its_time_after_a_silence);
     RUN_TEST(test_slow_spinup);
     RUN_TEST(test_spinup_past_the_deadline);

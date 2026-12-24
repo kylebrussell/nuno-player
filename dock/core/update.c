@@ -91,14 +91,15 @@ static UpdateResult install(DockFile *file, const DockFiles *files, const Update
 }
 
 UpdateResult Update_Install(const DockFiles *files, const UpdateFlash *flash) {
-    DockFile *file = files->exists(files->context, UPDATE_PATH) ? files->open(files->context, UPDATE_PATH, false) : NULL;
+    DockFile *file = files->look(files->context, UPDATE_PATH) == FILE_PRESENT ? files->open(files->context, UPDATE_PATH, false) : NULL;
     if (!file) {
         return UPDATE_NONE;
     }
     UpdateResult result = install(file, files, flash);
     (void)files->close(file);
     if (result == UPDATE_BAD_FILE) {
-        (void)files->rename(files->context, UPDATE_PATH, UPDATE_PATH ".bad", true);
+        files->remove(files->context, UPDATE_PATH ".bad");
+        (void)files->move(files->context, UPDATE_PATH, UPDATE_PATH ".bad");
     } else if (result != UPDATE_FAILED) {
         files->remove(files->context, UPDATE_PATH);
     }

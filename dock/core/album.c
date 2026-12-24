@@ -190,6 +190,9 @@ void Album_Folder(const Album *album, unsigned copy, char out[PATH_ROOM]) {
     append_part(out, 60u, album->artist);
     strcat(out, "/");
     append_part(out, 80u, album->title);
+    if (album->discs > 1u && album->disc > 1u) {
+        snprintf(out + strlen(out), PATH_ROOM - strlen(out), " (Disc %u)", album->disc);
+    }
     if (copy > 1u) {
         snprintf(out + strlen(out), PATH_ROOM - strlen(out), " (%u)", copy);
     }

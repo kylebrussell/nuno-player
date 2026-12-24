@@ -2,6 +2,7 @@
 
 #include "ff.h"
 #include "diskio.h"
+#include "two_names.h"
 
 #include <string.h>
 
@@ -101,37 +102,34 @@ static bool close_file(DockFile *file) {
     return f_close(&file->fil) == FR_OK;
 }
 
-static bool exists(void *context, const char *path) {
+static FileStatus found(FRESULT result) {
+    return result == FR_OK ? FILE_PRESENT : result == FR_NO_FILE || result == FR_NO_PATH ? FILE_MISSING : FILE_UNKNOWN;
+}
+
+static FileStatus look(void *context, const char *path) {
     (void)context;
-    return f_stat(path, NULL) == FR_OK;
+    return found(f_stat(path, NULL));
 }
 
-static FileStatus identify(void *context, const char *path, uint64_t *id) {
-    if (id) *id = 0u;
-    FILINFO info;
-    FRESULT result = f_stat(path, id ? &info : NULL);
-    if (result == FR_NO_FILE || result == FR_NO_PATH) return FILE_MISSING;
-    if (result != FR_OK) return FILE_UNKNOWN;
-    if (!id || (info.fattrib & AM_DIR) || !info.fsize) return FILE_PRESENT;
-
-    /* FatFs exposes the first cluster on the open file. A rename keeps it,
-     * even when another file used to have the destination's name. */
-    DockFile *file = open_file(context, path, false);
-    if (!file) return FILE_UNKNOWN;
-    DWORD cluster = file->fil.obj.sclust;
-    if (!close_file(file) || cluster < 2u) return FILE_UNKNOWN;
-    *id = cluster;
-    return FILE_PRESENT;
+static FileStatus list(void *context, const char *folder, unsigned index, char *name, size_t room) {
+    (void)context;
+    static DIR dir;
+    static FILINFO info;
+    FRESULT result = f_opendir(&dir, folder);
+    if (result != FR_OK) return found(result);
+    do {
+        result = f_readdir(&dir, &info);
+    } while (result == FR_OK && info.fname[0] && index-- > 0u);
+    if (f_closedir(&dir) != FR_OK || result != FR_OK || strlen(info.fname) >= room) return FILE_UNKNOWN;
+    strcpy(name, info.fname);
+    return name[0] ? FILE_PRESENT : FILE_MISSING;
 }
 
-static bool detach(void *context, const char *path) {
-    DockFile *file = edit_file(context, path);
-    if (!file) return false;
-    file->fil.obj.sclust = 0u;
-    file->fil.obj.objsize = 0u;
-    file->fil.obj.stat = 0u;
-    bool ok = write_file(file, "", 0u); /* marks the entry as changed, so that closing saves it */
-    return close_file(file) && ok;
+static FileRelation compare(void *context, const char *a, const char *b) {
+    (void)context;
+    DWORD one, two;
+    if (f_start(a, &one) != FR_OK || f_start(b, &two) != FR_OK) return FILES_UNKNOWN;
+    return one && one == two ? FILES_SAME : FILES_DISTINCT; /* empty files start nowhere */
 }
 
 static bool make_folder(void *context, const char *path) {
@@ -140,31 +138,14 @@ static bool make_folder(void *context, const char *path) {
     return result == FR_OK || result == FR_EXIST;
 }
 
-static bool rename_file(void *context, const char *from, const char *to, bool replace) {
-    FRESULT result = f_rename(from, to);
-    if (replace && result == FR_EXIST) {
-        uint64_t here, there;
-        if (identify(context, from, &here) != FILE_PRESENT || identify(context, to, &there) != FILE_PRESENT) return false;
-        if (here && here == there) {
-            /* The card was unplugged while this file had both names. Only the old name has to go:
-             * removing either in the usual way would free the data of both. */
-            return detach(context, from) && f_unlink(from) == FR_OK;
-        }
-        result = f_unlink(to) == FR_OK ? f_rename(from, to) : FR_DENIED;
-    }
-    return result == FR_OK;
-}
-
-static FileRelation compare(void *context, const char *a, const char *b) {
-    DockFile *one = open_file(context, a, false), *two = open_file(context, b, false);
-    /* Where a file starts is what tells it from others. Empty ones start nowhere. */
-    FileRelation result = FILES_UNKNOWN;
-    if (one && two && one->fil.obj.sclust && two->fil.obj.sclust) {
-        result = one->fil.obj.sclust == two->fil.obj.sclust ? FILES_SAME : FILES_DISTINCT;
-    }
-    if (one) (void)close_file(one);
-    if (two) (void)close_file(two);
-    return result;
+static MoveResult move(void *context, const char *from, const char *to) {
+    FileStatus here = look(context, from), there = look(context, to);
+    if (here == FILE_UNKNOWN || there == FILE_UNKNOWN) return MOVE_FAILED;
+    if (here == FILE_MISSING) return there == FILE_PRESENT ? MOVE_DONE : MOVE_GONE;
+    if (there == FILE_MISSING) return f_rename(from, to) == FR_OK ? MOVE_DONE : MOVE_FAILED;
+    FileRelation relation = compare(context, from, to);
+    if (relation != FILES_SAME) return relation == FILES_DISTINCT ? MOVE_TAKEN : MOVE_FAILED;
+    return f_forget(from, to) == FR_OK ? MOVE_DONE : MOVE_FAILED; /* the card was unplugged half-way */
 }
 
 static void remove_file(void *context, const char *path) {
@@ -202,9 +183,8 @@ bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
     *files = (DockFiles){
         .open = open_file, .read = read_file, .write = write_file, .sync = sync_file,
         .seek = seek_file, .size = size_of, .close = close_file,
-        .edit = edit_file, .exists = exists, .identify = identify, .detach = detach,
-        .make_folder = make_folder,
-        .rename = rename_file, .compare = compare, .remove = remove_file,
+        .edit = edit_file, .look = look, .list = list, .compare = compare,
+        .make_folder = make_folder, .move = move, .remove = remove_file,
         .remove_folder = remove_folder, .free_bytes = free_bytes,
     };
     return true;

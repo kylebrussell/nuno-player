@@ -274,11 +274,11 @@ int main(int argc, char **argv) {
     rip.fancy = isatty(STDOUT_FILENO);
     RipResult result = seen ? Ripper_Run(&ripper, &host, &settings, seen, again) : RIP_STOPPED;
 
-    printf("%s%s: %s - %s\n", rip.fancy ? "\r\033[K" : "", result == RIP_PARTLY ? ripper.status.message : RipResult_Text(result), ripper.album.artist, ripper.album.title);
-    if (result <= RIP_ALREADY_THERE) {
-        printf("%s%s\n", card.root, ripper.folder);
+    printf("%s%s: %s - %s\n", rip.fancy ? "\r\033[K" : "", result == RIP_PARTLY || result == RIP_OLD_KEPT ? ripper.status.message : RipResult_Text(result), ripper.album.artist, ripper.album.title);
+    if (result == RIP_DONE || result == RIP_PARTLY) {
+        printf("%s%s\n", card.root, ripper.copy.folder);
         for (unsigned i = 0; i < ripper.toc.count; i++) {
-            const RippedTrack *track = &ripper.track[i];
+            const RippedTrack *track = &ripper.copy.track[i];
             if (!track->done) {
                 printf("%2u  %s  (not copied)\n", ripper.toc.track[i].number, ripper.album.track[i].title);
                 continue;
