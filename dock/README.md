@@ -33,7 +33,7 @@ The player shows how far the copy is:
 | The leading one amber | reading a scratched place again |
 | All green | finished |
 | The middle one breathing | there's a disc, but no player |
-| Two red blinks, repeating | it didn't work; the player says why |
+| Two red blinks, repeating | it didn't work, or some songs could not be read; the player says more |
 | The first one amber | the charger is too weak |
 
 | Button | |
@@ -41,7 +41,7 @@ The player shows how far the copy is:
 | Press | open the tray, or stop copying |
 | Hold | copy the disc again, even if it's on the player |
 
-Wait for green before lifting the player off. If the player comes loose, put it and the disc back. The dock checks the saved tracks and carries on from the interrupted song. If the player reports a save or eject error, leave it docked and hold the button to retry.
+Wait for green before lifting the player off. If the player comes loose, put it and the disc back. The dock checks the saved tracks and carries on from the interrupted song. If the CD drive stops answering, the dock restarts it and carries on by itself. If the player reports a save or eject error, leave it docked and hold the button to retry.
 
 ## How good are the copies?
 
@@ -51,9 +51,13 @@ The dock writes FLAC, which keeps every bit of the CD. The hard part is getting 
 - Places that differ or are flagged get read again, up to 20 times, until enough readings agree.
 - Each drive model starts reading a little early or late. The dock corrects that for the drives it knows, so the copy is exact to the sample.
 - The dock fills small gaps it can't read with silence. The player warns about damage, and the log and desktop software show which songs are affected. The warning stays with a song when you resume a copy.
-- If the drive refuses audio commands or an entire song is unreadable, the dock stops and keeps any previous copy of that song. Try cleaning the disc or using another drive.
+- A song that can't be read at all is left out, and the dock copies the rest. An earlier copy of that song stays. Clean the disc and put it in again, and the dock tries only the missing songs.
+- A bad spot can make the drive stop answering. The dock then reads that song one sector at a time, and leaves out the song if it happens five times. If the drive keeps stopping, the dock gives up and the player says "The CD drive stopped". Hold the button to try again.
+- If the drive refuses audio commands, the dock stops. Try another drive.
 
 Each song gets its names, its number and its loudness, so Sound Check works. The log of every disc is in `.nuno/rips` on the card, with checksums.
+
+You can edit the songs' tags in other programs. The dock still recognises them if the disc ID and song number stay, and `2`, `02` and `2/12` all count as song 2.
 
 If another disc already uses one of the filenames, the dock tries a numbered album folder. A copy that has already saved songs in a folder stops if another file blocks the next song. Move the conflicting file with a computer before trying again.
 

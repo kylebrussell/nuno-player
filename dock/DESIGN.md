@@ -127,9 +127,19 @@ Both power switches are off until the firmware turns them on (pull-downs on the 
 | `/.nuno/dock.ini` | settings |
 | `/.nuno/dock.bin` | new dock firmware, if any |
 
-The dock checks the disc ID and track number in a FLAC before reusing or replacing it.
-During a forced copy, a `previous` log entry keeps the old filename until the new track is saved.
-Only `track` entries are complete. Each `spot` line records a damaged range in sectors relative to
+The dock checks the disc ID and track number in a FLAC before reusing or replacing it. Other programs
+may have rewritten the tags: names count in any case, and `2`, `02` and `2/12` are the same number.
+
+In the log, every song has one of three lines:
+
+| Line | Meaning |
+|---|---|
+| `track N ... file F` | it is there |
+| `previous N ... file F` | the same, for an earlier copy that a new one is about to replace |
+| `missing N title T` | it isn't there; in a log that ends with `complete`, because it could not be read |
+
+A disc with missing songs gets only those when it is put in again, under the names the album has by then.
+Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to
 the start of that track. The total of doubtful sectors includes those lost entirely.
 
 ## What the dock tells the player
@@ -140,5 +150,21 @@ dock checks for `nuno` in the drive's INQUIRY answer first.
 
 The dock reports “Finishing” while it flushes and ejects the card. It sends the result over the
 same USB connection after eject. The player clears that result when a new host configures the drive.
+A disc with missing songs ends as `RIP_STAGE_DONE` with `unread` above zero.
+
 On a transfer timeout, the dock resets the USB host and hub before returning the buffer to the caller.
 Both devices then enumerate again.
+
+## When the CD drive stops answering
+
+That is no fault of the player's card, so the dock doesn't report one. It restarts the drive, tells the
+player "Reading the disc" meanwhile, and resumes. `ReaderSilences` remembers where it happened until the
+disc is changed, so the next try asks for less:
+
+1. The first time in a song, that song is read sector by sector. Nothing is given up yet.
+2. If a single sector does it, 23 sectors from there on become silence.
+3. After 5 times in one song, that song is left out.
+4. After 16 times on one disc, or 3 outside any song, or a minute without the drive, the dock gives up.
+
+After 46 unreadable sectors in a row, the reader asks only for the last of each 23 until one can be read.
+If a song starts like that and none of 16 places all over it can be read, the song is left out.
