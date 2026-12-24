@@ -30,8 +30,8 @@ static bool going_on(void *context, bool repairing) {
 static bool read_track(uint32_t start, uint32_t sectors, bool twice) {
     s_reader.drive = &s_drive.mmc;
     s_reader.seen = s_seen;
-    s_reader.offset = 6;
-    s_reader.disc_end = DISC;
+    s_reader.offset = s_drive.offset;
+    s_reader.disc_end = s_drive.start[s_drive.tracks];
     s_reader.agree = 3;
     s_reader.attempts = 20;
     s_reader.twice = twice;
@@ -188,6 +188,16 @@ static void test_a_dead_track_is_given_up_soon(void) {
     TEST_ASSERT_EQUAL(0, wrong_sectors(4000, 1000));
 }
 
+static void test_padding_is_not_proof_of_a_readable_track(void) {
+    s_drive.offset = -588; /* the first sector is entirely before the disc */
+    s_drive.scratches = 1;
+    s_drive.scratch[0] = (Scratch){ .first = 0, .count = 4000, .unreadable = true };
+    TEST_ASSERT_FALSE(read_track(0, 4000, true));
+    TEST_ASSERT_TRUE(s_reader.dead);
+    TEST_ASSERT_FALSE(s_reader.have_audio);
+    TEST_ASSERT_LESS_THAN(120, s_drive.busy_us / 1000000u);
+}
+
 static void test_a_long_hole_does_not_take_for_ever(void) {
     s_drive.scratches = 1;
     s_drive.scratch[0] = (Scratch){ .first = 700, .count = 2500, .unreadable = true };
@@ -238,6 +248,39 @@ static void test_a_slow_place_is_read_sector_by_sector(void) {
     /* It is about that track only. */
     Reader_Track(&s_reader, 4000, 1000);
     TEST_ASSERT_FALSE(s_reader.singly);
+}
+
+static void test_cache_reads_avoid_slow_places_on_a_short_disc(void) {
+    static const uint32_t start[] = { 0, 600, 1200, 2100 };
+    load_disc(&s_drive, s_pcm, start, 3);
+    s_drive.has_c2 = false;
+    s_drive.scratches = 2;
+    s_drive.scratch[0] = (Scratch){ .first = 0, .count = 40, .slow_ms = 2000 };
+    s_drive.scratch[1] = (Scratch){ .first = 100, .count = 200, .wrong = 0.3 };
+    TEST_ASSERT_TRUE(read_after_silences(0, 600));
+    TEST_ASSERT_EQUAL(1, s_drive.timeouts);
+    TEST_ASSERT_GREATER_THAN(30, s_reader.report.reread); /* the second pass did not come from memory */
+    TEST_ASSERT_EQUAL(0, wrong_sectors(0, 600));
+
+    /* If the far end fails too, seek a little way in from there. */
+    s_drive.scratches = 3;
+    s_drive.scratch[2] = (Scratch){ .first = 2080, .count = 1, .slow_ms = 60000 };
+    TEST_ASSERT_TRUE(read_after_silences(0, 600));
+    TEST_ASSERT_EQUAL(2, s_drive.timeouts);
+    TEST_ASSERT_EQUAL(READER_NO_TRACK, s_silences.silence[1].track);
+    TEST_ASSERT_GREATER_THAN(30, s_reader.report.reread);
+    TEST_ASSERT_EQUAL(0, wrong_sectors(0, 600));
+}
+
+static void test_no_vote_from_memory_when_all_seeks_fail(void) {
+    static const uint32_t start[] = { 0, 600, 2100 };
+    load_disc(&s_drive, s_pcm, start, 2);
+    s_drive.has_c2 = false;
+    s_drive.scratches = 1;
+    s_drive.scratch[0] = (Scratch){ .first = 600, .count = 1500, .unreadable = true };
+    TEST_ASSERT_TRUE(read_track(0, 300, true));
+    TEST_ASSERT_EQUAL(300, s_reader.report.doubtful);
+    TEST_ASSERT_EQUAL(0, s_reader.report.lost);
 }
 
 static void test_a_sector_that_stops_the_drive_is_left_out(void) {
@@ -324,9 +367,12 @@ int main(void) {
     RUN_TEST(test_many_kinds_of_luck);
     RUN_TEST(test_a_drive_that_disappears);
     RUN_TEST(test_a_dead_track_is_given_up_soon);
+    RUN_TEST(test_padding_is_not_proof_of_a_readable_track);
     RUN_TEST(test_a_long_hole_does_not_take_for_ever);
     RUN_TEST(test_a_bad_start_is_not_a_dead_track);
     RUN_TEST(test_a_slow_place_is_read_sector_by_sector);
+    RUN_TEST(test_cache_reads_avoid_slow_places_on_a_short_disc);
+    RUN_TEST(test_no_vote_from_memory_when_all_seeks_fail);
     RUN_TEST(test_a_sector_that_stops_the_drive_is_left_out);
     RUN_TEST(test_patience_ends);
     RUN_TEST(test_a_bad_place_elsewhere_is_not_held_against_a_track);

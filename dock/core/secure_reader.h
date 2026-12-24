@@ -68,6 +68,7 @@ typedef struct {
     MmcResult trouble;     /* MMC_GONE or a refusal that is not localized damage */
     bool singly;           /* ask for one sector at a time */
     bool alive;            /* some of the track can be read, so all of it is worth trying */
+    bool cached;           /* a seek has not yet separated the two passes */
     uint32_t barren;       /* sectors just before this place that gave nothing */
     unsigned away;         /* which place to go to when looking away; the ones before were no good */
 

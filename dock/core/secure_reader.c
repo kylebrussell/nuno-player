@@ -58,11 +58,11 @@ static bool set_speed(SecureReader *reader, unsigned speed) {
     return Mmc_SetSpeed(reader->drive, speed) != MMC_GONE || fell_silent(reader, reader->track_start, reader->track_start, 0u);
 }
 
-/* Has the drive fallen silent within half a minute of music from here? */
-static bool silent_near(const SecureReader *reader, uint32_t sector) {
+/* Has the drive fallen silent within this many sectors of here? */
+static bool silent_near(const SecureReader *reader, uint32_t sector, uint32_t distance) {
     for (unsigned i = 0; reader->silences && i < reader->silences->count; i++) {
         uint32_t at = reader->silences->silence[i].at;
-        if ((at > sector ? at - sector : sector - at) < AWAY / 2u) {
+        if ((at > sector ? at - sector : sector - at) < distance) {
             return true;
         }
     }
@@ -144,6 +144,13 @@ static int64_t raw_place(const SecureReader *reader, uint32_t sector, uint32_t *
     return first;
 }
 
+/* A large drive offset can put whole sectors beyond the disc. Their padding
+ * is expected, but tells us nothing about whether the track can be read. */
+static bool has_audio(const SecureReader *reader, uint32_t sector, SectorState state) {
+    int64_t sample = (int64_t)sector * SECTOR_SAMPLES + reader->offset;
+    return state != SECTOR_MISSING && sample + SECTOR_SAMPLES > 0 && sample < (int64_t)reader->disc_end * SECTOR_SAMPLES;
+}
+
 /* Reads sectors as they were on the master, with the drive's offset taken out. */
 static bool read_true(SecureReader *reader, uint32_t start, uint32_t count, uint8_t *out, SectorState *state) {
     static uint8_t pcm[READER_RAW_CHUNK * SECTOR_BYTES];
@@ -157,6 +164,7 @@ static bool read_true(SecureReader *reader, uint32_t start, uint32_t count, uint
     memcpy(out, pcm + skip, (size_t)count * SECTOR_BYTES);
     for (uint32_t i = 0; i < count; i++) {
         state[i] = skip && head[i + 1u] > body[i] ? head[i + 1u] : body[i];
+        reader->alive = reader->alive || has_audio(reader, start + i, state[i]);
     }
     return true;
 }
@@ -198,7 +206,8 @@ static bool read_on(SecureReader *reader, uint32_t start, uint32_t count, uint8_
     if (reader->barren >= BARREN) {
         uint32_t skip;
         SectorState head, body;
-        if (!read_raw(reader, raw_place(reader, start + count - 1u, &skip), 1u, skip, out, &head, &body)) {
+        int64_t first = raw_place(reader, start + count - 1u, &skip);
+        if (!read_raw(reader, first, 1u, skip, out, &head, &body)) {
             return false;
         }
         if (body == SECTOR_MISSING) {
@@ -221,11 +230,8 @@ static bool read_on(SecureReader *reader, uint32_t start, uint32_t count, uint8_
 
 /* Trying everything on a track that is all damage would take the drive hours. When its
  * start gives nothing at all, look at places all over it before going on. */
-static bool worth_it(SecureReader *reader, const SectorState *state, uint32_t count) {
+static bool worth_it(SecureReader *reader) {
     static uint8_t ignored[SECTOR_BYTES];
-    for (uint32_t i = 0; i < count && !reader->alive; i++) {
-        reader->alive = state[i] != SECTOR_MISSING;
-    }
     if (reader->alive || reader->barren < BARREN) {
         return true;
     }
@@ -235,7 +241,6 @@ static bool worth_it(SecureReader *reader, const SectorState *state, uint32_t co
         if (!reader->going_on(reader->context, true) || !read_true(reader, sector, 1u, ignored, &there)) {
             return false;
         }
-        reader->alive = there != SECTOR_MISSING;
     }
     reader->dead = !reader->alive;
     return reader->alive;
@@ -249,7 +254,7 @@ bool Reader_Survey(SecureReader *reader, uint32_t start, uint32_t sectors) {
     for (uint32_t at = 0; at < sectors; at += READER_CHUNK) {
         uint32_t count = sectors - at < READER_CHUNK ? sectors - at : READER_CHUNK;
         if (!reader->going_on(reader->context, false) || !read_on(reader, start + at, count, reader->fresh, state) ||
-            !worth_it(reader, state, count)) {
+            !worth_it(reader)) {
             return false;
         }
         for (uint32_t i = 0; i < count; i++) {
@@ -312,45 +317,70 @@ static void note_doubt(ReaderReport *report, uint32_t sector) {
     report->spots++; /* may go past the ones there is room for */
 }
 
-/* One, two or three minutes before or after, or else the end of the disc that is further off. */
-static uint32_t somewhere_else(const SecureReader *reader, uint32_t sector) {
+/* Try one, two or three minutes before or after. On a short disc try
+ * the farther end first, then the other end, then a little way in. */
+static uint32_t somewhere_else(const SecureReader *reader, uint32_t sector, unsigned place) {
     const uint32_t last = reader->disc_end > READER_RAW_CHUNK + 1u ? reader->disc_end - READER_RAW_CHUNK - 1u : 0u;
-    for (unsigned i = reader->away; i < 2u * AWAY_PLACES; i++) {
-        uint32_t distance = AWAY * (i / 2u + 1u);
-        bool after = i % 2u != 0u;
-        if (after ? sector + distance > last : sector < distance) {
-            continue;
+    uint32_t away, gap = AWAY / 2u;
+    if (place < 2u * AWAY_PLACES) {
+        uint32_t distance = AWAY * (place / 2u + 1u);
+        bool after = place % 2u != 0u;
+        if (after ? (sector > last || distance > last - sector) : sector < distance) {
+            return UINT32_MAX;
         }
-        uint32_t away = after ? sector + distance : sector - distance;
-        if (!silent_near(reader, away)) {
-            return away;
+        away = after ? sector + distance : sector - distance;
+    } else {
+        /* Half a minute can cover a whole short disc. Reduce that margin,
+         * but never let a seek overlap a request that timed out. */
+        if (gap > last / 16u) {
+            gap = last / 16u;
+        }
+        if (gap < READER_RAW_CHUNK) {
+            gap = READER_RAW_CHUNK;
+        }
+        uint32_t inset = (place / 2u - AWAY_PLACES) * gap;
+        if (inset > last / 2u) {
+            return UINT32_MAX;
+        }
+        bool right = (sector <= last / 2u) == (place % 2u == 0u);
+        away = right ? last - inset : inset;
+        uint32_t distance = sector > away ? sector - away : away - sector;
+        if (distance < AWAY / 2u && distance < last / 3u) {
+            return UINT32_MAX;
         }
     }
-    uint32_t far = sector > last / 2u ? 0u : last;
-    return silent_near(reader, far) ? last - far : far;
+    return silent_near(reader, away, gap) ? UINT32_MAX : away;
 }
 
 /* Makes the drive forget what it just read, so that it has to look again. What is wrong
  * with the place that it goes to instead is not this track's fault. */
 static bool look_away(SecureReader *reader, uint32_t sector) {
     static uint8_t ignored[READER_CHUNK * SECTOR_BYTES];
-    for (unsigned place = 0; place <= 2u * AWAY_PLACES; place++) {
-        uint32_t away = somewhere_else(reader, sector);
+    const unsigned places = 2u * AWAY_PLACES + 6u; /* three more choices at each end */
+    const unsigned first = reader->away;
+    for (unsigned i = 0; i < places; i++) {
+        unsigned place = (first + i) % places;
+        uint32_t away = somewhere_else(reader, sector, place);
+        if (away == UINT32_MAX) {
+            continue;
+        }
         MmcResult result = Mmc_ReadAudio(reader->drive, away, READER_CHUNK, false, ignored);
         if (result == MMC_GONE) {
             return fell_silent(reader, READER_NO_TRACK, away, 0u);
         }
         if (result == MMC_OK) {
-            break;
+            reader->cached = false;
+            return true;
         }
-        reader->away = (reader->away + 1u) % (2u * AWAY_PLACES + 1u);
+        reader->away = (place + 1u) % places;
     }
-    return true;
+    return false; /* no seek succeeded, so the next read may come from memory */
 }
 
 bool Reader_Begin(SecureReader *reader, uint32_t start) {
     reader->barren = 0u;
-    return !reader->twice || look_away(reader, start); /* a short track could still be in its memory */
+    reader->cached = reader->twice && !look_away(reader, start);
+    return reader->trouble != MMC_GONE;
 }
 
 bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t count, uint8_t *out) {
@@ -359,19 +389,14 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
     uint32_t unsettled = 0;
 
     if (!reader->going_on(reader->context, false) || !read_on(reader, start + at, count, out, state) ||
-        !worth_it(reader, state, count)) {
+        !worth_it(reader)) {
         return false;
     }
     for (uint32_t i = 0; i < count; i++) {
         uint32_t checksum = checksum_of(out + i * SECTOR_BYTES);
-        uint32_t before = reader->twice ? reader->seen[at + i] : 0u;
+        uint32_t before = reader->twice && !reader->cached ? reader->seen[at + i] : 0u;
         open[i] = state[i] != SECTOR_GOOD || (reader->twice && checksum != before);
-        /* A large drive offset can put whole sectors beyond the disc. Those
-         * zeros are expected, but they aren't evidence of a successful read. */
-        int64_t sample = (int64_t)(start + at + i) * SECTOR_SAMPLES + reader->offset;
-        if (state[i] != SECTOR_MISSING && sample + SECTOR_SAMPLES > 0 && sample < (int64_t)reader->disc_end * SECTOR_SAMPLES) {
-            reader->have_audio = true;
-        }
+        reader->have_audio = reader->have_audio || has_audio(reader, start + at + i, state[i]);
         if (!open[i]) {
             continue;
         }
@@ -401,8 +426,16 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
         while (!open[first]) first++;
         while (!open[last]) last--;
         uint32_t span = last - first + 1u;
-        if (!reader->going_on(reader->context, true) || !look_away(reader, start + at) ||
-            !read_true(reader, start + at + first, span, reader->fresh, state)) {
+        if (!reader->going_on(reader->context, true)) {
+            return false;
+        }
+        if (!look_away(reader, start + at)) {
+            if (reader->trouble == MMC_GONE) {
+                return false;
+            }
+            break; /* another copy from memory would not be an independent vote */
+        }
+        if (!read_true(reader, start + at + first, span, reader->fresh, state)) {
             return false;
         }
         nothing++;
@@ -411,7 +444,7 @@ bool Reader_Next(SecureReader *reader, uint32_t start, uint32_t at, uint32_t cou
             if (!open[i] || state[k] == SECTOR_MISSING) {
                 continue;
             }
-            reader->have_audio = true;
+            reader->have_audio = reader->have_audio || has_audio(reader, start + at + i, state[k]);
             nothing = 0u;
             const uint8_t *pcm = reader->fresh + k * SECTOR_BYTES;
             count_vote(reader, i, checksum_of(pcm), pcm, state[k] == SECTOR_GOOD);
