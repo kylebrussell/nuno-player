@@ -15,8 +15,11 @@ static bool run(SimUsb *usb, uint32_t *size) {
     const uint8_t *cdb = usb->command;
     if (usb->cd) {
         MmcDrive *drive = &usb->cd->mmc;
-        MmcResult result = drive->command(drive->context, cdb, usb->buffer, usb->size, usb->to_drive, 0);
-        if (result == MMC_GONE) usb->gone = true;
+        MmcResult result = drive->command(drive->context, cdb, usb->buffer, usb->size, usb->to_drive, usb->timeout_ms);
+        if (result == MMC_GONE) {
+            usb->gone = true;
+            if (usb->beside && usb->cd->timeouts > 0) usb->beside->gone = usb->beside->bounced = true;
+        }
         return result == MMC_OK;
     }
     bool ready = !usb->ejected && !usb->no_card;
@@ -76,6 +79,7 @@ static bool run(SimUsb *usb, uint32_t *size) {
         case RIP_STATUS_COMMAND:
             if (usb->old_player || usb->size != sizeof(RipStatus)) return fail(usb, 5, 0x20);
             memcpy(&usb->status, usb->buffer, sizeof(RipStatus));
+            usb->stages |= 1u << usb->status.stage;
             usb->told++;
             return true;
         default: return fail(usb, 5, 0x20);
@@ -84,7 +88,7 @@ static bool run(SimUsb *usb, uint32_t *size) {
 
 static PipeResult bulk(void *context, bool in, void *data, uint32_t size, uint32_t *moved, uint32_t timeout_ms) {
     SimUsb *usb = context;
-    (void)timeout_ms;
+    usb->timeout_ms = timeout_ms;
     *moved = 0;
     if (usb->gone) return PIPE_GONE;
     if (in ? usb->stall_in : usb->stall_out) return PIPE_STALLED;
@@ -169,6 +173,6 @@ void SimUsb_Init(SimUsb *usb) {
 void SimUsb_PlugIn(SimUsb *usb) {
     memset(usb->sense, 0, sizeof(usb->sense));
     usb->next = WANT_COMMAND;
-    usb->stall_in = usb->stall_out = usb->confused = usb->ejected = usb->gone = false;
+    usb->stall_in = usb->stall_out = usb->confused = usb->ejected = usb->gone = usb->bounced = false;
     usb->gone_after_writes = 0;
 }

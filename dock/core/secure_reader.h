@@ -19,6 +19,24 @@
 #define READER_CANDIDATES 4u
 #define READER_WINDOW     (30u * 60u * SECTORS_PER_SECOND) /* sectors checked at a time: half an hour */
 #define READER_SPOTS      16u
+#define READER_SILENCES   16u    /* after so many the drive is not worth asking again */
+#define READER_NO_TRACK   UINT32_MAX
+#define READER_PATIENCE   5u     /* and after so many in one track, that track is not */
+
+/*
+ * Where the drive stopped answering altogether. That costs half a minute and a restart
+ * of everything on the USB, so this outlives a copy and the next try asks for less: that
+ * track sector by sector, and nothing at all just after a single sector that did it.
+ */
+typedef struct {
+    char disc[32];         /* the one that this is about */
+    struct {
+        uint32_t track;    /* the start of the one being read, or READER_NO_TRACK */
+        uint32_t at;       /* where it was */
+        uint32_t skipped;  /* sectors from there on not to ask for again */
+    } silence[READER_SILENCES];
+    unsigned count;
+} ReaderSilences;
 
 typedef struct {
     uint32_t reread;       /* sectors that needed another look */
@@ -42,10 +60,17 @@ typedef struct {
     void *context;
 
     uint32_t *seen;        /* READER_WINDOW checksums from the first reading */
-    uint32_t track_start;  /* what the report counts from */
+    ReaderSilences *silences; /* NULL = they are not remembered */
+    uint32_t track_start, track_sectors; /* the report counts from its start */
     ReaderReport report;
     bool have_audio;       /* got at least one sector of this track from the drive */
+    bool dead;             /* there is nothing to be had from this track: go on with another */
     MmcResult trouble;     /* MMC_GONE or a refusal that is not localized damage */
+    bool singly;           /* ask for one sector at a time */
+    bool alive;            /* some of the track can be read, so all of it is worth trying */
+    bool cached;           /* a seek has not yet separated the two passes */
+    uint32_t barren;       /* sectors just before this place that gave nothing */
+    unsigned away;         /* which place to go to when looking away; the ones before were no good */
 
     uint8_t raw[READER_RAW_CHUNK * SECTOR_WITH_C2];
     uint8_t fresh[READER_CHUNK * SECTOR_BYTES];
@@ -57,12 +82,13 @@ typedef struct {
     } vote[READER_CHUNK];
 } SecureReader;
 
-/* Finds out whether the drive reports unsure bytes, by trying it on a real sector. */
-void Reader_Probe(SecureReader *reader, uint32_t sector);
-
-/* A new track: starts its report. */
-void Reader_Track(SecureReader *reader, uint32_t start);
-/* The first reading of a window. */
+/* A new track: starts its report. It may turn out to be dead already. */
+void Reader_Track(SecureReader *reader, uint32_t start, uint32_t sectors);
+/* Finds out whether the drive reports unsure bytes, by trying it on the first sector.
+ * False if that one cannot be read, so it says nothing about the drive. */
+bool Reader_Probe(SecureReader *reader);
+/* The first reading of a window. This and the next two return false to end the track:
+ * see `dead` and `trouble`, or else it was going_on(). */
 bool Reader_Survey(SecureReader *reader, uint32_t start, uint32_t sectors);
 /* Starts the second one; then ask for the same window in chunks, in order. */
 bool Reader_Begin(SecureReader *reader, uint32_t start);

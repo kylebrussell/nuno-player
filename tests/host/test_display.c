@@ -898,6 +898,27 @@ static void test_the_disc_docks_screen(void) {
     MenuRenderer_RenderRip(&s_ui, &rip, 0);
     TEST_ASSERT_NOT_EQUAL(sum[RIP_STAGE_IDENTIFYING], frame_sum());
     rip.track = 2;
+    /* Songs that could not be read: how many, and which. More than there are is nonsense. */
+    uint32_t some[4];
+    rip.stage = RIP_STAGE_DONE;
+    strcpy(rip.message, "Song 3 can't be read.");
+    rip.unread = 1;
+    MenuRenderer_RenderRip(&s_ui, &rip, 0);
+    some[0] = frame_sum();
+    rip.unread = 2;
+    MenuRenderer_RenderRip(&s_ui, &rip, 0);
+    some[1] = frame_sum();
+    strcpy(rip.message, "Songs 3 and 5 can't be read.");
+    MenuRenderer_RenderRip(&s_ui, &rip, 0);
+    some[2] = frame_sum();
+    rip.unread = 0;
+    MenuRenderer_RenderRip(&s_ui, &rip, 0);
+    some[3] = frame_sum();
+    TEST_ASSERT_EQUAL(sum[RIP_STAGE_DONE], some[3]); /* the message is not for a good copy */
+    for (unsigned i = 0; i < 4; i++) {
+        for (unsigned other = 0; other < i; other++) TEST_ASSERT_NOT_EQUAL(some[other], some[i]);
+    }
+    strcpy(rip.message, "The card is full");
     /* A long title moves, and a finished screen does not. */
     memset(rip.title, 'W', sizeof(rip.title) - 1u);
     rip.stage = RIP_STAGE_COPYING;
@@ -911,6 +932,9 @@ static void test_the_disc_docks_screen(void) {
     rip.track = rip.tracks = 255, rip.seconds_left = 65535, rip.permille = 1000, rip.doubtful = UINT32_MAX;
     for (unsigned stage = 0; stage <= RIP_STAGE_FAILED; stage++) {
         rip.stage = (uint8_t)stage;
+        rip.unread = stage % 2u ? 255 : 0;
+        MenuRenderer_RenderRip(&s_ui, &rip, 123456);
+        rip.unread = stage % 2u ? 0 : 255;
         MenuRenderer_RenderRip(&s_ui, &rip, 123456);
     }
     MenuRenderer_Render(&s_ui, s_now);

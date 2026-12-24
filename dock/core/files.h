@@ -16,6 +16,7 @@ typedef struct {
     DockFile *(*open)(void *context, const char *path, bool write); /* write = start a new, empty file */
     bool (*read)(DockFile *file, void *data, size_t size, size_t *got);
     bool (*write)(DockFile *file, const void *data, size_t size);
+    bool (*sync)(DockFile *file);                 /* save the data and its allocation, leaving it open */
     bool (*seek)(DockFile *file, uint64_t position);
     uint64_t (*size)(DockFile *file);
     bool (*close)(DockFile *file);                /* false if something was not saved */

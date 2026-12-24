@@ -195,6 +195,122 @@ class Discs(Tested):
         again.rename(names)
         self.assertEqual(sorted(p.name for p in self.disc().place(self.disc().folder).iterdir())[0], "01 One.flac")
 
+    def test_a_song_that_the_dock_could_not_read(self):
+        said = self.rip("--tracks", "3", "--hole", "4", "526", okay=False)      # all of song 2
+        self.assertIn("Song 2 can't be read", said)
+        disc = self.disc()
+        self.assertTrue(disc.complete)
+        self.assertEqual(([t[0] for t in disc.tracks], list(disc.missing), disc.songs), ([1, 3], [2], [1, 2, 3]))
+        desk = nuno_discs.Desk(self.root)
+        self.assertEqual(desk.state()["discs"][0]["missing"], [2])
+        rows = desk.open(disc.id)["tracks"]
+        self.assertEqual([(r["number"], r["missing"], r["seconds"]) for r in rows], [(1, False, 4), (2, True, 7), (3, False, 10)])
+        self.assertEqual(rows[1]["title"], "Track 2")
+
+        # It gets its name with the others, and has it when the dock can read it after all.
+        self.assertRaises(CardError, disc.rename, Names("A", "B", ["One", "Three"]))
+        names = Names("Me", "Mine", ["First", "Second: Half", "Third"], ["", "Guest Artist", ""], "2006", "Pop", 2, 2)
+        disc.rename(names)
+        folder = self.root / "Music/Me/Mine"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["2-01 First.flac", "2-03 Third.flac"])
+        self.assertEqual(disc_card.read_tags(folder / "2-03 Third.flac")["ARTIST"], "Me")
+        again = self.disc()
+        self.assertEqual((again.missing, again.names()), ({2: "Second: Half"}, names))
+        self.assertEqual(desk.open(disc.id)["tracks"][1]["artist"], "Guest Artist")
+        kept = (folder / "2-03 Third.flac").read_bytes()[-3000:]
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)  # still unreadable: keep the names
+        self.assertEqual(self.disc().names(), names)
+        self.assertIn("Done", self.rip("--tracks", "3"))
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["2-01 First.flac", "2-02 Second - Half.flac", "2-03 Third.flac"])
+        tags = disc_card.read_tags(folder / "2-02 Second - Half.flac")
+        self.assertEqual([tags[k] for k in ("TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER", "DATE", "GENRE", "DISCNUMBER", "DISCTOTAL")],
+                         ["Second: Half", "Guest Artist", "Mine", "Me", "2", "2006", "Pop", "2", "2"])
+        self.assertEqual((folder / "2-03 Third.flac").read_bytes()[-3000:], kept)
+        self.assertEqual((self.disc().missing, len(self.disc().tracks), self.disc().source), ({}, 3, "user"))
+
+    def test_an_old_copy_follows_the_new_album_without_changing_the_audio(self):
+        def frames(path):
+            with path.open("rb") as file:
+                disc_card._blocks(file)
+                return file.read()
+
+        options = ("--tracks", "3", "--cd-text", "On Disc", "Original")
+        self.rip(*options)
+        self.disc().rename(Names("Me", "Mine", ["First", "Second", "Third"], ["", "Guest", ""], "2007", "Jazz", 2, 2))
+        disc = self.disc()
+        old = disc.place(disc.tracks[1][5])
+        disc_card.write_tags(old, {"CUSTOM": "x" * 150000})  # larger than the dock's copy buffer
+        before, audio = disc_card.read_tags(old), frames(old)
+
+        said = self.rip(*options, "--again", "--hole", "4", "526", okay=False)
+        self.assertIn("Song 2 can't be read. Old copy kept.", said)
+        self.assertFalse(old.exists())
+        self.assertEqual(len(list(self.root.rglob("*.flac"))), 3)
+        disc = self.disc()
+        for track in disc.tracks:
+            path = disc.place(track[5])
+            self.assertEqual(path.parent, self.root / "Music/On Disc/Original")
+            tags = disc_card.read_tags(path)
+            self.assertEqual((tags["ALBUMARTIST"], tags["ALBUM"]), ("On Disc", "Original"))
+        kept = disc.place(disc.tracks[1][5])
+        tags = disc_card.read_tags(kept)
+        self.assertEqual((kept.name, tags["TITLE"], tags["ARTIST"]), ("02 Paper Boats.flac", "Paper Boats", "On Disc"))
+        self.assertFalse({"DATE", "GENRE", "DISCNUMBER", "DISCTOTAL"}.intersection(tags))
+        for field in ("CUSTOM", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK"):
+            self.assertEqual(tags[field], before[field])
+        self.assertEqual(frames(kept), audio)
+        self.assertIn("Already on this nuno", self.rip(*options))
+
+    def test_a_genre_added_to_a_named_disc_reaches_the_missing_song(self):
+        options = ("--tracks", "3", "--cd-text", "A", "B")
+        self.rip(*options, "--hole", "4", "526", okay=False)
+        self.disc().set_genre(" Dream Pop ")
+        self.assertEqual(self.disc().source, "cd-text")
+        self.assertIn("Done", self.rip(*options))
+        self.assertEqual(disc_card.read_tags(self.root / "Music/A/B/02 Paper Boats.flac")["GENRE"], "Dream Pop")
+
+    def test_rename_clears_old_credits_and_disc_numbers_from_the_log(self):
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)
+        titles = ["One", "Two", "Three"]
+        self.disc().rename(Names("Me", "Mine", titles, ["Band", "Guest", ""], "2001", "Pop", 1, 3))
+        self.disc().set_genre("")
+        disc = self.disc()
+        self.assertFalse(any(line.startswith("genre ") for line in disc.lines))
+        self.assertIn("performer 1 Band", disc.lines)
+        self.assertIn("performer 2 Guest", disc.lines)
+        disc.rename(Names("Me", "Mine", titles))
+        self.assertFalse(any(line.startswith(("performer ", "year ", "genre ", "discnumber ")) for line in self.disc().lines))
+        self.assertIn("Done", self.rip("--tracks", "3"))
+        tags = disc_card.read_tags(self.root / "Music/Me/Mine/02 Two.flac")
+        self.assertEqual(tags["ARTIST"], "Me")
+        self.assertFalse({"DATE", "GENRE", "DISCNUMBER", "DISCTOTAL"}.intersection(tags))
+
+    def test_rename_leaves_room_for_the_missing_song(self):
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)
+        other = self.root / "Music/Me/Mine/02 Two.flac"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"another disc")
+        self.disc().rename(Names("Me", "Mine", ["One", "Two", "Three"]))
+        self.assertEqual(self.disc().folder, "/Music/Me/Mine (2)")
+        self.assertIn("Done", self.rip("--tracks", "3"))
+        self.assertTrue((self.root / "Music/Me/Mine (2)/02 Two.flac").is_file())
+        self.assertEqual(other.read_bytes(), b"another disc")
+
+    def test_numbers_and_gains_changed_by_another_program(self):
+        self.rip("--tracks", "3", "--cd-text", "A", "B")
+        disc = self.disc()
+        for i, (number, *_, path) in enumerate(disc.tracks):
+            disc_card.write_tags(disc.place(path), {"TRACKNUMBER": [f"{number}/3", f"0{number}", f"0{number}/03"][i],
+                                                    "REPLAYGAIN_ALBUM_GAIN": "-5 dB"})
+        self.assertIn("Already on this nuno", self.rip("--tracks", "3", "--cd-text", "A", "B"))
+        disc.place(disc.tracks[1][5]).unlink()
+        self.assertIn("Done", self.rip("--tracks", "3", "--cd-text", "A", "B"))     # just that one
+        self.assertEqual([p.name for p in (self.root / "Music/A").iterdir()], ["B"])
+        self.assertEqual(len(list((self.root / "Music/A/B").iterdir())), 3)
+        self.assertIn("Done", self.rip("--tracks", "3", "--cd-text", "A", "B", "--again"))
+        self.assertEqual([p.name for p in (self.root / "Music/A").iterdir()], ["B"])
+        self.assertEqual(len(list((self.root / "Music/A/B").iterdir())), 3)
+
     def test_two_discs_with_one_name(self):
         self.rip("--tracks", "3")
         self.rip("--tracks", "4")
@@ -361,7 +477,7 @@ class FakeWeb:
 
 
 def answer_for(disc, exact=True, albums=("Night Drive",), front=True):
-    songs = [{"position": i, "title": f"Song {i}", "artist-credit": [{"name": "Trio", "joinphrase": ""}]} for i in range(1, len(disc.tracks) + 1)]
+    songs = [{"position": i, "title": f"Song {i}", "artist-credit": [{"name": "Trio", "joinphrase": ""}]} for i in range(1, len(disc.songs) + 1)]
     media = [{"position": 1, "tracks": songs, "discs": [{"id": disc.id if exact else "other"}]}]
     return {**({"id": disc.id} if exact else {}), "releases": [
         {"id": f"r{i}", "title": a, "status": "Official", "date": f"200{i}", "country": "GB", "media": media,
@@ -402,6 +518,16 @@ class Page(Tested):
                 return job
             time.sleep(0.05)
         self.fail("it never finished")
+
+    def test_a_disc_with_a_missing_song_is_found_too(self):
+        self.rip("--tracks", "3", "--hole", "4", "526", okay=False)
+        disc = self.disc()
+        disc_names.fetch = FakeWeb({f"{disc_names.API}/discid/": json.dumps(answer_for(disc)).encode(), disc_names.COVERS: JPEG})
+        self.ask("/fill")
+        self.assertEqual(self.wait()["text"], "Completed 1 disc.")
+        self.assertEqual(sorted(p.name for p in (self.root / "Music/Trio/Night Drive").iterdir()), ["01 Song 1.flac", "03 Song 3.flac", "cover.jpg"])
+        self.assertEqual(self.ask("/state")["discs"][0]["missing"], [2])
+        self.assertEqual([t["title"] for t in self.ask("/open", {"id": disc.id})["tracks"]], ["Song 1", "Song 2", "Song 3"])
 
     def test_only_for_the_page_itself(self):
         with urllib.request.urlopen(self.address) as answer:

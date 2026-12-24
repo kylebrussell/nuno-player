@@ -11,6 +11,7 @@ typedef struct {
     double wrong;          /* chance that one reading of a sector comes out wrong */
     bool unreadable;       /* it only ever reports an error here */
     bool stuck;            /* it is always wrong in the same way */
+    uint32_t slow_ms;      /* and each sector takes this long. No answer at all if a command takes too long */
 } Scratch;
 
 typedef struct {
@@ -36,9 +37,12 @@ typedef struct {
     unsigned scratches;
     bool empty, open, locked, gone;
     uint32_t gone_after;   /* sectors until it stops answering; 0 = never */
+    uint8_t silent_on;     /* it stops answering when it gets this command */
+    unsigned waking;       /* asked so many times, it has yet to find the disc */
 
     /* What happened. */
     uint32_t sectors_read;
+    unsigned timeouts;     /* commands that took too long */
     unsigned speed;
     uint32_t position, epoch;
     uint64_t busy_us;      /* the time a real drive would have taken, roughly */

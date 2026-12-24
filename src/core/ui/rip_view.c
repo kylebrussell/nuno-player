@@ -7,7 +7,7 @@
 
 const char *RipView_Title(const RipStatus *rip) {
     switch (rip->stage) {
-        case RIP_STAGE_DONE:    return "CD Copied";
+        case RIP_STAGE_DONE:    return rip->unread ? "CD Partly Copied" : "CD Copied";
         case RIP_STAGE_ALREADY: return "Music CD";
         case RIP_STAGE_FAILED:  return "CD Not Copied";
         default:                return "Copying CD";
@@ -76,9 +76,15 @@ void RipView_Draw(const RipStatus *rip, uint32_t now) {
             y += 5 * step / 2;
         }
         if (rip->stage == RIP_STAGE_DONE) {
-            snprintf(text, sizeof(text), "%u %s", rip->tracks, rip->tracks == 1u ? "song" : "songs");
+            if (rip->unread > 0u && rip->unread <= rip->tracks) {
+                snprintf(text, sizeof(text), "%u of %u songs", rip->tracks - rip->unread, rip->tracks);
+            } else {
+                snprintf(text, sizeof(text), "%u %s", rip->tracks, rip->tracks == 1u ? "song" : "songs");
+            }
             y = draw_wrapped(text, x, y, width, step, 1);
-            if (rip->doubtful > 0u) {
+            if (rip->unread > 0u) { /* worse than a damaged spot, and there is no room for both */
+                (void)draw_wrapped(rip->message, x, y, width, step, 3);
+            } else if (rip->doubtful > 0u) {
                 (void)draw_wrapped("Some of it was damaged", x, y, width, step, 2);
             }
         } else {

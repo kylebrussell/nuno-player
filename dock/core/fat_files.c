@@ -84,6 +84,10 @@ static bool write_file(DockFile *file, const void *data, size_t size) {
     return f_write(&file->fil, data, (UINT)size, &count) == FR_OK && count == size;
 }
 
+static bool sync_file(DockFile *file) {
+    return f_sync(&file->fil) == FR_OK;
+}
+
 static bool seek_file(DockFile *file, uint64_t position) {
     return f_lseek(&file->fil, (FSIZE_t)position) == FR_OK && f_tell(&file->fil) == position;
 }
@@ -142,7 +146,8 @@ bool FatFiles_Mount(CardDrive *drive, DockFiles *files) {
         return false;
     }
     *files = (DockFiles){
-        .open = open_file, .read = read_file, .write = write_file, .seek = seek_file, .size = size_of, .close = close_file,
+        .open = open_file, .read = read_file, .write = write_file, .sync = sync_file,
+        .seek = seek_file, .size = size_of, .close = close_file,
         .edit = edit_file, .exists = exists, .make_folder = make_folder, .rename = rename_file, .remove = remove_file,
         .free_bytes = free_bytes,
     };

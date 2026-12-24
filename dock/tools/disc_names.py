@@ -97,7 +97,7 @@ def candidates(answer: dict, disc_id: str, tracks: int) -> list:
 
 def look_up(disc) -> list:
     answer = _ask(f"/discid/{disc.id}?fmt=json&cdstubs=no&inc=artist-credits+recordings+release-groups+genres&toc={disc.musicbrainz_toc()}")
-    return candidates(answer or {}, disc.id, len(disc.tracks))
+    return candidates(answer or {}, disc.id, len(disc.songs))
 
 
 def cover(candidate: dict):

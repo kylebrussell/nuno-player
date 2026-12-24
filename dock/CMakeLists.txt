@@ -82,6 +82,7 @@ if(EXISTS "${NUNO_ROOT}/external/tinyusb/src/portable/synopsys/dwc2/hcd_dwc2.c")
   target_compile_definitions(test_usb PRIVATE TEST_USB_FIFO=1)
 endif()
 add_test(NAME test_ripper_faults COMMAND test_ripper faults)
+add_test(NAME test_ripper_unread COMMAND test_ripper unread)
 
 find_package(Python3 3.9 COMPONENTS Interpreter)
 if(Python3_FOUND)

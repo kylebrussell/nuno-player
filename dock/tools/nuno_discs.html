@@ -122,12 +122,13 @@ const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function quality(disc) {
   if (!disc.complete) return ["mend", "Not finished"];
+  if (disc.missing.length) return ["bad", `${many(disc.missing.length, "song")} missing`];
   if (disc.doubtful) return ["bad", `${Math.max(0.1, disc.doubtful / 75).toFixed(1)} s may be damaged`];
   if (disc.reread) return ["good", "Scratches repaired"];
   return ["good", disc.check.startsWith("twice") ? "Both readings match" : "Read without errors"];
 }
 function trackQuality(t) {
-  return t.doubtful ? ["bad", "Damaged"] : t.reread ? ["good", "Repaired"] : ["good", "Good"];
+  return t.missing ? ["bad", "Not copied"] : t.doubtful ? ["bad", "Damaged"] : t.reread ? ["good", "Repaired"] : ["good", "Good"];
 }
 
 /* --- All discs --- */
@@ -264,6 +265,7 @@ function drawDisc(disc) {
     el("div", { className: "top" }, el("div", {}, cover, pick, el("div", { className: kind }, words), el("div", { className: "quiet" }, `Copied with ${disc.drive}`)),
       el("div", { className: "fields" }, albumBox, artistBox, yearBox, genreBox, partBox)),
     disc.complete ? null : el("p", { className: "mend" }, "The dock hasn't finished this disc. Put it in again and it carries on where it stopped."),
+    disc.complete && disc.missing.length ? el("p", { className: "bad" }, `The dock couldn't read ${many(disc.missing.length, "song")}. Clean the disc and put it in the dock again to retry only what is missing.`) : null,
     found,
     el("table", {}, el("thead", {}, el("tr", {}, ...[["No.", ""], ["Song", ""], ["Artist, if different", "artist"], ["Time", ""], ["Copy", ""]].map(([t, c]) => el("th", { className: c, scope: "col" }, t)))),
       el("tbody", {}, ...rows.map(r => r.row))),

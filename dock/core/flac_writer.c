@@ -2,8 +2,9 @@
 
 #include "FLAC/metadata.h"
 
-#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define PADDING_BYTES 8192u /* room to correct names later without rewriting the file */
 #define SEEK_SAMPLES  (10u * 44100u)
@@ -88,7 +89,8 @@ bool FlacWriter_Open(FlacWriter *writer, const DockFiles *files, const char *pat
         FLAC__stream_encoder_set_sample_rate(e, 44100u) && FLAC__stream_encoder_set_compression_level(e, 2u) &&
         FLAC__stream_encoder_set_blocksize(e, 4096u) && FLAC__stream_encoder_set_max_residual_partition_order(e, 5u) &&
         FLAC__stream_encoder_set_total_samples_estimate(e, samples) && add_metadata(writer, samples, tags) &&
-        FLAC__stream_encoder_init_stream(e, write_cb, seek_cb, tell_cb, NULL, writer) == FLAC__STREAM_ENCODER_INIT_STATUS_OK) {
+        FLAC__stream_encoder_init_stream(e, write_cb, seek_cb, tell_cb, NULL, writer) == FLAC__STREAM_ENCODER_INIT_STATUS_OK &&
+        files->sync(writer->file)) {
         return true;
     }
     writer->failed = true;
@@ -98,6 +100,7 @@ bool FlacWriter_Open(FlacWriter *writer, const DockFiles *files, const char *pat
 
 bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples) {
     static FLAC__int32 wide[2u * ADD_SAMPLES];
+    uint64_t before = writer->position;
     while (samples > 0u && !writer->failed) {
         uint32_t count = samples < ADD_SAMPLES ? samples : ADD_SAMPLES;
         for (uint32_t i = 0; i < 2u * count; i++, pcm += 2) {
@@ -105,6 +108,11 @@ bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples) {
         }
         writer->failed = !FLAC__stream_encoder_process_interleaved(writer->encoder, wide, count);
         samples -= count;
+    }
+    /* A subsequent CD read can disconnect the card without warning. Every cluster
+     * written so far must be reachable from the temporary file after remount. */
+    if (!writer->failed && writer->position != before) {
+        writer->failed = !writer->files->sync(writer->file);
     }
     return !writer->failed;
 }
@@ -134,12 +142,13 @@ static uint32_t le32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/* Returns the value's offset, or zero if it isn't there. With match set,
- * require the existing value too. */
-static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *name, const char *value, bool match) {
+#define TAG_ROOM 64u /* all that we look for is shorter */
+
+/* Returns where in the file the value is, and the value itself. Zero if it isn't there. */
+static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *name, char value[TAG_ROOM]) {
     uint8_t head[4];
-    char text[64];
-    size_t got, name_size = strlen(name), value_size = strlen(value);
+    char text[TAG_ROOM];
+    size_t got, name_size = strlen(name);
     uint64_t at = 4u, found = 0u;
     bool last = false;
     while (!found && !last && files->seek(file, at) && files->read(file, head, 4u, &got) && got == 4u) {
@@ -163,9 +172,10 @@ static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *nam
             if (!files->read(file, text, want, &got) || got != want) {
                 break;
             }
-            if (length == name_size + 1u + value_size && length <= sizeof(text) &&
-                memcmp(text, name, name_size) == 0 && text[name_size] == '=' &&
-                (!match || memcmp(text + name_size + 1u, value, value_size) == 0)) {
+            /* Names count in upper and lower case alike, and other programs change them. */
+            if (length > name_size && length <= sizeof(text) && text[name_size] == '=' && strncasecmp(text, name, name_size) == 0) {
+                memcpy(value, text + name_size + 1u, length - name_size - 1u);
+                value[length - name_size - 1u] = '\0';
                 found = entry + 4u + name_size + 1u;
                 break;
             }
@@ -175,25 +185,137 @@ static uint64_t find_tag(const DockFiles *files, DockFile *file, const char *nam
     return found;
 }
 
+/* "2", "02" and "2/12" are all the second one. */
+static bool same_number(const char *text, unsigned number) {
+    char *end;
+    text += strspn(text, " ");
+    unsigned long value = strtoul(text, &end, 10);
+    end += strspn(end, " ");
+    return *text >= '0' && *text <= '9' && value == number && (*end == '\0' || *end == '/');
+}
+
 bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number) {
     DockFile *file = files->open(files->context, path, false);
     if (!file) {
         return false;
     }
-    char magic[4], track[12];
+    char magic[4], value[TAG_ROOM];
     size_t got;
-    snprintf(track, sizeof(track), "%u", number);
     bool ok = files->read(file, magic, 4u, &got) && got == 4u && memcmp(magic, "fLaC", 4u) == 0 &&
-              find_tag(files, file, "MUSICBRAINZ_DISCID", disc, true) && find_tag(files, file, "TRACKNUMBER", track, true);
+              find_tag(files, file, "MUSICBRAINZ_DISCID", value) && strcmp(value, disc) == 0 &&
+              find_tag(files, file, "TRACKNUMBER", value) && same_number(value, number);
     return files->close(file) && ok;
 }
 
-bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value) {
+static bool read_exact(const DockFiles *files, DockFile *file, void *data, size_t size) {
+    size_t got;
+    return files->read(file, data, size, &got) && got == size;
+}
+
+static bool copy_bytes(FlacWriter *writer, DockFile *in, uint64_t bytes) {
+    const DockFiles *files = writer->files;
+    while (bytes) {
+        size_t n = bytes < sizeof(writer->buffer) ? (size_t)bytes : sizeof(writer->buffer);
+        if (!read_exact(files, in, writer->buffer, n) || !files->write(writer->file, writer->buffer, n)) {
+            return false;
+        }
+        bytes -= n;
+    }
+    return true;
+}
+
+static bool write_le32(const DockFiles *files, DockFile *file, uint32_t n) {
+    const uint8_t bytes[] = { (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), (uint8_t)(n >> 24) };
+    return files->write(file, bytes, sizeof(bytes));
+}
+
+static bool naming_field(const char *prefix, size_t size) {
+    static const char *const keys[] = {
+        "TITLE=", "ARTIST=", "ALBUM=", "ALBUMARTIST=", "DISCNUMBER=", "DISCTOTAL=", "DATE=", "GENRE="
+    };
+    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        size_t n = strlen(keys[i]);
+        if (size >= n && strncasecmp(prefix, keys[i], n) == 0) return true;
+    }
+    return false;
+}
+
+/* A forced copy can adopt a different album name. If one old song has to
+ * come along, replace only the naming fields in its Vorbis comment. Copy
+ * pictures, seek points, audio frames and unrelated tags byte for byte. */
+static bool copy_named(FlacWriter *writer, DockFile *in, const char *const *names) {
+    const DockFiles *files = writer->files;
+    DockFile *out = writer->file;
+    uint64_t size = files->size(in), at = 4u;
+    uint8_t head[4], length[4];
+    if (!read_exact(files, in, head, 4u) || memcmp(head, "fLaC", 4u) || !files->write(out, head, 4u)) return false;
+    while (at + 4u <= size && read_exact(files, in, head, 4u)) {
+        uint32_t bytes = (uint32_t)head[1] << 16 | (uint32_t)head[2] << 8 | head[3];
+        uint64_t block = at + 4u;
+        at = block + bytes;
+        if (at > size || !files->write(out, head, 4u)) return false;
+        if ((head[0] & 0x7Fu) != FLAC__METADATA_TYPE_VORBIS_COMMENT) {
+            if ((head[0] & 0x80u) || !copy_bytes(writer, in, bytes)) return false;
+            continue;
+        }
+        if (bytes < 8u || !read_exact(files, in, length, 4u)) return false;
+        uint32_t vendor = le32(length);
+        if (vendor > bytes - 8u || !files->write(out, length, 4u) || !copy_bytes(writer, in, vendor) ||
+            !read_exact(files, in, length, 4u) || !files->write(out, length, 4u)) return false;
+        uint32_t old = le32(length), count = 0u;
+        uint64_t pos = block + 8u + vendor;
+        for (; *names; names++, count++) {
+            size_t n = strlen(*names);
+            if (!write_le32(files, out, (uint32_t)n) || !files->write(out, *names, n)) return false;
+        }
+        for (uint32_t i = 0; i < old; i++) {
+            if (pos + 4u > at || !read_exact(files, in, length, 4u)) return false;
+            uint32_t n = le32(length);
+            pos += 4u + (uint64_t)n;
+            char prefix[16];
+            size_t want = n < sizeof(prefix) ? n : sizeof(prefix);
+            if (pos > at || !read_exact(files, in, prefix, want)) return false;
+            if (naming_field(prefix, want)) {
+                if (!files->seek(in, pos)) return false;
+            } else {
+                if (!files->write(out, length, 4u) || !files->write(out, prefix, want) ||
+                    !copy_bytes(writer, in, n - want)) return false;
+                count++;
+            }
+        }
+        /* The block length is big-endian, the comment count little-endian. */
+        uint64_t new_size = files->size(out) - block;
+        if (pos != at || new_size > 0xFFFFFFu || !copy_bytes(writer, in, size - at)) return false;
+        head[1] = (uint8_t)(new_size >> 16);
+        head[2] = (uint8_t)(new_size >> 8);
+        head[3] = (uint8_t)new_size;
+        return files->seek(out, block - 4u) && files->write(out, head, 4u) &&
+               files->seek(out, block + 4u + vendor) && write_le32(files, out, count);
+    }
+    return false;
+}
+
+bool FlacWriter_CopyNamed(FlacWriter *writer, const DockFiles *files, const char *from, const char *to,
+                          const char *const *names) {
+    DockFile *in = files->open(files->context, from, false);
+    if (!in) return false;
+    writer->files = files;
+    writer->file = files->open(files->context, to, true);
+    bool ok = writer->file && copy_named(writer, in, names);
+    if (writer->file) ok = files->close(writer->file) && ok;
+    writer->file = NULL;
+    return files->close(in) && ok;
+}
+
+TagResult FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value) {
+    char before[TAG_ROOM];
     DockFile *file = files->edit(files->context, path);
     if (!file) {
-        return false;
+        return TAG_FAILED;
     }
-    uint64_t found = find_tag(files, file, name, value, false);
-    bool ok = found && files->seek(file, found) && files->write(file, value, strlen(value));
-    return files->close(file) && ok;
+    uint64_t found = find_tag(files, file, name, before);
+    bool fits = found && strlen(before) == strlen(value);
+    bool ok = !fits || (files->seek(file, found) && files->write(file, value, strlen(value)));
+    ok = files->close(file) && ok;
+    return !ok ? TAG_FAILED : fits ? TAG_CHANGED : TAG_ABSENT;
 }

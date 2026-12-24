@@ -24,9 +24,10 @@ typedef struct {
 
 typedef enum {
     RIP_DONE,
+    RIP_PARTLY,            /* some songs cannot be read; the others are there */
     RIP_ALREADY_THERE,     /* and nothing was changed */
     RIP_NO_AUDIO,
-    RIP_UNREADABLE,        /* the contents list or a whole audio track */
+    RIP_UNREADABLE,        /* the contents list or every song */
     RIP_CARD_FULL,
     RIP_CARD_FAILED,
     RIP_DRIVE_GONE,
@@ -41,10 +42,13 @@ typedef struct {
     /* Often called; false stops the copy. What is finished stays, and the same disc
      * carries on from there another time. */
     bool (*report)(void *context, const RipStatus *status);
+    ReaderSilences *silences;  /* kept from one try to the next; NULL = there is no next */
 } RipHost;
 
 typedef struct {
-    bool done;
+    bool done;             /* the file at `path` is the one to keep */
+    bool earlier;          /* it is from an earlier copy; if not done, only until there is a new one */
+    bool unread;           /* nothing of it could be read this time */
     uint32_t crc, v1, v2;
     uint16_t peak;
     float lufs;
@@ -62,6 +66,13 @@ typedef struct {
     DriveIdentity identity;
     RippedTrack track[TOC_MAX_TRACKS];
     char folder[PATH_ROOM];
+    bool replacing;        /* a forced copy has yet to replace its first song */
+    struct {               /* what the log said before */
+        Album album;
+        bool finished;     /* with every song there or known to be unreadable */
+        bool twice, c2;
+        char folder[PATH_ROOM];
+    } before;
 
     RipStatus status;
     uint64_t work_done, work_total;   /* sectors, over both readings */

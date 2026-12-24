@@ -10,6 +10,8 @@
 #define POWER_OFF_MS   700u    /* long enough for the player to notice */
 #define CARD_WAIT_MS   30000u  /* then ask again: it may have been flat, or switched off */
 #define EJECT_TRIES    10u     /* the card may still be saving */
+#define DRIVE_BACK_MS  60000u  /* a drive that has not come back by then won't */
+#define OTHER_STOPS    3u      /* that did not happen in a song */
 
 static void set_mood(DockSession *session, DockMood mood, uint16_t permille) {
     const DockHost *host = session->host;
@@ -19,6 +21,7 @@ static void set_mood(DockSession *session, DockMood mood, uint16_t permille) {
                                 (mood == MOOD_COPYING || mood == MOOD_REPAIRING))) {
         view->since = host->now_ms(host->context);
     }
+    session->partly = session->partly && mood == MOOD_FAILED;
     view->mood = mood;
     view->permille = permille;
     view->player = session->player;
@@ -39,9 +42,10 @@ static bool rip_report(void *context, const RipStatus *status) {
     if (host->button(host->context) != BUTTON_NONE) {
         session->stop = true;
     }
-    /* Hold the ripper's success message until both flush and eject succeed.
-     * An already copied disc skips the ripper's own finishing step. */
-    if (status->stage == RIP_STAGE_DONE || status->stage == RIP_STAGE_ALREADY) {
+    /* Hold the ripper's last message until both flush and eject succeed, or
+     * until it is clear that this was the last one. An already copied disc
+     * skips the ripper's own finishing step. */
+    if (status->stage >= RIP_STAGE_DONE) {
         if (session->told.stage != RIP_STAGE_FINISHING) {
             session->told = *status;
             session->told.stage = RIP_STAGE_FINISHING;
@@ -82,7 +86,7 @@ static void watch_player(DockSession *session) {
     bool here = host->player_here(host->context);
     if (here != session->player) {
         session->player = here;
-        session->given_back = session->looked = false;
+        session->given_back = session->looked = session->word_left = false;
         host->player_power(host->context, here);
         session->asked_at = host->now_ms(host->context);
     }
@@ -133,6 +137,76 @@ static void look_for_update(DockSession *session) {
     }
 }
 
+/* --- CD drive --------------------------------------------------------- */
+
+static void restart_drive(DockSession *session) {
+    session->host->restart_cd_drive(session->host->context);
+    session->starting = true;
+}
+
+static void forget_stops(DockSession *session) {
+    memset(&session->silences, 0, sizeof(session->silences));
+    session->stops = 0u;
+    session->waiting = false;
+}
+
+/* Both a silent command and a silent read elsewhere to clear the drive's
+ * cache count against the smaller limit. Only the reader logs the latter. */
+static bool too_many_stops(const DockSession *session) {
+    unsigned in_songs = 0u;
+    for (unsigned i = 0; i < session->silences.count; i++) {
+        in_songs += session->silences.silence[i].track != READER_NO_TRACK;
+    }
+    return session->stops >= READER_SILENCES || session->stops >= in_songs + OTHER_STOPS;
+}
+
+/* For when the drive took the player's card along: it gets the message when it is back. */
+static void leave_word(DockSession *session, RipResult result) {
+    session->result = result;
+    session->handled = true;
+    session->again = session->waiting = false;
+    session->told.magic = RIP_STATUS_MAGIC;
+    session->told.version = RIP_STATUS_VERSION;
+    session->told.stage = RIP_STAGE_FAILED;
+    strcpy(session->told.message, RipResult_Text(result));
+    session->word_left = true;
+    set_mood(session, result == RIP_STOPPED ? MOOD_RESTING : MOOD_FAILED, 0u);
+}
+
+/* The drive fell silent while copying. On real hardware that resets the whole USB, so the
+ * player's card is gone for a moment too, and nothing is wrong with it. */
+static void drive_stopped(DockSession *session) {
+    const DockHost *host = session->host;
+    session->stops++;
+    session->asked_at = host->now_ms(host->context); /* the card gets its usual time to appear */
+    restart_drive(session);
+    if (session->stop) {
+        session->open_tray = true;
+        leave_word(session, RIP_STOPPED);
+    } else if (too_many_stops(session)) {
+        leave_word(session, RIP_DRIVE_GONE);
+    } else {
+        if (!session->waiting) {
+            session->waiting_since = host->now_ms(host->context);
+        }
+        session->waiting = true;
+        set_mood(session, MOOD_LOADING, 0u);
+    }
+}
+
+/* Until the drive has found its disc again. */
+static void wait_for_drive(DockSession *session, CardDrive *card) {
+    const DockHost *host = session->host;
+    uint32_t now = host->now_ms(host->context);
+    set_mood(session, MOOD_LOADING, 0u);
+    if (card && now - session->told_at >= TELL_MS) {
+        session->told_at = now;
+        session->told.stage = RIP_STAGE_IDENTIFYING;
+        session->told.message[0] = '\0';
+        CardDrive_Tell(card, &session->told);
+    }
+}
+
 /* --- Disc ------------------------------------------------------------- */
 
 static void copy_disc(DockSession *session, MmcDrive *drive, CardDrive *card) {
@@ -155,13 +229,20 @@ static void copy_disc(DockSession *session, MmcDrive *drive, CardDrive *card) {
     RipSettings_Load(&settings, &session->rip.files);
     session->rip.drive = drive;
     session->card = card;
-    session->stop = false;
+    session->stop = session->waiting = false;
     memset(&session->told, 0, sizeof(session->told));
     session->result = Ripper_Run(&session->ripper, &session->rip, &settings, session->seen, session->again);
     bool saved = FatFiles_Unmount();
     session->card = NULL;
+    if (session->result == RIP_DRIVE_GONE && host->player_here(host->context)) {
+        drive_stopped(session);
+        return;
+    }
     bool released = give_back(session, card, saved);
     watch_player(session);
+    if (session->result == RIP_DRIVE_GONE) {
+        restart_drive(session);
+    }
     if (!session->player) {
         set_mood(session, MOOD_NEEDS_PLAYER, 0u); /* taken away: carry on when it is back */
         return;
@@ -172,15 +253,12 @@ static void copy_disc(DockSession *session, MmcDrive *drive, CardDrive *card) {
         return;
     }
     bool good = session->result == RIP_DONE || session->result == RIP_ALREADY_THERE;
-    if (good) {
-        CardDrive_Tell(card, &session->ripper.status);
-    }
-    if (session->result == RIP_DRIVE_GONE) {
-        host->restart_cd_drive(host->context);
-    } else if (session->stop || (good && settings.eject)) {
+    CardDrive_Tell(card, &session->ripper.status);
+    if (session->stop || ((good || session->result == RIP_PARTLY) && settings.eject)) {
         (void)Mmc_OpenTray(drive);
     }
     set_mood(session, good ? MOOD_DONE : session->stop ? MOOD_RESTING : MOOD_FAILED, good ? 1000u : 0u);
+    session->partly = session->result == RIP_PARTLY;
 }
 
 static void check_disc(DockSession *session, MmcDrive *drive) {
@@ -191,12 +269,29 @@ static void check_disc(DockSession *session, MmcDrive *drive) {
     }
     session->disc_checked_at = now;
     session->disc = drive ? Mmc_DiscState(drive) : DISC_NONE;
-    if (session->disc == DISC_DRIVE_GONE) {
-        host->restart_cd_drive(host->context);
-        session->disc = DISC_NONE;
+    if (session->waiting && session->starting && session->disc != DISC_TRAY_OPEN &&
+        host->now_ms(host->context) - session->waiting_since >= DRIVE_BACK_MS) {
+        leave_word(session, RIP_DRIVE_GONE);
     }
+    if (session->disc == DISC_DRIVE_GONE) {
+        if (session->waiting) {
+            drive_stopped(session); /* the same recovery, with the same deadline */
+        } else if (!session->handled || session->result != RIP_DRIVE_GONE) {
+            restart_drive(session);
+        }
+        session->disc = DISC_NONE;
+        return;
+    }
+    /* While spinning up, even "no disc" can change back to "loading".
+     * Preserve the retry limits and any terminal result until the drive
+     * finds the disc or we see the tray open. */
+    if (!drive || (session->starting && session->disc != DISC_READY && session->disc != DISC_TRAY_OPEN)) {
+        return;
+    }
+    session->starting = false;
     if (session->disc == DISC_NONE || session->disc == DISC_TRAY_OPEN) {
-        session->handled = session->again = false;
+        session->handled = session->again = session->open_tray = false;
+        forget_stops(session);
     }
 }
 
@@ -208,6 +303,7 @@ void Dock_Init(DockSession *session, const DockHost *host, uint32_t *seen) {
     session->rip.context = session;
     session->rip.now_ms = rip_now_ms;
     session->rip.report = rip_report;
+    session->rip.silences = &session->silences;
     session->disc_checked_at = host->now_ms(host->context) - DISC_CHECK_MS;
 }
 
@@ -222,12 +318,22 @@ void Dock_Step(DockSession *session) {
     if (button == BUTTON_HOLD && session->disc == DISC_READY) {
         session->handled = false;
         session->again = true;
+        forget_stops(session);
+    } else if (button == BUTTON_PRESS && session->waiting) {
+        session->open_tray = true;
+        leave_word(session, RIP_STOPPED);
     } else if (button == BUTTON_PRESS && drive) {
+        (void)Mmc_OpenTray(drive);
+    }
+    if (session->open_tray && drive && session->disc != DISC_LOADING && session->disc != DISC_NONE) {
+        session->open_tray = false;
         (void)Mmc_OpenTray(drive);
     }
 
     CardDrive *card = session->player && !session->given_back ? host->card(host->context) : NULL;
-    if (session->disc == DISC_LOADING) {
+    if (session->waiting && session->disc != DISC_READY) {
+        wait_for_drive(session, card);
+    } else if (session->disc == DISC_LOADING && !session->handled) {
         set_mood(session, MOOD_LOADING, 0u);
     } else if (session->disc == DISC_READY && !session->handled) {
         if (!session->player) {
@@ -250,10 +356,14 @@ void Dock_Step(DockSession *session) {
             if (!give_back(session, card, saved)) {
                 return;
             }
+            if (session->word_left) {
+                session->word_left = false;
+                CardDrive_Tell(card, &session->told);
+            }
         }
         if (session->disc == DISC_UNREADABLE) {
             set_mood(session, MOOD_FAILED, 0u);
-        } else if (session->view.mood != MOOD_DONE && !(session->view.mood == MOOD_FAILED && session->handled)) {
+        } else if (session->view.mood != MOOD_DONE && !(session->view.mood == MOOD_FAILED && (session->handled || (session->partly && session->player)))) {
             set_mood(session, MOOD_RESTING, 0u);
         } else {
             set_mood(session, session->view.mood, session->view.permille); /* the player or power may have changed */

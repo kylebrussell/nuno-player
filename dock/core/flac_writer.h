@@ -9,7 +9,7 @@
  * that still packs well, since the dock's processor has to keep up with the drive. */
 
 #define FLAC_WRITER_TAGS   24u
-#define FLAC_WRITER_BUFFER 32768u
+#define FLAC_WRITER_BUFFER (128u * 1024u) /* batch card writes and directory updates */
 
 typedef struct {
     const DockFiles *files;
@@ -30,10 +30,18 @@ bool FlacWriter_Add(FlacWriter *writer, const uint8_t *pcm, uint32_t samples);
 /* False if anything went wrong since it was opened. Always closes the file. */
 bool FlacWriter_Close(FlacWriter *writer);
 
-/* Check the file itself before trusting a path recorded in an older log. */
+/* Check the file itself before trusting a path recorded in an older log. Other programs
+ * may have written its tags anew since. */
 bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number);
 
-/* Replaces the value of a tag in a finished file by one of the same length. */
-bool FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value);
+/* Copy an earlier FLAC into a temporary file with the new album's names.
+ * The encoder must be closed. Reuses its buffer for the transfer. */
+bool FlacWriter_CopyNamed(FlacWriter *writer, const DockFiles *files, const char *from, const char *to,
+                          const char *const *names);
+
+/* Replaces the value of a tag in a finished file by one of the same length. Absent also
+ * if the length differs, as it can after another program was there. */
+typedef enum { TAG_CHANGED, TAG_ABSENT, TAG_FAILED } TagResult;
+TagResult FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value);
 
 #endif /* DOCK_FLAC_WRITER_H */

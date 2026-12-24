@@ -12,6 +12,7 @@ typedef struct SimUsb {
     BotDevice bot;            /* give this to the dock */
 
     SimDrive *cd;             /* it is a CD drive, or: */
+    struct SimUsb *beside;    /* on the same hub. If this one stops answering, both are reset */
     uint8_t *image;           /* a player with this card in it */
     uint32_t sectors;
     bool old_player;          /* does not know the dock's own command */
@@ -25,6 +26,8 @@ typedef struct SimUsb {
     unsigned transfers, resets, protocol_errors, told;
     unsigned flushes, sense_requests;
     uint8_t stage_at_eject;
+    uint32_t stages;          /* bit 1 << stage for each one it was told */
+    bool bounced;             /* the hub was reset, but nobody took it away */
     RipStatus status;         /* the last one */
     uint32_t written;         /* sectors */
     uint32_t gone_after_writes; /* it is pulled out after this many sectors; 0 = never */
@@ -32,7 +35,7 @@ typedef struct SimUsb {
     /* Inside. */
     enum { WANT_COMMAND, WANT_DATA, WANT_STATUS } next;
     uint8_t command[16];
-    uint32_t tag, size, residue;
+    uint32_t tag, size, residue, timeout_ms;
     bool to_drive, stall_in, stall_out, confused;
     uint8_t failed, sense[3];
     uint8_t buffer[65536];
