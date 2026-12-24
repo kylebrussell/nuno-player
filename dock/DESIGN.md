@@ -124,6 +124,7 @@ Both power switches are off until the firmware turns them on (pull-downs on the 
 | `/Music/<album artist>/<album>/<NN> <title>.flac` | the music; a set of discs uses `<D>-<NN> <title>.flac` |
 | `/.nuno/names.db` | disc names, made by the desktop tool |
 | `/.nuno/rips/<disc id>.txt` | what was copied and how well it went |
+| `/.nuno/rips/copying.tmp` | the song being written |
 | `/.nuno/dock.ini` | settings |
 | `/.nuno/dock.bin` | new dock firmware, if any |
 
@@ -137,6 +138,15 @@ In the log, every song has one of three lines:
 | `track N ... file F` | it is there |
 | `previous N ... file F` | the same, for an earlier copy that a new one is about to replace |
 | `missing N title T` | it isn't there; in a log that ends with `complete`, because it could not be read |
+
+The dock also reads the original `previous N file F` form, which has no measurements.
+Optional `year Y`, `genre G`, `discnumber D TOTAL` and `performer N NAME` lines preserve
+the album details and guest credits for songs that don't have files yet.
+
+Two lines appear only while a copy is in progress. Until a forced copy saves its first
+new song, `replacing` means the log still holds the original album's names and folder.
+If a song can't be read and the dock keeps an earlier copy, `kept N` follows its
+`track` line so a restart won't lose the warning.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to
@@ -153,7 +163,9 @@ same USB connection after eject. The player clears that result when a new host c
 A disc with missing songs ends as `RIP_STAGE_DONE` with `unread` above zero.
 
 On a transfer timeout, the dock resets the USB host and hub before returning the buffer to the caller.
-Both devices then enumerate again.
+Both devices then enumerate again. Each time the encoder writes a full buffer, the dock syncs the
+temporary file before asking the drive for more audio. The card can then account for every cluster
+in the interrupted song. On resuming, the dock deletes the temporary file before checking free space.
 
 ## When the CD drive stops answering
 
@@ -164,7 +176,13 @@ disc is changed, so the next try asks for less:
 1. The first time in a song, that song is read sector by sector. Nothing is given up yet.
 2. If a single sector does it, 23 sectors from there on become silence.
 3. After 5 times in one song, that song is left out.
-4. After 16 times on one disc, or 3 outside any song, or a minute without the drive, the dock gives up.
+4. After 16 stops in total, 3 outside songs, or a minute waiting for the drive to come back, the dock gives up.
+
+The smaller limit includes stops while checking readiness or clearing the drive's cache.
+During startup the drive may alternate between "loading" and "no disc". Neither resets the
+timer or the count. On short discs the reader tries alternate places away from known stalls
+to clear the cache. If none works, the reader treats the next reading as possibly cached.
 
 After 46 unreadable sectors in a row, the reader asks only for the last of each 23 until one can be read.
 If a song starts like that and none of 16 places all over it can be read, the song is left out.
+Silence added at a disc boundary to correct the drive offset doesn't count as readable audio.

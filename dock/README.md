@@ -51,11 +51,13 @@ The dock writes FLAC, which keeps every bit of the CD. The hard part is getting 
 - Places that differ or are flagged get read again, up to 20 times, until enough readings agree.
 - Each drive model starts reading a little early or late. The dock corrects that for the drives it knows, so the copy is exact to the sample.
 - The dock fills small gaps it can't read with silence. The player warns about damage, and the log and desktop software show which songs are affected. The warning stays with a song when you resume a copy.
-- A song that can't be read at all is left out, and the dock copies the rest. An earlier copy of that song stays. Clean the disc and put it in again, and the dock tries only the missing songs.
+- A song that can't be read at all is left out, and the dock copies the rest. An earlier copy of that song stays. Clean the disc and put it in again, and the dock tries only the missing songs. They get any names, guest credits and disc numbers you gave them in the desktop software.
 - A bad spot can make the drive stop answering. The dock then reads that song one sector at a time, and leaves out the song if it happens five times. If the drive keeps stopping, the dock gives up and the player says "The CD drive stopped". Hold the button to try again.
 - If the drive refuses audio commands, the dock stops. Try another drive.
 
 Each song gets its names, its number and its loudness, so Sound Check works. The log of every disc is in `.nuno/rips` on the card, with checksums.
+
+Holding the button to copy the whole disc again can give the album new names from the disc or the names database. If the dock has to keep an earlier copy of one song, it moves that song to the new album and updates its tags without changing the audio. If it can't read any songs, the original album stays as it was.
 
 You can edit the songs' tags in other programs. The dock still recognises them if the disc ID and song number stay, and `2`, `02` and `2/12` all count as song 2.
 
