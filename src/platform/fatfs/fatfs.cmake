@@ -19,7 +19,60 @@ function(_fatfs_replace old new)
   set(_fatfs "${_fatfs}" PARENT_SCOPE)
 endfunction()
 
-# exFAT: a long name can take two sectors. With only the first one written, the folder could not
+# exFAT: keep the checksum and stream (size, first cluster) in the same sector. Otherwise
+# a cut while updating the size of a growing folder can hide it and everything inside it.
+# Skip a lone last slot, replacing an end marker with an inactive entry so reads continue.
+_fatfs_replace([=[
+				if (++n == n_ent) break;	/* Is a block of contiguous free entries found? */
+]=] [=[
+#if FF_FS_EXFAT
+				if (fs->fs_type == FS_EXFAT && n_ent > 1 && n == 0 && dp->dptr % SS(fs) == SS(fs) - SZDIRE) {
+					if (dp->dir[XDIR_Type] == 0) {
+						dp->dir[XDIR_Type] = ET_FILEDIR & 0x7F;
+						fs->wflag = 1;
+					}
+				} else
+#endif
+				if (++n == n_ent) break;	/* Is a block of contiguous free entries found? */
+]=])
+
+# Another writer may already have put a folder across that boundary. Recognize an
+# interrupted size update on read, then finish it before changing the chain again.
+_fatfs_replace([=[
+static FRESULT load_xdir (	/* FR_INT_ERR: invalid entry block */
+]=] [=[
+#include "dir_recover.inc"
+
+static FRESULT load_xdir (	/* FR_INT_ERR: invalid entry block */
+]=])
+_fatfs_replace([=[
+		if (xdir_sum(dirb) != ld_16(dirb + XDIR_SetSum)) return FR_INT_ERR;
+]=] [=[
+		if (xdir_sum(dirb) != ld_16(dirb + XDIR_SetSum)) return recover_dir_size(dp);
+]=])
+_fatfs_replace([=[
+		n_ent = (len + 14) / 15 + 2;	/* Number of entries to allocate (85+C0+C1s) */
+]=] [=[
+		if (dp->obj.sclust && dp->obj.c_ofs % SS(fs) == SS(fs) - SZDIRE) {
+			DIR dj;
+			res = load_obj_xdir(&dj, &dp->obj);
+			if (res == FR_OK) res = store_xdir(&dj);
+			if (res != FR_OK) return res;
+		}
+		n_ent = (len + 14) / 15 + 2;	/* Number of entries to allocate (85+C0+C1s) */
+]=])
+# Write only changed entries. In particular, the check above rarely needs a write.
+_fatfs_replace([=[
+		memcpy(dp->dir, dirb, SZDIRE);
+		dp->obj.fs->wflag = 1;
+]=] [=[
+		if (memcmp(dp->dir, dirb, SZDIRE) != 0) {
+			memcpy(dp->dir, dirb, SZDIRE);
+			dp->obj.fs->wflag = 1;
+		}
+]=])
+
+# exFAT: a long name can span sectors. With only the first one written, the folder could not
 # be read from there on. Such a name was never finished, so step over it.
 _fatfs_replace([=[
 						dp->obj.attr = fs->dirbuf[XDIR_Attr] & AM_MASK;	/* Get attribute */
@@ -59,6 +112,13 @@ _fatfs_replace([=[
 		if (dp->obj.stat & 4) {			/* Has the directory been stretched by new allocation? */
 ]=] [=[
 		if ((dp->obj.stat & 4) || (dp->obj.sclust != 0 && dp->dptr >= dp->obj.objsize)) {	/* Has the directory been stretched, now or before a cut? */
+]=])
+# A 255-character name takes 19 slots and can need two new 512-byte clusters.
+_fatfs_replace([=[
+				dp->obj.objsize += (DWORD)fs->csize * SS(fs);		/* Increase the directory size by cluster size */
+]=] [=[
+				DWORD cluster_bytes = (DWORD)fs->csize * SS(fs);
+				dp->obj.objsize = (dp->dptr / cluster_bytes + 1) * cluster_bytes;
 ]=])
 
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fatfs/ff.c" CONTENT "${_fatfs}" @ONLY)

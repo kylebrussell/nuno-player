@@ -18,7 +18,9 @@ static DWORD dir_grow (	/* 0: No free cluster, 1: Internal error, 0xFFFFFFFF: Di
 		if (clst == 0 || clst == 0xFFFFFFFF) return clst;
 		res = change_bitmap(fs, clst, 1, 1);
 		if (res == FR_OK) res = dir_clear(fs, clst);
-		if (res == FR_OK && (obj->stat != 2 || clst != dp->clust + 1)) {	/* Not in one piece any more */
+		/* Even adjoining clusters need a real chain here: a long name may make dir_next()
+		 * follow it again before dir_register() stores the size and allocation flags. */
+		if (res == FR_OK) {
 			if (obj->stat == 2) {	/* It had no chain so far */
 				for (DWORD c = obj->sclust; c < dp->clust && res == FR_OK; c++) res = put_fat(fs, c, c + 1);
 			}
