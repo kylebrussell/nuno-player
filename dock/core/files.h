@@ -41,7 +41,7 @@ typedef struct {
     MoveResult (*move)(void *context, const char *from, const char *to);
     void (*remove)(void *context, const char *path);    /* a file, or an empty folder */
     void (*remove_folder)(void *context, const char *path); /* only an empty folder, never a file */
-    uint64_t (*free_bytes)(void *context);              /* the largest number if it cannot tell */
+    bool (*free_bytes)(void *context, uint64_t *bytes); /* a failed query is not a full card */
 } DockFiles;
 
 /* Makes every folder on the way to `path`, which itself is a file. */

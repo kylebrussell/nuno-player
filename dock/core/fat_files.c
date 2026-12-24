@@ -145,7 +145,8 @@ static MoveResult move(void *context, const char *from, const char *to) {
     if (there == FILE_MISSING) return f_rename(from, to) == FR_OK ? MOVE_DONE : MOVE_FAILED;
     FileRelation relation = compare(context, from, to);
     if (relation != FILES_SAME) return relation == FILES_DISTINCT ? MOVE_TAKEN : MOVE_FAILED;
-    return f_forget(from, to) == FR_OK ? MOVE_DONE : MOVE_FAILED; /* the card was unplugged half-way */
+    FRESULT result = f_forget(from, to); /* two entries after a cut, or just two spellings of one */
+    return result == FR_OK ? MOVE_DONE : result == FR_EXIST ? MOVE_TAKEN : MOVE_FAILED;
 }
 
 static void remove_file(void *context, const char *path) {
@@ -161,12 +162,13 @@ static void remove_folder(void *context, const char *path) {
     }
 }
 
-static uint64_t free_bytes(void *context) {
+static bool free_bytes(void *context, uint64_t *bytes) {
     (void)context;
     DWORD clusters = 0;
     FATFS *volume = NULL;
-    /* 0 when the card does not answer, so that nothing is started on it. */
-    return f_getfree("", &clusters, &volume) == FR_OK ? (uint64_t)clusters * volume->csize * CARD_SECTOR : 0u;
+    if (f_getfree("", &clusters, &volume) != FR_OK) return false;
+    *bytes = (uint64_t)clusters * volume->csize * CARD_SECTOR;
+    return true;
 }
 
 void FatFiles_Use(CardDrive *drive) {

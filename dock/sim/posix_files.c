@@ -136,9 +136,10 @@ static void remove_folder(void *context, const char *path) {
     (void)rmdir(full);
 }
 
-static uint64_t free_bytes(void *context) {
+static bool free_bytes(void *context, uint64_t *bytes) {
     const PosixCard *card = context;
-    return card->free_bytes ? card->free_bytes : UINT64_MAX;
+    *bytes = card->free_bytes ? card->free_bytes : UINT64_MAX;
+    return true;
 }
 
 DockFiles PosixFiles(PosixCard *card) {

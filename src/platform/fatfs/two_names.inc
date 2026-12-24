@@ -34,8 +34,12 @@ FRESULT f_forget(const TCHAR *old_name, const TCHAR *new_name) {
 		dj.obj.fs = up.obj.fs = fs;
 		INIT_NAMEBUFF(fs);
 		res = follow_path(&up, new_name);
-		parent = up.obj.sclust;			/* The folder that the new name is in */
-		if (res == FR_OK) res = follow_path(&dj, old_name);
+		if (res == FR_OK) {
+			parent = up.obj.sclust;		/* The folder that the new name is in */
+			res = follow_path(&dj, old_name);
+			/* A case variant or a short alias can be the very same entry. Keep it. */
+			if (res == FR_OK && dj.obj.sclust == parent && dj.dptr == up.dptr) res = FR_EXIST;
+		}
 		if (res == FR_OK && fs->fs_type != FS_EXFAT && (dj.dir[DIR_Attr] & AM_DIR)) {
 			/* A FAT folder knows its parent: that is the last thing f_rename() corrects */
 			res = move_window(fs, clst2sect(fs, ld_clust(fs, dj.dir)));

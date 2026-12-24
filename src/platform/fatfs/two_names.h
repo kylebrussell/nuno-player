@@ -8,7 +8,8 @@
 
 /* Where the data of a file or folder starts, which is the same for both names. 0 if it is empty. */
 FRESULT f_start(const TCHAR *path, DWORD *cluster);
-/* Finishes that f_rename(): only the old name goes. The caller has made sure that both start in the same place. */
+/* Finishes that f_rename(): only the old name goes. The caller has made sure that both start in
+ * the same place. FR_EXIST means the two paths identify a single directory entry. */
 FRESULT f_forget(const TCHAR *old_name, const TCHAR *new_name);
 
 #endif /* NUNO_FATFS_TWO_NAMES_H */

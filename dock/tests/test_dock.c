@@ -296,6 +296,9 @@ static void test_which_names_are_one_file(void) {
         TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[1], paths[1]));
         TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[1], "/02 TWO.flac"));
         TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, paths[0], "/01 \xC3\xA9T\xC3\x89.FLAC"));
+        /* A different spelling of the same entry is not an interrupted rename. */
+        TEST_ASSERT_EQUAL(MOVE_TAKEN, files.move(files.context, paths[1], "/02 TWO.flac"));
+        TEST_ASSERT_EQUAL(FILE_PRESENT, files.look(files.context, paths[1]));
         TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(files.context, paths[0], "/03 Three.flac"));
         TEST_ASSERT_EQUAL(FILES_UNKNOWN, files.compare(files.context, "/03 Three.flac", paths[0]));
 
@@ -414,6 +417,15 @@ static void test_moving_on_a_card(void) {
             s_player.fail_reads = 0;
             TEST_ASSERT_TRUE(FatFiles_Unmount());
         }
+        if (formats[i] == FM_EXFAT) { /* counting free clusters reads the allocation bitmap */
+            uint64_t bytes;
+            TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
+            s_player.fail_reads = 3;
+            TEST_ASSERT_FALSE(files.free_bytes(files.context, &bytes));
+            TEST_ASSERT_TRUE(files.free_bytes(files.context, &bytes));
+            TEST_ASSERT_GREATER_THAN_UINT64(0, bytes);
+            TEST_ASSERT_TRUE(FatFiles_Unmount());
+        }
     }
 }
 
@@ -421,7 +433,7 @@ static void test_moving_on_a_card(void) {
 static void test_a_move_that_is_cut_short(void) {
     const BYTE formats[] = { FM_FAT32, FM_EXFAT };
     for (unsigned i = 0; i < 4; i++) {
-        const char *from = i % 2u ? "/.nuno/album" : "/.nuno/album/01.flac";
+        const char *from = i % 2u ? "/.nuno/album" : "/.nuno/album/01 A Long Song Name.flac";
         const char *to = i % 2u ? "/Music/Someone With a Long Name/An Album With a Longer Name" : "/Music/Someone With a Long Name/01 A Song.flac";
         const char *song = i % 2u ? "/Music/Someone With a Long Name/An Album With a Longer Name/01.flac" : to;
         unsigned both = 0, cuts = 0;
@@ -434,7 +446,18 @@ static void test_a_move_that_is_cut_short(void) {
             TEST_ASSERT_TRUE(FatFiles_Mount(&drive, &files));
             TEST_ASSERT_TRUE(Files_MakeWayFor(&files, "/.nuno/album/01.flac"));
             TEST_ASSERT_TRUE(Files_MakeWayFor(&files, to));
-            write_file(files, "/.nuno/album/01.flac", "one");
+            if (i % 2u) {
+                write_file(files, "/.nuno/album/01.flac", "one");
+            } else {
+                /* On FAT32, put the two long-name entries at the end of a sector and the
+                 * short name at the start of the next. A cut must not leave it behind. */
+                for (unsigned j = 0; j < 12; j++) {
+                    char path[32];
+                    snprintf(path, sizeof(path), "/.nuno/album/%u", j);
+                    write_file(files, path, "other");
+                }
+                write_file(files, from, "one");
+            }
             s_player.gone_after_writes = s_player.written + cut;
             (void)files.move(files.context, from, to);
             (void)FatFiles_Unmount();
@@ -446,6 +469,10 @@ static void test_a_move_that_is_cut_short(void) {
             both += files.look(files.context, from) == FILE_PRESENT && files.look(files.context, to) == FILE_PRESENT;
             TEST_ASSERT_EQUAL(MOVE_DONE, files.move(files.context, from, to));
             TEST_ASSERT_EQUAL(FILE_MISSING, files.look(files.context, from));
+            if (i % 2u == 0) {
+                char name[64];
+                TEST_ASSERT_EQUAL(FILE_MISSING, files.list(files.context, "/.nuno/album", 12, name, sizeof(name)));
+            }
             check_file(files, song, "one");
             write_file(files, "/.nuno/other", "two"); /* and its space isn't free */
             check_file(files, song, "one");
@@ -1154,6 +1181,36 @@ static void put_file(const DockFiles *files, const uint8_t *data, size_t size) {
 }
 static bool there(const DockFiles *files, const char *path) { return (files->look(files->context, path) == FILE_PRESENT); }
 
+static void test_interrupted_bad_update_rename(void) {
+    DockFiles files;
+    const UpdateFlash flash = { .capacity = HALF };
+    format(FM_FAT32);
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&s_card, &s_player.bot));
+    TEST_ASSERT_TRUE(FatFiles_Mount(&s_card, &files));
+    put_file(&files, (const uint8_t *)"bad", 3u);
+    /* Fill the sector containing dock.bin, so its new name goes in the next one. */
+    for (unsigned i = 0; i < 13; i++) {
+        char path[24];
+        snprintf(path, sizeof(path), "/.nuno/%u", i);
+        write_file(files, path, "other");
+    }
+    s_player.gone_after_writes = s_player.written + 1u;
+    (void)Update_Install(&files, &flash);
+    (void)FatFiles_Unmount();
+    SimUsb_PlugIn(&s_player);
+    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&s_card, &s_player.bot));
+    TEST_ASSERT_TRUE(FatFiles_Mount(&s_card, &files));
+    TEST_ASSERT_EQUAL(FILES_SAME, files.compare(files.context, UPDATE_PATH, UPDATE_PATH ".bad"));
+    uint64_t before, after;
+    TEST_ASSERT_TRUE(files.free_bytes(files.context, &before));
+    TEST_ASSERT_EQUAL(UPDATE_BAD_FILE, Update_Install(&files, &flash));
+    TEST_ASSERT_FALSE(there(&files, UPDATE_PATH));
+    check_file(files, UPDATE_PATH ".bad", "bad");
+    TEST_ASSERT_TRUE(files.free_bytes(files.context, &after));
+    TEST_ASSERT_EQUAL_UINT64(before, after); /* the remaining name still needs the data */
+    TEST_ASSERT_TRUE(FatFiles_Unmount());
+}
+
 static void test_new_firmware(void) {
     static uint8_t file[40000 + 16];
     const UpdateFlash flash = { .running = s_flash[0], .spare = s_flash[1], .capacity = HALF, .erase = erase_half, .write = write_half };
@@ -1307,6 +1364,7 @@ int main(void) {
     RUN_TEST(test_a_drive_that_never_answers_a_read);
     RUN_TEST(test_the_button_when_the_drive_is_silent);
     RUN_TEST(test_exfat);
+    RUN_TEST(test_interrupted_bad_update_rename);
     RUN_TEST(test_new_firmware);
     RUN_TEST(test_the_built_firmware);
     RUN_TEST(test_lights);

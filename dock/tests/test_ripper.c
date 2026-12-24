@@ -644,6 +644,30 @@ static void test_a_song_that_goes_before_the_move(void) {
     check_finished("/Music/Someone/Test Disc (2)", 2);
 }
 
+static bool cut_before_tagging(void *context, const RipStatus *status) {
+    if (status->stage == RIP_STAGE_FINISHING) s_card.broken = true;
+    return report(context, status);
+}
+
+/* The earlier "ready" does not cover a song that had to be copied again. */
+static void test_a_second_cut_before_tagging_a_replacement(void) {
+    s_host.files.move = no_move;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    s_host.files = PosixFiles(&s_card);
+    on_card("rm .nuno/copying/*/album/02*");
+    s_host.report = cut_before_tagging;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    s_card.broken = false;
+    s_host.report = report;
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    Heard first = listen("/Music/Someone/Test Disc/01 One.flac"), second = listen("/Music/Someone/Test Disc/02 Two.flac");
+    const char *gain = strstr(first.tags, "REPLAYGAIN_ALBUM_GAIN=");
+    TEST_ASSERT_NOT_NULL(gain);
+    TEST_ASSERT_EQUAL_STRING_LEN(gain, strstr(second.tags, "REPLAYGAIN_ALBUM_GAIN="), 60);
+    TEST_ASSERT_NULL(strstr(second.tags, "ALBUM_PEAK=0.000000"));
+    free(first.pcm), free(second.pcm);
+}
+
 static void test_too_little_room(void) {
     s_card.free_bytes = 10u * 1024u * 1024u;
     TEST_ASSERT_EQUAL(RIP_CARD_FULL, rip(false));
@@ -651,8 +675,32 @@ static void test_too_little_room(void) {
     TEST_ASSERT_EQUAL(0, hidden());
 }
 
+static char s_partial[PATH_ROOM];
+static bool room_after_cleanup(void *context, uint64_t *bytes) {
+    (void)context;
+    *bytes = there(s_partial) ? 5u << 20 : 16u << 20;
+    return true;
+}
+
+/* An unplugged card can still hold most of the song that was being written. */
+static void test_room_to_retry_a_half_written_song(void) {
+    stop_in_song(4, false);
+    snprintf(s_partial, sizeof(s_partial), "%s/album/04 Four.flac", s_ripper.place);
+    in_the_way(s_partial);
+    s_host.files.free_bytes = room_after_cleanup;
+    uint32_t read = s_drive.sectors_read;
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_LESS_THAN(7500, s_drive.sectors_read - read);
+    check_finished("/Music/Someone/Test Disc", 1);
+}
+
 static unsigned s_full; /* there is room for a disc once there are fewer hidden copies than this */
-static uint64_t room_left(void *context) { (void)context; return hidden() < s_full ? 1u << 30 : 5u << 20; }
+static bool room_left(void *context, uint64_t *bytes) {
+    (void)context;
+    if (!s_full) return false;
+    *bytes = hidden() < s_full ? 1u << 30 : 5u << 20;
+    return true;
+}
 
 static void test_unfinished_copies_make_room(void) {
     TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
@@ -668,6 +716,9 @@ static void test_unfinished_copies_make_room(void) {
     TEST_ASSERT_EQUAL(3, hidden());
     other_disc(true);
     s_host.files.free_bytes = room_left;
+    s_full = 0; /* the card didn't answer, so there's no reason to evict anything */
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    TEST_ASSERT_EQUAL(3, hidden());
     s_full = 3; /* so one has to go, and no more than that */
     TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
     TEST_ASSERT_EQUAL(2, hidden());
@@ -1332,11 +1383,33 @@ static void test_half_a_line_of_progress(void) {
     }
 }
 
+static bool stop_at_destination(DockFile *file, const void *data, size_t size) {
+    if (size >= 3u && memcmp(data, "to ", 3u) == 0) return false;
+    return PosixFiles(&s_card).write(file, data, size);
+}
+
+/* A second cut just as the dock retries a destination must not make a partial one count. */
+static void test_two_cuts_in_the_destination(void) {
+    s_host.files.move = no_move;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    on_card("sed -i.old '/^to /d' .nuno/copying/*/progress.txt && "
+            "printf 'to /Music/Some' | tee -a .nuno/copying/*/progress.txt > /dev/null");
+    s_host.files = PosixFiles(&s_card);
+    s_host.files.write = stop_at_destination;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    s_host.files = PosixFiles(&s_card);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_FALSE(there("/Music/Some"));
+    check_finished("/Music/Someone/Test Disc", 1);
+}
+
 /* Without its lines nothing says which files are ours. They stay, and so does the music. */
 static void test_a_damaged_log(void) {
     static const char *const damage[] = { "sed -i.old '/^track 2 /d' .nuno/rips/*.txt", "sed -i.old '/^complete/d' .nuno/rips/*.txt",
+                                          "printf 'bad \\001\\n' | tee -a .nuno/rips/*.txt > /dev/null",
+                                          "sed -i.old '/^folder /d' .nuno/rips/*.txt",
                                           "printf garbage > \"$(echo .nuno/rips/*.txt)\"", "rm .nuno/rips/*.txt" };
-    for (unsigned i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < sizeof(damage) / sizeof(damage[0]); i++) {
         setUp();
         TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
         on_card(damage[i]);
@@ -1419,6 +1492,12 @@ static void test_an_album_that_was_there_first(void) {
     in_the_way("/Music/Someone/Test Disc/01 One.flac");
     add_theirs("Test Disc (2)", "*");
     TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    /* Earlier copies can have been removed since the folder was numbered. */
+    setUp();
+    add_theirs("Test Disc (3)", "*");
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+    TEST_ASSERT_EQUAL(0, s_drive.sectors_read);
+    TEST_ASSERT_EQUAL(1, files_in("/Music/Someone"));
     /* but it has to be all of it, */
     setUp();
     add_theirs("Test Disc", "0[123]*");
@@ -1454,6 +1533,35 @@ static void test_songs_that_somebody_added(void) {
     check_theirs("Test Disc", "0[23]*");
     TEST_ASSERT_EQUAL(2, files_in("/Music/Someone/Test Disc"));
     check_finished("/Music/Someone/Test Disc (2)", 2);
+}
+
+static MoveResult move_before_four(void *context, const char *from, const char *to) {
+    return strstr(to, "04 Four.flac") ? MOVE_FAILED : PosixFiles(&s_card).move(context, from, to);
+}
+
+/* While the dock waits to add three songs, somebody supplies the first of them.
+ * A cut after the next song has moved must not make it lose track of that move. */
+static void test_supplied_song_during_a_late_copy(void) {
+    make_theirs();
+    ruin(0, 1), ruin(1, 2), ruin(2, 3);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+    s_drive.scratches = 0;
+    stop_in_song(4, false);
+    add_theirs("Test Disc", "02*");
+    in_the_way("/Music/Someone/Test Disc/03 Three.flac");
+    s_host.files.move = move_before_four;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    s_host.files = PosixFiles(&s_card);
+    check_track("/Music/Someone/Test Disc (2)/03 Three.flac", 2);
+    uint32_t read = s_drive.sectors_read;
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(read, s_drive.sectors_read);
+    check_track("/Music/Someone/Test Disc/04 Four.flac", 3);
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(true));
+    check_theirs("Test Disc", "02*");
+    still_in_the_way("/Music/Someone/Test Disc/03 Three.flac");
+    TEST_ASSERT_EQUAL(2, files_in("/Music/Someone/Test Disc"));
+    check_finished("/Music/Someone/Test Disc (3)", 2);
 }
 
 /* Something else has the name that a late song should get. */
@@ -1627,7 +1735,9 @@ int main(int count, char **arguments) {
         RUN_TEST(test_a_hidden_song_that_is_not_what_it_was);
         RUN_TEST(test_things_in_the_hidden_folder);
         RUN_TEST(test_a_song_that_goes_before_the_move);
+        RUN_TEST(test_a_second_cut_before_tagging_a_replacement);
         RUN_TEST(test_too_little_room);
+        RUN_TEST(test_room_to_retry_a_half_written_song);
         RUN_TEST(test_unfinished_copies_make_room);
     } else if (strcmp(s_part, "unread") == 0) {
         RUN_TEST(test_a_lost_song_does_not_hold_up_the_others);
@@ -1658,11 +1768,13 @@ int main(int count, char **arguments) {
         RUN_TEST(test_a_cover_that_cannot_be_read);
         RUN_TEST(test_progress_that_makes_no_sense);
         RUN_TEST(test_half_a_line_of_progress);
+        RUN_TEST(test_two_cuts_in_the_destination);
         RUN_TEST(test_a_damaged_log);
     } else if (strcmp(s_part, "theirs") == 0) {
         RUN_TEST(test_the_album_is_copied_over_a_stopped_copy);
         RUN_TEST(test_an_album_that_was_there_first);
         RUN_TEST(test_songs_that_somebody_added);
+        RUN_TEST(test_supplied_song_during_a_late_copy);
         RUN_TEST(test_a_late_song_whose_name_is_taken);
         RUN_TEST(test_a_folder_that_somebody_took);
         RUN_TEST(test_no_free_folder);

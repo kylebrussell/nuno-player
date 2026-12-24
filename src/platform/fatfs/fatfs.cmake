@@ -61,6 +61,26 @@ _fatfs_replace([=[
 		if ((dp->obj.stat & 4) || (dp->obj.sclust != 0 && dp->dptr >= dp->obj.objsize)) {	/* Has the directory been stretched, now or before a cut? */
 ]=])
 
+# FAT: remove the short entry before its long name. Otherwise a cut between sectors can
+# leave a moved song listed under its short alias in the hidden album. Cleaning up that
+# alias with f_unlink would free the song that is now in /Music.
+_fatfs_replace([=[
+	DWORD last = dp->dptr;
+
+	res = (dp->blk_ofs == 0xFFFFFFFF) ? FR_OK : dir_sdi(dp, dp->blk_ofs);	/* Goto top of the entry block if LFN is exist */
+]=] [=[
+	DWORD last = dp->dptr;
+
+	if (fs->fs_type != FS_EXFAT && dp->blk_ofs < last) {
+		res = move_window(fs, dp->sect);
+		if (res != FR_OK) return res;
+		dp->dir[DIR_Name] = DDEM;
+		fs->wflag = 1;
+		last -= SZDIRE;	/* Only the long name remains */
+	}
+	res = (dp->blk_ofs == 0xFFFFFFFF) ? FR_OK : dir_sdi(dp, dp->blk_ofs);	/* Goto top of the entry block if LFN is exist */
+]=])
+
 # What the dock needs to finish a rename that was cut short. The player only reads.
 string(APPEND _fatfs "\n#if !FF_FS_READONLY\n#include \"two_names.inc\"\n#endif\n")
 
