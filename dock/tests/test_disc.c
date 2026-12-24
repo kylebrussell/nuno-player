@@ -357,7 +357,10 @@ static void test_is_the_tray_open(void) {
     for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         TrayDrive tray = cases[i].drive;
         MmcDrive drive = { .command = tray_command, .context = &tray };
-        TEST_ASSERT_EQUAL_MESSAGE(cases[i].state, Mmc_DiscState(&drive), cases[i].why);
+        DiscState state = Mmc_DiscState(&drive);
+        TEST_ASSERT_EQUAL_MESSAGE(0, tray.asked, cases[i].why);
+        if (state == DISC_NONE) state = Mmc_TrayState(&drive);
+        TEST_ASSERT_EQUAL_MESSAGE(cases[i].state, state, cases[i].why);
         TEST_ASSERT_EQUAL_MESSAGE(cases[i].asked, tray.asked, cases[i].why);
     }
 }

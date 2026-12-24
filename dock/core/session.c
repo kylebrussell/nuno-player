@@ -147,9 +147,8 @@ static void restart_drive(DockSession *session) {
 /* If it does, whatever is found next may be another disc. Some drives cannot say that
  * their tray is open, so remember that we opened it. */
 static void open_the_tray(DockSession *session, MmcDrive *drive) {
-    session->open_tray = false;
     if (Mmc_OpenTray(drive) == MMC_OK) {
-        session->starting = false;
+        session->starting = session->open_tray = false;
     }
 }
 
@@ -278,6 +277,15 @@ static void check_disc(DockSession *session, MmcDrive *drive) {
     }
     session->disc_checked_at = now;
     session->disc = drive ? Mmc_DiscState(drive) : DISC_NONE;
+    /* Only during a restart do we need to tell "empty" from "open".
+     * A drive can stop answering this question even after we gave up
+     * on copying. Restart it once and use the dock's eject button. */
+    bool tray_timeout = false;
+    if (drive && session->starting && session->disc == DISC_NONE && !session->tray_query_failed) {
+        session->disc = Mmc_TrayState(drive);
+        tray_timeout = session->disc == DISC_DRIVE_GONE;
+        session->tray_query_failed = tray_timeout;
+    }
     if (session->waiting && session->starting && session->disc != DISC_TRAY_OPEN &&
         host->now_ms(host->context) - session->waiting_since >= DRIVE_BACK_MS) {
         leave_word(session, RIP_DRIVE_GONE);
@@ -285,7 +293,7 @@ static void check_disc(DockSession *session, MmcDrive *drive) {
     if (session->disc == DISC_DRIVE_GONE) {
         if (session->waiting) {
             drive_stopped(session); /* the same recovery, with the same deadline */
-        } else if (!session->handled || session->result != RIP_DRIVE_GONE) {
+        } else if (tray_timeout || !session->handled || session->result != RIP_DRIVE_GONE) {
             restart_drive(session);
         }
         session->disc = DISC_NONE;
@@ -335,6 +343,7 @@ void Dock_Step(DockSession *session) {
         open_the_tray(session, drive);
     }
     if (session->open_tray && drive && session->disc != DISC_LOADING && session->disc != DISC_NONE) {
+        session->open_tray = false; /* consume the queued press only once the drive can eject */
         open_the_tray(session, drive);
     }
 

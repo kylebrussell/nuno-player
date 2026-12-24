@@ -674,11 +674,62 @@ static void test_spinup_past_the_deadline(void) {
     TEST_ASSERT_TRUE(s_player.ejected);
 }
 
+/* A drive that hangs on GET EVENT still works with an empty tray and while
+ * spinning up. Neither case needs to distinguish "open" from "empty". */
+static void test_idle_drive_does_not_need_tray_events(void) {
+    s_here = true;
+    s_drive.silent_on = 0x4A;
+    s_cd.beside = &s_player;
+    s_away_ms = 4000, s_waking = 9;
+    live(60000);
+    TEST_ASSERT_EQUAL(0, s_restarts);
+    put_disc_in();
+    s_drive.waking = s_waking;
+    live(30000);
+    TEST_ASSERT_EQUAL(0, s_drive.timeouts);
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+/* During recovery the tray does matter. A timeout of that question
+ * resets both USB devices, so remember to skip it when they return. */
+static void test_a_silent_tray_query_during_recovery(void) {
+    s_here = true;
+    slow_drive(1600, 40, 2000);
+    s_drive.silent_on = 0x4A;
+    put_disc_in();
+    live(400000);
+    TEST_ASSERT_EQUAL(2, s_restarts); /* the song, then GET EVENT */
+    TEST_ASSERT_EQUAL(2, s_drive.timeouts);
+    TEST_ASSERT_FALSE(TOLD(RIP_STAGE_FAILED));
+    TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
+    check_card();
+}
+
+/* A second press can come while the restarting drive still refuses
+ * to eject. The first press should still open it once it is ready. */
+static void test_a_second_press_while_waiting_to_eject(void) {
+    s_here = true;
+    slow_drive(1600, 40, 2000);
+    s_press_when_silent = true;
+    put_disc_in();
+    while (s_dock.disc != DISC_LOADING && now_ms(NULL) < 100000) Dock_Step(&s_dock);
+    TEST_ASSERT_TRUE(s_dock.open_tray);
+    s_drive.locked = true;
+    s_button = BUTTON_PRESS;
+    Dock_Step(&s_dock);
+    s_drive.locked = false;
+    live(20000);
+    TEST_ASSERT_EQUAL(RIP_STOPPED, s_dock.result);
+    TEST_ASSERT_TRUE(s_drive.open);
+    TEST_ASSERT_TRUE(s_player.ejected);
+}
+
 /* It never finds the disc again, and somebody puts in another one. That one is copied,
  * even if the drive takes an open tray for an empty one. */
 static void test_the_next_disc_after_giving_up(void) {
-    enum { TELLS, ANSWERS_WHEN_ASKED, CANNOT_TELL };
-    for (unsigned drive = TELLS; drive <= CANNOT_TELL; drive++) {
+    enum { TELLS, ANSWERS_WHEN_ASKED, CANNOT_TELL, STOPS_WHEN_ASKED };
+    for (unsigned drive = TELLS; drive <= STOPS_WHEN_ASKED; drive++) {
         tearDown(), setUp();
         s_drive.vague = drive != TELLS;
         s_drive.no_events = drive == CANNOT_TELL;
@@ -689,7 +740,13 @@ static void test_the_next_disc_after_giving_up(void) {
         live(200000);
         TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
         TEST_ASSERT_EQUAL_STRING("The CD drive stopped", s_player.status.message);
-        if (drive == CANNOT_TELL) {
+        if (drive == STOPS_WHEN_ASKED) {
+            s_drive.silent_on = 0x4A;
+            live(30000);
+            TEST_ASSERT_EQUAL(2, s_restarts);
+            TEST_ASSERT_EQUAL(MOOD_FAILED, s_view.mood);
+        }
+        if (drive == CANNOT_TELL || drive == STOPS_WHEN_ASKED) {
             s_button = BUTTON_PRESS;
         } else {
             s_drive.open = true; /* with the button on the drive itself */
@@ -701,7 +758,7 @@ static void test_the_next_disc_after_giving_up(void) {
         s_drive.waking = 9;
         s_drive.open = false;
         live(20000);
-        TEST_ASSERT_EQUAL(1, s_restarts);
+        TEST_ASSERT_EQUAL(drive == STOPS_WHEN_ASKED ? 2 : 1, s_restarts);
         TEST_ASSERT_EQUAL(MOOD_DONE, s_view.mood);
         TEST_ASSERT_EQUAL(RIP_STAGE_DONE, s_player.status.stage);
         check_card();
@@ -1035,6 +1092,9 @@ int main(void) {
     RUN_TEST(test_the_player_gets_its_time_after_a_silence);
     RUN_TEST(test_slow_spinup);
     RUN_TEST(test_spinup_past_the_deadline);
+    RUN_TEST(test_idle_drive_does_not_need_tray_events);
+    RUN_TEST(test_a_silent_tray_query_during_recovery);
+    RUN_TEST(test_a_second_press_while_waiting_to_eject);
     RUN_TEST(test_the_next_disc_after_giving_up);
     RUN_TEST(test_silent_while_finding_the_disc);
     RUN_TEST(test_three_stops_outside_songs);
