@@ -140,15 +140,15 @@ static void test_flac_metadata_crc(void) {
     TEST_ASSERT_TRUE(FlacWriter_Close(&writer));
 
     FlacMetadataCrc before, after;
-    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &before));
+    TEST_ASSERT_EQUAL(METADATA_KNOWN, FlacWriter_MetadataCrc(&files, path, &before));
     TEST_ASSERT_EQUAL(TAG_CHANGED, FlacWriter_PatchTag(&files, path, "REPLAYGAIN_ALBUM_GAIN", "-03.24 dB"));
     TEST_ASSERT_EQUAL(TAG_CHANGED, FlacWriter_PatchTag(&files, path, "REPLAYGAIN_ALBUM_PEAK", "0.932123"));
-    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &after));
+    TEST_ASSERT_EQUAL(METADATA_KNOWN, FlacWriter_MetadataCrc(&files, path, &after));
     TEST_ASSERT_EQUAL_HEX32(before.fixed, after.fixed);
     TEST_ASSERT_NOT_EQUAL(before.gain, after.gain);
     TEST_ASSERT_NOT_EQUAL(before.peak, after.peak);
     TEST_ASSERT_EQUAL(TAG_CHANGED, FlacWriter_PatchTag(&files, path, "REPLAYGAIN_TRACK_GAIN", "-02.50 dB"));
-    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &after));
+    TEST_ASSERT_EQUAL(METADATA_KNOWN, FlacWriter_MetadataCrc(&files, path, &after));
     TEST_ASSERT_NOT_EQUAL(before.fixed, after.fixed);
 
     /* Same length and tags, different audio digest in STREAMINFO. */
@@ -159,18 +159,19 @@ static void test_flac_metadata_crc(void) {
     TEST_ASSERT_EQUAL(0, fseek(file, -1, SEEK_CUR));
     fputc(byte ^ 1, file);
     fclose(file);
-    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &before));
+    TEST_ASSERT_EQUAL(METADATA_KNOWN, FlacWriter_MetadataCrc(&files, path, &before));
     TEST_ASSERT_NOT_EQUAL(after.fixed, before.fixed);
     /* Changing the size counts even if the metadata is unchanged. */
     file = fopen(path, "ab");
     TEST_ASSERT_NOT_NULL(file);
     fputc(0, file);
     fclose(file);
-    TEST_ASSERT_TRUE(FlacWriter_MetadataCrc(&files, path, &after));
+    TEST_ASSERT_EQUAL(METADATA_KNOWN, FlacWriter_MetadataCrc(&files, path, &after));
     TEST_ASSERT_NOT_EQUAL(after.fixed, before.fixed);
     TEST_ASSERT_EQUAL(0, truncate(path, 50)); /* cuts the comments short */
-    TEST_ASSERT_FALSE(FlacWriter_MetadataCrc(&files, path, &after));
+    TEST_ASSERT_EQUAL(METADATA_STRANGE, FlacWriter_MetadataCrc(&files, path, &after)); /* the card is fine */
     unlink(path);
+    TEST_ASSERT_EQUAL(METADATA_FAILED, FlacWriter_MetadataCrc(&files, path, &after));
 }
 
 static void test_replaygain_tag_values(void) {

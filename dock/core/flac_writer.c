@@ -152,18 +152,19 @@ static bool read_exact(const DockFiles *files, DockFile *file, void *data, size_
 
 /* The vendor and each tag have a four-byte length. Keep the length and
  * name even for the two values the dock fills in at the end of a disc. */
-static bool crc_field(const DockFiles *files, DockFile *file, uint32_t *left, bool tag, FlacMetadataCrc *crc) {
+static MetadataResult crc_field(const DockFiles *files, DockFile *file, uint32_t *left, bool tag, FlacMetadataCrc *crc) {
     uint8_t length[4];
-    if (*left < 4u || !read_exact(files, file, length, 4u)) return false;
+    if (*left < 4u) return METADATA_STRANGE;
+    if (!read_exact(files, file, length, 4u)) return METADATA_FAILED;
     uint32_t size = le32(length);
-    if (size > *left - 4u) return false;
+    if (size > *left - 4u) return METADATA_STRANGE;
     *left -= 4u + size;
     crc->fixed = Crc32(crc->fixed, length, 4u);
     uint32_t *value = &crc->fixed;
     for (uint32_t at = 0; at < size;) {
         char part[128];
         size_t n = size - at < sizeof(part) ? size - at : sizeof(part);
-        if (!read_exact(files, file, part, n)) return false;
+        if (!read_exact(files, file, part, n)) return METADATA_FAILED;
         const size_t key = sizeof("REPLAYGAIN_ALBUM_GAIN=") - 1u;
         size_t skip = 0;
         if (tag && !at && n >= key) {
@@ -177,56 +178,65 @@ static bool crc_field(const DockFiles *files, DockFile *file, uint32_t *left, bo
         *value = Crc32(*value, part + skip, n - skip);
         at += n;
     }
-    return true;
+    return METADATA_KNOWN;
 }
 
-static bool metadata_crc(const DockFiles *files, DockFile *file, FlacMetadataCrc *crc) {
+/* Every size is checked before anything is read, so a read only fails if the card does. */
+static MetadataResult metadata_crc(const DockFiles *files, DockFile *file, FlacMetadataCrc *crc) {
     uint8_t head[4], length[8];
-    if (!read_exact(files, file, head, 4u) || memcmp(head, "fLaC", 4u)) return false;
     uint64_t end = files->size(file);
+    if (end < 4u) return METADATA_STRANGE;
+    if (!read_exact(files, file, head, 4u)) return METADATA_FAILED;
+    if (memcmp(head, "fLaC", 4u)) return METADATA_STRANGE;
     for (unsigned i = 0; i < 8u; i++) length[i] = (uint8_t)(end >> (8u * i));
     crc->fixed = Crc32(0, length, sizeof(length));
     bool comments = false;
     for (uint64_t at = 4u; at + 4u <= end;) {
-        if (!read_exact(files, file, head, 4u)) return false;
+        if (!read_exact(files, file, head, 4u)) return METADATA_FAILED;
         bool last = (head[0] & 0x80u) != 0u;
         uint8_t type = head[0] & 0x7Fu;
         uint32_t bytes = (uint32_t)head[1] << 16 | (uint32_t)head[2] << 8 | head[3];
         uint64_t next = at + 4u + bytes;
-        if (next >= end || type == 127u) return false;
+        if (next >= end || type == 127u) return METADATA_STRANGE;
         if (at == 4u) {
             uint8_t info[FLAC__STREAM_METADATA_STREAMINFO_LENGTH];
-            if (type != FLAC__METADATA_TYPE_STREAMINFO || bytes != sizeof(info) ||
-                !read_exact(files, file, info, bytes)) return false;
+            if (type != FLAC__METADATA_TYPE_STREAMINFO || bytes != sizeof(info)) return METADATA_STRANGE;
+            if (!read_exact(files, file, info, bytes)) return METADATA_FAILED;
             crc->fixed = Crc32(crc->fixed, info, bytes);
         } else if (type == FLAC__METADATA_TYPE_VORBIS_COMMENT) {
             uint8_t count[4];
-            if (comments || !crc_field(files, file, &bytes, false, crc) ||
-                bytes < 4u || !read_exact(files, file, count, 4u)) return false;
+            if (comments) return METADATA_STRANGE;
             comments = true;
+            MetadataResult result = crc_field(files, file, &bytes, false, crc);
+            if (result != METADATA_KNOWN) return result;
+            if (bytes < 4u) return METADATA_STRANGE;
+            if (!read_exact(files, file, count, 4u)) return METADATA_FAILED;
             bytes -= 4u;
             crc->fixed = Crc32(crc->fixed, count, 4u);
             for (uint32_t n = le32(count); n; n--) {
-                if (!crc_field(files, file, &bytes, true, crc)) return false;
+                result = crc_field(files, file, &bytes, true, crc);
+                if (result != METADATA_KNOWN) return result;
             }
-            if (bytes) return false;
-        } else if (type == FLAC__METADATA_TYPE_STREAMINFO || (!last && !files->seek(file, next))) {
-            return false;
+            if (bytes) return METADATA_STRANGE;
+        } else if (type == FLAC__METADATA_TYPE_STREAMINFO) {
+            return METADATA_STRANGE;
+        } else if (!last && !files->seek(file, next)) {
+            return METADATA_FAILED;
         }
-        if (last) return true;
+        if (last) return METADATA_KNOWN;
         at = next;
     }
-    return false;
+    return METADATA_STRANGE;
 }
 
-bool FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc) {
+MetadataResult FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc) {
     DockFile *file = files->open(files->context, path, false);
-    if (!file) return false;
+    if (!file) return METADATA_FAILED;
     FlacMetadataCrc sum = {0};
-    bool ok = metadata_crc(files, file, &sum);
-    if (!files->close(file) || !ok) return false;
-    *crc = sum;
-    return true;
+    MetadataResult result = metadata_crc(files, file, &sum);
+    if (!files->close(file)) return METADATA_FAILED;
+    if (result == METADATA_KNOWN) *crc = sum;
+    return result;
 }
 
 /* A zero offset means no such tag. False means the card could not be read. */
@@ -345,7 +355,8 @@ static bool write_le32(const DockFiles *files, DockFile *file, uint32_t n) {
 
 static bool naming_field(const char *prefix, size_t size) {
     static const char *const keys[] = {
-        "TITLE=", "ARTIST=", "ALBUM=", "ALBUMARTIST=", "DISCNUMBER=", "DISCTOTAL=", "DATE=", "GENRE="
+        "TITLE=", "ARTIST=", "ALBUM=", "ALBUMARTIST=", "DISCNUMBER=", "DISCTOTAL=", "DATE=", "GENRE=",
+        "REPLAYGAIN_ALBUM_GAIN=", "REPLAYGAIN_ALBUM_PEAK="
     };
     for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         size_t n = strlen(keys[i]);
@@ -386,7 +397,7 @@ static bool copy_named(FlacWriter *writer, DockFile *in, const char *const *name
             if (pos + 4u > at || !read_exact(files, in, length, 4u)) return false;
             uint32_t n = le32(length);
             pos += 4u + (uint64_t)n;
-            char prefix[16];
+            char prefix[24];
             size_t want = n < sizeof(prefix) ? n : sizeof(prefix);
             if (pos > at || !read_exact(files, in, prefix, want)) return false;
             if (naming_field(prefix, want)) {
@@ -399,7 +410,7 @@ static bool copy_named(FlacWriter *writer, DockFile *in, const char *const *name
         }
         /* The block length is big-endian, the comment count little-endian. */
         uint64_t new_size = files->size(out) - block;
-        if (pos != at || new_size > 0xFFFFFFu || !copy_bytes(writer, in, size - at)) return false;
+        if (new_size > 0xFFFFFFu || !files->seek(in, at) || !copy_bytes(writer, in, size - at)) return false;
         head[1] = (uint8_t)(new_size >> 16);
         head[2] = (uint8_t)(new_size >> 8);
         head[3] = (uint8_t)new_size;

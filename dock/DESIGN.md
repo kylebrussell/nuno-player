@@ -169,10 +169,16 @@ An unfinished log also records where to resume.
 - `metadata N` keeps these checksums for installed songs until the log is complete. Two
   checksums cover the album gain and peak separately. The last checkpoint before updating
   these tags records their exact new values in `finishing`. A restart can then recognize a
-  half-finished update and use the same values for every song.
+  half-finished update and use the same values for every song. The two tags come first in the file, so
+  both are in its first sector and a cut can't leave half a value. A copy that goes on takes the
+  checksums afresh. Until every song is there, a change to one we saved doesn't make the album somebody else's.
+- A song can have tags that break the format's rules, if another program left spare bytes after them for
+  example. That isn't a card error. Such a song has no `metadata` line and is known by its file ID alone.
 - `install none` follows a `pending` line when there was no file at F yet. If one is there later and the
   log has no real `install` line, it isn't from the dock, so the dock doesn't replace it. If
   the card cannot answer that lookup, the dock stops before starting a new log.
+  The dock also adds this line after an `install` line if `copying.tmp` is still there, because the song
+  never got its name. Only the temporary file shows that, and the next copy replaces it.
 - `moved N file F` means song N is safe at its new location. The dock checks that F is a separate
   copy of that song before removing it. The `original` and `original spot` lines keep its measurements
   and damaged ranges in case the new folder is taken over. If a retained song has to move back
@@ -209,7 +215,8 @@ doesn't compare the audio. That also holds without a log, for each folder the do
 If somebody held the button for a new copy, now or before it was stopped, their songs are left alone and the
 disc goes to a folder of its own. Old songs of ours still go when their new copies are safe.
 If only some songs were copied over, or only some have the names that the dock would give them,
-the copy stops until the conflict is resolved, unless it had saved none yet.
+the copy stops until the conflict is resolved, unless it had saved none yet. A fresh copy that so far has only
+kept old songs counts as having saved none: it chooses a new folder and takes them along.
 
 A disc with missing songs gets only those when it is put in again, under the names the album has by then.
 Holding the button copies all of it afresh. Each `spot` line records a damaged range in sectors relative to

@@ -40,9 +40,12 @@ bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *di
 /* Checks the file size, STREAMINFO and Vorbis comments without reading the audio.
  * Check the two album tags separately because finishing changes them one at a time. */
 typedef struct { uint32_t fixed, gain, peak; } FlacMetadataCrc;
-bool FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc);
+/* FAILED: the card could not be read. STRANGE: it could, but another program has left more or
+ * less there than the format allows, so there are no checksums. The song may still play. */
+typedef enum { METADATA_FAILED, METADATA_STRANGE, METADATA_KNOWN } MetadataResult;
+MetadataResult FlacWriter_MetadataCrc(const DockFiles *files, const char *path, FlacMetadataCrc *crc);
 
-/* Copy an earlier FLAC into a temporary file with the new album's names.
+/* Copy an earlier FLAC into a temporary file with the new album's names, gain and peak.
  * The encoder must be closed. Reuses its buffer for the transfer. */
 bool FlacWriter_CopyNamed(FlacWriter *writer, const DockFiles *files, const char *from, const char *to,
                           const char *const *names);
