@@ -1364,6 +1364,16 @@ static void test_progress_that_makes_no_sense(void) {
     on_card("diff -r before .nuno/copying/*");
     TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
     TEST_ASSERT_EQUAL(1, hidden());
+
+    /* A ready copy with a damaged header may already share data with /Music. */
+    setUp();
+    s_host.files.move = no_move;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(false));
+    s_host.files = PosixFiles(&s_card);
+    on_card("sed -i.old '/^begin$/d' .nuno/copying/*/progress.txt && cp -R .nuno/copying/* before");
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    TEST_ASSERT_EQUAL(1, hidden());
+    on_card("diff -r before .nuno/copying/*");
 }
 
 /* If the card gets full, the last line can be cut off. The next one must not end up behind it. */

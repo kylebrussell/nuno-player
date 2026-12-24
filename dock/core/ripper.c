@@ -498,7 +498,8 @@ static CopyState load_copy(Ripper *ripper, const char *name) {
     if (!in_place(ripper, PROGRESS, path)) return COPY_STRANGE;
     ReadResult result = read_record(&ripper->host->files, path, &ripper->copy);
     if (result == READ_FAILED) return COPY_FAILED;
-    if (ripper->copy.damaged) return COPY_STRANGE;
+    /* A ready marker proves that a move may have started even if the header is damaged. */
+    if (ripper->copy.damaged || (ripper->copy.ready && !ripper->copy.complete)) return COPY_STRANGE;
     if (result == READ_NOTHING || !ripper->copy.complete) return COPY_NOTHING;
     if (strncmp(name, ripper->copy.id, DISC_ID_LENGTH) != 0) return COPY_STRANGE;
     return check_songs(ripper) ? COPY_THERE : COPY_FAILED;

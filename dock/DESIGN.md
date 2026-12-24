@@ -196,8 +196,8 @@ doesn't count. The dock marks it with `#` before appending another line. After t
 
 The dock deletes and rereads a hidden song if its line is missing or its checksum doesn't match.
 A new `track` or `missing` line cancels an earlier `ready` until the dock finishes tagging the album again.
-If the progress file contains characters that a name can't have, the dock leaves that copy alone and
-uses another hidden folder, `<disc id>-2`.
+If the progress file contains characters that a name can't have, or has a `ready` line with a damaged
+header, the dock leaves that copy alone and uses another hidden folder, `<disc id>-2`.
 
 ### When every song has been tried
 
