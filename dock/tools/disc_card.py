@@ -9,6 +9,7 @@ import re
 import shutil
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 LOGS = ".nuno/rips"
@@ -191,7 +192,7 @@ class Disc:
 
     def __init__(self, root: Path, log: Path):
         self.root, self.log = root, log
-        self.lines = log.read_text("utf-8", "replace").splitlines()
+        self.lines = log.read_text("utf-8", "replace").split("\n")[:-1]  # only whole lines, as on the dock
         if not self.lines or not self.lines[0].startswith("nuno-rip 1"):
             raise CardError(f"{log.name} is not a disc's log")
         value = {}
@@ -220,12 +221,15 @@ class Disc:
         self.id = value.get("disc", log.stem)
         self.artist, self.album = value.get("artist", ""), value.get("album", "")
         self.source, self.folder = value.get("names", "none"), value.get("folder", "")
+        self.moving_cover = value.get("moving-cover", "")
         self.year, self.genre = value.get("year", ""), value.get("genre", "")
         self.disc, self.discs = map(int, value.get("discnumber", "0 0").split())
-        self.complete = "complete" in value
         self.first = int(value.get("first", "1"))
-        starts = value.get("toc", "0").split()
+        starts = value.get("toc", "").split() or ["0"]
         self.starts, self.leadout = [(int(s.rstrip("d")), s.endswith("d")) for s in starts[:-1]], int(starts[-1])
+        audio = [n for n, (_, data) in enumerate(self.starts, self.first) if not data]
+        self.complete = (self.lines[-1] == "complete" and self.folder.startswith("/Music/") and bool(audio)
+                         and self.songs == audio and self.titles.keys() == {t[0] for t in self.tracks})
         self.drive, self.offset, self.check = value.get("drive", ""), value.get("offset", ""), value.get("check", "")
         self._find_moved()
 
@@ -237,12 +241,15 @@ class Disc:
         if not gone or not self.place(self.folder).is_dir():
             return
         sums = {int(m.group(1)): m.group(2) for m in map(SUM.match, self.lines) if m}
-        known = {self.place(t[5]) for t in self.tracks}
-        there = {audio_sum(p): p for p in self.place(self.folder).glob("*.flac") if p not in known}
+        # The log already has the new titles. A backup or another song can have the same audio.
+        names = Names(self.artist, self.album, [], disc=self.disc, discs=self.discs)
         for track in gone:
-            path = there.get(sums.get(track[0]))
-            if path:
-                track[5] = f"{self.folder}/{path.name}"
+            number = track[0]
+            if number not in self.titles or number not in sums:
+                continue
+            path = f"{self.folder}/{names.file(number, self.titles[number])}"
+            if audio_sum(self.place(path)) == sums[number]:
+                track[5] = path
 
     @property
     def songs(self) -> list:
@@ -273,7 +280,18 @@ class Disc:
 
     def cover(self):
         folder = self.place(self.folder) if self.folder else None
-        return next((folder / n for n in COVERS if (folder / n).is_file()), None) if folder else None
+        cover = next((folder / n for n in COVERS if (folder / n).is_file()), None) if folder else None
+        if cover or not self.moving_cover:
+            return cover
+        # The log changed folders, but the picture did not. Only accept the original beside a logged song.
+        number, _, rest = self.moving_cover.partition(" ")
+        checksum, _, name = rest.partition(" ")
+        for track in self.tracks:
+            if str(track[0]) == number and name in COVERS and track[5].startswith("/Music/"):
+                old = self.place(track[5]).with_name(name)
+                if old.is_file() and f"{zlib.crc32(old.read_bytes()):08x}" == checksum:
+                    return old
+        return None
 
     def names(self) -> Names:
         """Reads the tags, and the log for songs that have no file."""
@@ -293,7 +311,7 @@ class Disc:
         for line in self.lines:
             track, missing, title = TRACK_LINE.match(line), MISSING_LINE.match(line), TITLE_LINE.match(line)
             key = line.partition(" ")[0]
-            if key in ("year", "genre", "discnumber", "performer"):
+            if key in ("year", "genre", "discnumber", "performer", "moving-cover"):
                 continue  # replaced together below, including any that were cleared
             if missing:
                 line = line[:missing.start(2)] + self.missing[int(missing.group(1))]
@@ -305,6 +323,8 @@ class Disc:
                 line = f"{key} {values[key]}"
             lines.append(line)
             if key == "folder":
+                if self.moving_cover:
+                    lines.append(f"moving-cover {self.moving_cover}")
                 if self.year:
                     lines.append(f"year {self.year}")
                 if self.genre:
@@ -338,10 +358,15 @@ class Disc:
             raise CardError("Some of its songs are gone from the card. Put the disc in again first.")
         title = {n: t or f"Track {n}" for n, t in zip(self.songs, names.titles)}
         artist = dict(zip(self.songs, names.artists))
-        old = self.folder
+        old = self.place(self.folder) if self.folder else None
         cover = self.cover()
         for copy in range(1, 100):
             folder = names.folder(copy)
+            # A different album keeps its own folder and cover, even if none of the titles clash.
+            destination = self.place(folder)
+            if destination.exists() and not (old and old.is_dir() and destination.samefile(old)):
+                if not destination.is_dir() or any(destination.iterdir()):
+                    continue
             targets = {n: self.place(f"{folder}/{names.file(n, t)}") for n, t in title.items()}
             # A later retry must be able to put the missing songs in this same folder.
             if any(targets[n].exists() for n in self.missing):
@@ -363,7 +388,15 @@ class Disc:
                 "TITLE": title[track[0]], "ARTIST": artist[track[0]] or names.artist, "ALBUM": names.album,
                 "ALBUMARTIST": names.artist, "DATE": names.year, "GENRE": names.genre,
                 "DISCNUMBER": str(names.disc or ""), "DISCTOTAL": str(names.discs or "")})
+        self.moving_cover = ""
+        if cover and cover.parent != destination:
+            by = next((t[0] for t in self.tracks if self.place(t[5]).parent == cover.parent), None)
+            if by is not None:
+                self.moving_cover = f"{by} {zlib.crc32(cover.read_bytes()):08x} {cover.name}"
         self._write_log(names.artist, names.album, folder, source)   # so it says where to look for a song that moved
+        if cover and cover.parent != destination:
+            os.replace(cover, destination / cover.name)
+            self.moving_cover = ""
         for track in self.tracks:
             target = targets[track[0]]
             before = self.place(track[5])
@@ -372,11 +405,9 @@ class Disc:
                 track[5] = f"{folder}/{target.name}"
                 self._write_log(names.artist, names.album, folder, source)
         self._write_log(names.artist, names.album, folder, source)
-        if cover and cover.parent != self.place(folder):
-            os.replace(cover, self.place(folder) / cover.name)
         self.artist, self.album, self.folder, self.source = names.artist, names.album, folder, source
-        if old and self.place(old) != self.place(folder):
-            for left in (self.place(old), self.place(old).parent):
+        if old and old != self.place(folder):
+            for left in (old, old.parent):
                 _remove_if_empty(left)
 
     def set_genre(self, genre: str):
@@ -414,7 +445,7 @@ class Unfinished:
         self.damaged = False        # the dock does not go on with this one
         try:
             data = (folder / "progress.txt").read_bytes()
-        except OSError:
+        except FileNotFoundError:   # left over after deletion. A failed read could hide a move in progress.
             data = b""
         lines = data.decode("utf-8", "replace").split("\n")[:-1]    # the last one may be half a line
         there, titles = set(), set()
@@ -430,6 +461,8 @@ class Unfinished:
                 titles.add(int(title.group(1)))
             elif track := re.match(r"track (\d+) sectors .* file ", line):
                 there.add(int(track.group(1)))
+            elif missing := MISSING_LINE.match(line):
+                there.discard(int(missing.group(1)))
             elif key == "ready":
                 self.nearly_done = True
         self.songs, self.of = len(there), len(titles)

@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
@@ -263,6 +264,31 @@ class Discs(Tested):
         self.assertEqual({p: p.read_bytes() for p in (self.root / "Music").rglob("*.flac")}, before)
         self.assertIn("Already on this nuno", self.rip("--tracks", "3", "--cd-text", "A", "B"))
 
+    def test_a_read_error_is_not_an_empty_progress_file(self):
+        folder = self.waiting()
+        progress = folder / "progress.txt"
+        progress.write_text(progress.read_text() + "ready -1.00 0.900000 12345678\nto /Music/A/B (2)\n")
+        disc = self.disc()
+        with mock.patch.object(Path, "read_bytes", side_effect=OSError("card read failed")):
+            self.assertRaises(OSError, disc.set_genre, "Pop")
+            self.assertRaises(OSError, Card(self.root).delete_unfinished, folder.name)
+        self.assertTrue(progress.is_file())
+        self.assertEqual(self.disc().genre, "")
+        progress.unlink()  # actually absent, as after an interrupted deletion
+        Card(self.root).delete_unfinished(folder.name)
+        self.assertFalse(folder.exists())
+
+    def test_progress_counts_only_the_latest_record_for_a_song(self):
+        progress = self.waiting() / "progress.txt"
+        text = progress.read_text()
+        card = Card(self.root)
+        self.assertEqual(card.unfinished()[0].songs, 2)
+        progress.write_text(text + "missing 1 title Harbour Lights\n")
+        self.assertEqual(card.unfinished()[0].songs, 1)
+        track = next(line for line in text.splitlines() if line.startswith("track 1 "))
+        progress.write_text(progress.read_text() + track + "\n")
+        self.assertEqual(card.unfinished()[0].songs, 2)
+
     def test_a_copy_that_the_dock_was_moving(self):
         """Nothing here may change what it has written down until it is done."""
         progress = self.waiting() / "progress.txt"
@@ -341,11 +367,23 @@ class Discs(Tested):
     def test_two_discs_with_one_name(self):
         self.rip("--tracks", "3")
         self.rip("--tracks", "4")
-        same = lambda n: Names("Same", "Same", ["Song"] * n)
-        for disc in Card(self.root).discs():
-            disc.rename(same(len(disc.tracks)))
-        self.assertEqual(sorted(p.name for p in (self.root / "Music/Same").iterdir()), ["Same", "Same (2)"])
-        self.assertEqual(len({d.folder for d in Card(self.root).discs()}), 2)
+        for album in ("Same", "Different songs"):
+            for disc in Card(self.root).discs():
+                n = len(disc.tracks)
+                title = "Song" if album == "Same" else f"Song on disc with {n} tracks"
+                disc.rename(Names("Same", album, [title] * n))
+            self.assertEqual(sorted(p.name for p in (self.root / "Music/Same").iterdir()), [album, f"{album} (2)"])
+            self.assertEqual(len({d.folder for d in Card(self.root).discs()}), 2)
+
+    def test_a_backup_is_not_an_interrupted_rename(self):
+        self.rip("--tracks", "3", "--cd-text", "A", "B")
+        disc = self.disc()
+        gone = disc.place(disc.tracks[0][5])
+        backup = gone.with_name("Backup.flac")
+        gone.rename(backup)
+        before = backup.read_bytes()
+        self.assertRaisesRegex(CardError, "gone", self.disc().rename, Names("A", "C", ["One", "Two", "Three"]))
+        self.assertEqual(backup.read_bytes(), before)
 
     def test_editing_titles_keeps_other_music_in_the_same_folder(self):
         self.rip("--tracks", "2", "--cd-text", "A", "B")
@@ -384,6 +422,7 @@ class Discs(Tested):
             shutil.rmtree(self.root / "Music", ignore_errors=True)
             shutil.rmtree(self.root / ".nuno", ignore_errors=True)
             self.rip("--tracks", "3")
+            self.disc().set_cover(JPEG)
             count = [0]
 
             def replace(a, b):
@@ -404,13 +443,36 @@ class Discs(Tested):
             self.assertEqual(len(list((self.root / "Music").rglob("*.flac"))), 3)
             missing = [t for t in self.disc().tracks if not self.disc().place(t[5]).is_file()]
             self.assertEqual(missing, [])           # not even the one that was moving
+            self.assertEqual(self.disc().cover().read_bytes(), JPEG)
             self.assertIn("Already on this nuno", self.rip("--tracks", "3"))
             self.disc().rename(Names("New", "Name", ["a", "b", "c"]))
+            self.assertEqual((self.root / "Music/New/Name/cover.jpg").read_bytes(), JPEG)
+            self.assertFalse(self.disc().moving_cover)
             self.assertEqual(sorted(str(p.relative_to(self.root / "Music")) for p in (self.root / "Music").rglob("*.flac")),
                              ["New/Name/01 a.flac", "New/Name/02 b.flac", "New/Name/03 c.flac"])
             self.assertEqual([t[5] for t in self.disc().tracks], ["/Music/New/Name/01 a.flac", "/Music/New/Name/02 b.flac", "/Music/New/Name/03 c.flac"])
         self.assertTrue(finished)
         self.assertGreater(stop, 5)
+
+    def test_another_cover_left_after_a_cut_stays_there(self):
+        self.rip("--tracks", "2", "--cd-text", "A", "B")
+        disc = self.disc()
+        disc.set_cover(JPEG)
+        original = disc.cover()
+        real = os.replace
+
+        def replace(a, b):
+            if a == original:
+                raise OSError("pulled out")
+            real(a, b)
+
+        names = Names("New", "Name", ["a", "b"])
+        with mock.patch.object(os, "replace", replace):
+            self.assertRaises(OSError, disc.rename, names)
+        original.write_bytes(b"someone else's picture")
+        self.assertIsNone(self.disc().cover())
+        self.disc().rename(names)
+        self.assertEqual(original.read_bytes(), b"someone else's picture")
 
     def test_what_is_not_possible(self):
         self.rip("--tracks", "3")
@@ -426,6 +488,20 @@ class Discs(Tested):
         self.assertRaises(CardError, self.disc().place, self.disc().tracks[0][5])
         (self.root / disc_card.LOGS / "rubbish.txt").write_bytes(b"\xff\x00nonsense")
         self.assertEqual(len(Card(self.root).discs()), 1)
+
+    def test_a_log_needs_a_whole_last_line_and_every_song(self):
+        self.rip("--tracks", "3")
+        log = self.disc().log
+        text = log.read_text()
+        cases = [text.rstrip("\n")]
+        for key in ("track 2 ", "title 1 ", "folder "):
+            cases.append("".join(line for line in text.splitlines(True) if not line.startswith(key)))
+        for damaged in cases:
+            log.write_text(damaged)
+            disc = self.disc()
+            self.assertFalse(disc.complete)
+            self.assertRaisesRegex(CardError, "damaged", disc.rename, disc.names())
+            self.assertEqual(log.read_text(), damaged)
 
 
 class NamesFile(Tested):

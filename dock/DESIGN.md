@@ -170,14 +170,18 @@ Both files start with the same lines: `disc`, `freedb`, `accuraterip`, `toc`, `f
 |---|---|
 | `title N T` | its name |
 | `track N ... md5 SUM ... file F` | it is there. `SUM` is the checksum of the sound that every FLAC file has in its first block |
-| `missing N title T` | only in a log: it could not be read |
+| `missing N title T` | the dock has no copy of this song. It couldn't read it, or somebody supplied it |
 
 `spot N FIRST COUNT` is a damaged range, in sectors from the start of that song. The total of doubtful
 sectors includes those lost entirely. A log also has `folder F` and `gain G PEAK` for the album, and ends
 with `complete`. Without that line, or without one for each song, it is damaged.
 
+During a rename the desktop program can add `moving-cover N CRC NAME` to the log. The original
+picture is beside song N. If the move stops, the program checks its filename and CRC32 before
+moving it on the next try. Once the picture moves, the next log update removes this line.
+
 `progress.txt` starts with `nuno-copy 1` and only ever grows. The last line can be half a line, which
-doesn't count. After the names it has:
+doesn't count. The dock marks it with `#` before appending another line. After the names it has:
 
 | Line | Meaning |
 |---|---|
@@ -185,13 +189,15 @@ doesn't count. After the names it has:
 | `adding F` | only the missing songs, for the album in that folder |
 | `begin` | all of the above is there. Without it, the copy never started |
 | `track ... file NAME` | this song is saved in `album/`. With a whole path, it was in the album before |
+| `missing N title T` | cancels any earlier `track` line for this song, for example if somebody has since supplied it |
 | `ready GAIN PEAK CRC` | every song has been tried. From here the dock only goes forwards. `CRC` is that of the log that it replaces, 0 for none |
 | `to F` | the folder that `album/` is about to become |
 | `song N to F` | the same for a missing song that gets added |
 
-A song that has no line, or not the checksum that its line says, is deleted and read again. If the file has
-characters in it that a name can't have, it is damaged. The dock leaves such a copy alone and uses another
-hidden folder, `<disc id>-2`.
+The dock deletes and rereads a hidden song if its line is missing or its checksum doesn't match.
+A new `track` or `missing` line cancels an earlier `ready` until the dock finishes tagging the album again.
+If the progress file contains characters that a name can't have, the dock leaves that copy alone and
+uses another hidden folder, `<disc id>-2`.
 
 ### When every song has been tried
 
