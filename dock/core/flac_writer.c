@@ -207,6 +207,106 @@ bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *di
     return files->close(file) && ok;
 }
 
+static bool read_exact(const DockFiles *files, DockFile *file, void *data, size_t size) {
+    size_t got;
+    return files->read(file, data, size, &got) && got == size;
+}
+
+static bool copy_bytes(FlacWriter *writer, DockFile *in, uint64_t bytes) {
+    const DockFiles *files = writer->files;
+    while (bytes) {
+        size_t n = bytes < sizeof(writer->buffer) ? (size_t)bytes : sizeof(writer->buffer);
+        if (!read_exact(files, in, writer->buffer, n) || !files->write(writer->file, writer->buffer, n)) {
+            return false;
+        }
+        bytes -= n;
+    }
+    return true;
+}
+
+static bool write_le32(const DockFiles *files, DockFile *file, uint32_t n) {
+    const uint8_t bytes[] = { (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), (uint8_t)(n >> 24) };
+    return files->write(file, bytes, sizeof(bytes));
+}
+
+static bool naming_field(const char *prefix, size_t size) {
+    static const char *const keys[] = {
+        "TITLE=", "ARTIST=", "ALBUM=", "ALBUMARTIST=", "DISCNUMBER=", "DISCTOTAL=", "DATE=", "GENRE="
+    };
+    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        size_t n = strlen(keys[i]);
+        if (size >= n && strncasecmp(prefix, keys[i], n) == 0) return true;
+    }
+    return false;
+}
+
+/* A forced copy can adopt a different album name. If one old song has to
+ * come along, replace only the naming fields in its Vorbis comment. Copy
+ * pictures, seek points, audio frames and unrelated tags byte for byte. */
+static bool copy_named(FlacWriter *writer, DockFile *in, const char *const *names) {
+    const DockFiles *files = writer->files;
+    DockFile *out = writer->file;
+    uint64_t size = files->size(in), at = 4u;
+    uint8_t head[4], length[4];
+    if (!read_exact(files, in, head, 4u) || memcmp(head, "fLaC", 4u) || !files->write(out, head, 4u)) return false;
+    while (at + 4u <= size && read_exact(files, in, head, 4u)) {
+        uint32_t bytes = (uint32_t)head[1] << 16 | (uint32_t)head[2] << 8 | head[3];
+        uint64_t block = at + 4u;
+        at = block + bytes;
+        if (at > size || !files->write(out, head, 4u)) return false;
+        if ((head[0] & 0x7Fu) != FLAC__METADATA_TYPE_VORBIS_COMMENT) {
+            if ((head[0] & 0x80u) || !copy_bytes(writer, in, bytes)) return false;
+            continue;
+        }
+        if (bytes < 8u || !read_exact(files, in, length, 4u)) return false;
+        uint32_t vendor = le32(length);
+        if (vendor > bytes - 8u || !files->write(out, length, 4u) || !copy_bytes(writer, in, vendor) ||
+            !read_exact(files, in, length, 4u) || !files->write(out, length, 4u)) return false;
+        uint32_t old = le32(length), count = 0u;
+        uint64_t pos = block + 8u + vendor;
+        for (; *names; names++, count++) {
+            size_t n = strlen(*names);
+            if (!write_le32(files, out, (uint32_t)n) || !files->write(out, *names, n)) return false;
+        }
+        for (uint32_t i = 0; i < old; i++) {
+            if (pos + 4u > at || !read_exact(files, in, length, 4u)) return false;
+            uint32_t n = le32(length);
+            pos += 4u + (uint64_t)n;
+            char prefix[16];
+            size_t want = n < sizeof(prefix) ? n : sizeof(prefix);
+            if (pos > at || !read_exact(files, in, prefix, want)) return false;
+            if (naming_field(prefix, want)) {
+                if (!files->seek(in, pos)) return false;
+            } else {
+                if (!files->write(out, length, 4u) || !files->write(out, prefix, want) ||
+                    !copy_bytes(writer, in, n - want)) return false;
+                count++;
+            }
+        }
+        /* The block length is big-endian, the comment count little-endian. */
+        uint64_t new_size = files->size(out) - block;
+        if (pos != at || new_size > 0xFFFFFFu || !copy_bytes(writer, in, size - at)) return false;
+        head[1] = (uint8_t)(new_size >> 16);
+        head[2] = (uint8_t)(new_size >> 8);
+        head[3] = (uint8_t)new_size;
+        return files->seek(out, block - 4u) && files->write(out, head, 4u) &&
+               files->seek(out, block + 4u + vendor) && write_le32(files, out, count);
+    }
+    return false;
+}
+
+bool FlacWriter_CopyNamed(FlacWriter *writer, const DockFiles *files, const char *from, const char *to,
+                          const char *const *names) {
+    DockFile *in = files->open(files->context, from, false);
+    if (!in) return false;
+    writer->files = files;
+    writer->file = files->open(files->context, to, true);
+    bool ok = writer->file && copy_named(writer, in, names);
+    if (writer->file) ok = files->close(writer->file) && ok;
+    writer->file = NULL;
+    return files->close(in) && ok;
+}
+
 TagResult FlacWriter_PatchTag(const DockFiles *files, const char *path, const char *name, const char *value) {
     char before[TAG_ROOM];
     DockFile *file = files->edit(files->context, path);

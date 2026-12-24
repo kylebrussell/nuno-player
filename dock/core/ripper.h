@@ -66,6 +66,7 @@ typedef struct {
     DriveIdentity identity;
     RippedTrack track[TOC_MAX_TRACKS];
     char folder[PATH_ROOM];
+    bool replacing;        /* a forced copy has yet to replace its first song */
     struct {               /* what the log said before */
         Album album;
         bool finished;     /* with every song there or known to be unreadable */

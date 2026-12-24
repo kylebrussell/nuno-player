@@ -450,6 +450,14 @@ static void test_nothing_can_be_read(void) {
     /* The same with a copy there, and the disc's names have changed since. */
     static const char *const other[] = { "Uno", "Dos", "Tres", "Cuatro" };
     s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Disco", "Alguien", other, NULL, 4);
+    /* The drive drops out before any new song has been saved. */
+    ruin(0, 0);
+    s_drive.scratch[1] = (Scratch){ .first = 2600, .count = 60, .slow_ms = 2000 };
+    s_drive.scratches = 2;
+    s_host.silences = &s_silences;
+    TEST_ASSERT_EQUAL(RIP_DRIVE_GONE, rip(true));
+    TEST_ASSERT_TRUE(s_ripper.track[0].unread);
+    s_drive.gone = false;
     for (unsigned i = 0; i < 4; i++) ruin(i, i);
     TEST_ASSERT_EQUAL(RIP_UNREADABLE, rip(true));
     TEST_ASSERT_EQUAL_STRING("Test Disc", s_last.album);
@@ -578,6 +586,28 @@ static void test_a_restart_remembers_a_song_kept_from_before(void) {
     char log[8192];
     read_log_of_disc(log);
     TEST_ASSERT_NULL(strstr(log, "\nkept ")); /* only until this attempt finishes */
+    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
+}
+
+static void protect_song_two(void *context, const char *path) {
+    if (strcmp(path, "/Music/Someone/Test Disc/02 Two.flac") != 0) {
+        PosixFiles(&s_card).remove(context, path);
+    }
+}
+
+static void test_a_retained_song_can_finish_moving_after_a_card_error(void) {
+    static const char *const titles[] = { "One", "Two", "Three", "Four" };
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
+    s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "New Disc", "Someone", titles, NULL, 4);
+    ruin(0, 1);
+    s_host.files.remove = protect_song_two;
+    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip(true));
+    check_track("/Music/Someone/Test Disc/02 Two.flac", 1);
+    TEST_ASSERT_EQUAL(3, files_in("/Music/Someone/New Disc"));
+    s_host.files = PosixFiles(&s_card);
+    TEST_ASSERT_EQUAL(RIP_PARTLY, rip(false));
+    TEST_ASSERT_EQUAL(0, files_in("/Music/Someone/Test Disc"));
+    check_disc("/Music/Someone/New Disc");
     TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
 }
 
@@ -849,6 +879,7 @@ int main(int count, char **arguments) {
         RUN_TEST(test_which_songs_are_missing);
         RUN_TEST(test_a_drive_that_falls_silent);
         RUN_TEST(test_a_restart_remembers_a_song_kept_from_before);
+        RUN_TEST(test_a_retained_song_can_finish_moving_after_a_card_error);
         RUN_TEST(test_legacy_previous_paths_are_verified_and_retired);
         RUN_TEST(test_a_tracks_number_may_be_written_in_many_ways);
         RUN_TEST(test_music_of_another_disc_or_track_is_left_alone);

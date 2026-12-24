@@ -34,6 +34,11 @@ bool FlacWriter_Close(FlacWriter *writer);
  * may have written its tags anew since. */
 bool FlacWriter_IsTrack(const DockFiles *files, const char *path, const char *disc, unsigned number);
 
+/* Copy an earlier FLAC into a temporary file with the new album's names.
+ * The encoder must be closed. Reuses its buffer for the transfer. */
+bool FlacWriter_CopyNamed(FlacWriter *writer, const DockFiles *files, const char *from, const char *to,
+                          const char *const *names);
+
 /* Replaces the value of a tag in a finished file by one of the same length. Absent also
  * if the length differs, as it can after another program was there. */
 typedef enum { TAG_CHANGED, TAG_ABSENT, TAG_FAILED } TagResult;

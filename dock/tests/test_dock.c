@@ -521,6 +521,34 @@ static void test_a_slow_place_does_not_stop_the_copy(void) {
     }
 }
 
+static void test_kept_song_follows_the_album_after_a_restart(void) {
+    static const char *const titles[] = { "One", "Two", "Three" };
+    const BYTE formats[] = { FM_FAT32, FM_EXFAT };
+    for (unsigned i = 0; i < 2; i++) {
+        if (i) tearDown(), setUp();
+        format(formats[i]);
+        s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Before", "Someone", titles, NULL, 3);
+        s_here = true;
+        put_disc_in();
+        live(8000);
+        TEST_ASSERT_EQUAL(RIP_DONE, s_dock.result);
+
+        s_drive.cd_text_size = SimDrive_MakeCdText(s_text, sizeof(s_text), "Test Disc", "Someone", titles, NULL, 3);
+        slow_drive(3500, 40, 2000); /* song three stalls after we kept song two */
+        s_drive.scratch[1] = (Scratch){ .first = 1501, .count = 299, .unreadable = true };
+        s_drive.scratches = 2;
+        put_disc_in();
+        live(600);
+        s_button = BUTTON_HOLD;
+        live(600000);
+        TEST_ASSERT_EQUAL(1, s_restarts);
+        TEST_ASSERT_EQUAL(RIP_PARTLY, s_dock.result);
+        TEST_ASSERT_EQUAL_STRING("Song 2 can't be read. Old copy kept.", s_player.status.message);
+        TEST_ASSERT_EQUAL_STRING("/Music/Someone/Test Disc/02 Two.flac", s_dock.ripper.track[1].path);
+        check_card();
+    }
+}
+
 static void slow_second_pass(void *context, const DockView *view) {
     show(context, view);
     if (view->mood == MOOD_COPYING && view->permille >= 900u && !s_drive.scratches) {
@@ -928,6 +956,7 @@ int main(void) {
     RUN_TEST(test_other_things_in_the_way);
     RUN_TEST(test_a_slow_place_does_not_stop_the_copy);
     RUN_TEST(test_a_timeout_while_encoding_reclaims_the_partial_file);
+    RUN_TEST(test_kept_song_follows_the_album_after_a_restart);
     RUN_TEST(test_the_player_gets_its_time_after_a_silence);
     RUN_TEST(test_slow_spinup);
     RUN_TEST(test_spinup_past_the_deadline);

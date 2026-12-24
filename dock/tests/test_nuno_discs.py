@@ -228,6 +228,39 @@ class Discs(Tested):
         self.assertEqual((folder / "2-03 Third.flac").read_bytes()[-3000:], kept)
         self.assertEqual((self.disc().missing, len(self.disc().tracks), self.disc().source), ({}, 3, "user"))
 
+    def test_an_old_copy_follows_the_new_album_without_changing_the_audio(self):
+        def frames(path):
+            with path.open("rb") as file:
+                disc_card._blocks(file)
+                return file.read()
+
+        options = ("--tracks", "3", "--cd-text", "On Disc", "Original")
+        self.rip(*options)
+        self.disc().rename(Names("Me", "Mine", ["First", "Second", "Third"], ["", "Guest", ""], "2007", "Jazz", 2, 2))
+        disc = self.disc()
+        old = disc.place(disc.tracks[1][5])
+        disc_card.write_tags(old, {"CUSTOM": "x" * 150000})  # larger than the dock's copy buffer
+        before, audio = disc_card.read_tags(old), frames(old)
+
+        said = self.rip(*options, "--again", "--hole", "4", "526", okay=False)
+        self.assertIn("Song 2 can't be read. Old copy kept.", said)
+        self.assertFalse(old.exists())
+        self.assertEqual(len(list(self.root.rglob("*.flac"))), 3)
+        disc = self.disc()
+        for track in disc.tracks:
+            path = disc.place(track[5])
+            self.assertEqual(path.parent, self.root / "Music/On Disc/Original")
+            tags = disc_card.read_tags(path)
+            self.assertEqual((tags["ALBUMARTIST"], tags["ALBUM"]), ("On Disc", "Original"))
+        kept = disc.place(disc.tracks[1][5])
+        tags = disc_card.read_tags(kept)
+        self.assertEqual((kept.name, tags["TITLE"], tags["ARTIST"]), ("02 Paper Boats.flac", "Paper Boats", "On Disc"))
+        self.assertFalse({"DATE", "GENRE", "DISCNUMBER", "DISCTOTAL"}.intersection(tags))
+        for field in ("CUSTOM", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK"):
+            self.assertEqual(tags[field], before[field])
+        self.assertEqual(frames(kept), audio)
+        self.assertIn("Already on this nuno", self.rip(*options))
+
     def test_a_genre_added_to_a_named_disc_reaches_the_missing_song(self):
         options = ("--tracks", "3", "--cd-text", "A", "B")
         self.rip(*options, "--hole", "4", "526", okay=False)
