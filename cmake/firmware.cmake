@@ -66,8 +66,9 @@ target_include_directories(freertos SYSTEM PUBLIC
     "${FREERTOS_DIR}/portable/GCC/ARM_CM33_NTZ/non_secure"
 )
 
-add_library(fatfs STATIC "${FATFS_DIR}/ff.c" "${FATFS_DIR}/ffunicode.c")
-target_include_directories(fatfs SYSTEM PUBLIC "${CONFIG_DIR}" "${FATFS_DIR}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/src/platform/fatfs/fatfs.cmake")
+add_library(fatfs STATIC ${FATFS_SOURCES})
+target_include_directories(fatfs SYSTEM PUBLIC "${CONFIG_DIR}" "${FATFS_DIR}" PRIVATE "${FATFS_REPAIRS}")
 
 add_library(tinyusb STATIC
     "${TINYUSB_DIR}/tusb.c"
