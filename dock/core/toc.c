@@ -39,10 +39,16 @@ bool Toc_Parse(Toc *toc, const uint8_t *answer, size_t size) {
             };
         }
     }
-    if (!ended || toc->count == 0u || toc->first == 0u || toc->last != toc->first + toc->count - 1u) {
+    return ended && toc->last == toc->first + toc->count - 1u && Toc_Measure(toc);
+}
+
+bool Toc_Measure(Toc *toc) {
+    if (toc->count == 0u || toc->first == 0u || toc->first + toc->count - 1u > TOC_MAX_TRACKS) {
         return false;
     }
-
+    toc->last = (uint8_t)(toc->first + toc->count - 1u);
+    toc->audio_tracks = 0u;
+    toc->audio_end = toc->audio_sectors = 0u;
     for (unsigned i = 0; i < toc->count; i++) {
         TocTrack *track = &toc->track[i];
         bool is_last = i + 1u == toc->count;

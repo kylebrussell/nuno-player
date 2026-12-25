@@ -21,7 +21,7 @@ A dock with a CD drive. Stand your nuno in it, put a CD in, and the album is on 
 2. Stand the player in the cradle, USB end down, and put a CD in the tray. Either can come first.
 3. When the lights turn green the tray opens. Take the disc out, hold the dock down, and lift the player off.
 
-You can put the next disc in straight away. An album should take roughly 10 to 15 minutes, by calculation. While there's no disc, the dock just charges the player, which works as usual.
+The album shows up on the player when the whole disc is done. You can put the next disc in straight away. An album should take roughly 10 to 15 minutes, by calculation. While there's no disc, the dock just charges the player, which works as usual.
 
 The player shows how far the copy is:
 
@@ -41,7 +41,7 @@ The player shows how far the copy is:
 | Press | open the tray, or stop copying |
 | Hold | copy the disc again, even if it's on the player |
 
-Wait for green before lifting the player off. If the player comes loose, put it and the disc back. The dock checks the saved tracks and carries on from the interrupted song. If the CD drive stops answering, the dock restarts it and carries on by itself. If the player reports a save or eject error, leave it docked and hold the button to retry.
+Wait for green before lifting the player off. If the player comes loose, put it and the disc back. The dock keeps the songs it has and carries on with the interrupted one. If the CD drive stops answering, the dock restarts it and carries on by itself. If the player reports a save or eject error, leave it docked and hold the button to retry.
 
 ## How good are the copies?
 
@@ -51,19 +51,21 @@ The dock writes FLAC, which keeps every bit of the CD. The hard part is getting 
 - Places that differ or are flagged get read again, up to 20 times, until enough readings agree.
 - Each drive model starts reading a little early or late. The dock corrects that for the drives it knows, so the copy is exact to the sample.
 - The dock fills small gaps it can't read with silence. The player warns about damage, and the log and desktop software show which songs are affected. The warning stays with a song when you resume a copy.
-- A song that can't be read at all is left out, and the dock copies the rest. An earlier copy of that song stays. Clean the disc and put it in again, and the dock tries only the missing songs. They get any names, guest credits and disc numbers you gave them in the desktop software.
+- A song that can't be read at all is left out, and the dock copies the rest. Clean the disc and put it in again, and the dock tries only the missing songs. They get any names, guest credits and disc numbers you gave them in the desktop software.
 - A bad spot can make the drive stop answering. The dock then reads that song one sector at a time, and leaves out the song if it happens five times. If the drive keeps stopping, the dock gives up and the player says "The CD drive stopped". Hold the button to try again.
 - If the drive refuses audio commands, the dock stops. Try another drive.
 
 Each song gets its names, its number and its loudness, so Sound Check works. The log of every disc is in `.nuno/rips` on the card, with checksums.
 
-Holding the button to copy the whole disc again can give the album new names from the disc or the names database. If the dock has to keep an earlier copy of one song, it moves that song to the new album and updates its tags without changing the audio. If it can't read any songs, the original album stays as it was.
+Hold the button to copy the whole disc again. The new album takes the old one's place once all of it is there, with its cover, and may get new names from the disc or the names database. Tags that you changed in another program don't carry over. The new folder can be called "Album (2)", which only shows on a computer. If a song can't be read this time, the old album stays as it is and the new one waits: the player says "Song 3 can't be read. Old copy kept." Clean the disc and put it back, and the dock reads only that song.
 
 You can edit the songs' tags in other programs. The dock still recognises them if the disc ID and song number stay, and `2`, `02` and `2/12` all count as song 2.
 
 If every song of the disc is already in the album's folder, the player says "Already on this nuno" and nothing is copied, whoever put the songs there. So you can fill in a song that the dock couldn't read with a copy from another player. The dock looks only at the disc ID and song number in the tags, not at the sound, and songs without a disc ID don't count. Hold the button to get a fresh copy in a folder of its own.
 
-If another disc already uses one of the filenames, the dock tries a numbered album folder. A copy that has already saved songs in a folder stops if another file blocks the next song. Move the conflicting file with a computer before trying again.
+The dock never overwrites music. If something else has the name of the album's folder, the disc goes to "Album (2)". Each disc of a set gets a folder of its own, and the player shows them as one album.
+
+**Unfinished copies** don't show up in your music, but take up space, up to a few hundred MB each. The desktop software lists them and can delete them. If the card gets too full for a new disc, the dock deletes unfinished copies of other discs by itself.
 
 It doesn't compare your copy with other people's through AccurateRip. That service [needs an agreement first](http://www.accuraterip.com/3rdparty-access.htm). The log has the checksums it uses, in case you get one.
 
@@ -101,9 +103,11 @@ To try all of it without any hardware:
 
 ```bash
 git submodule update --init --depth 1 external/fatfs external/unity
-cmake -S dock -B build-dock && cmake --build build-dock && ctest --test-dir build-dock
+cmake -S dock -B build-dock && cmake --build build-dock && ctest --test-dir build-dock -j 8
 mkdir -p /tmp/card && ./build-dock/nuno-rip --scratch 60 40 demo /tmp/card
 ```
+
+The tests copy the same discs tens of thousands of times and stop them at every step, so they take a minute or two.
 
 `nuno-rip` is the dock's own code with an imaginary drive, which can have scratches. It takes a folder of WAV files as the disc. To watch the player follow along, build the [player's simulator](../README.md#simulator-quick-start) and run both:
 

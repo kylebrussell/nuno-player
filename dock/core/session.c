@@ -240,6 +240,7 @@ static void copy_disc(DockSession *session, MmcDrive *drive, CardDrive *card) {
     session->stop = session->waiting = false;
     memset(&session->told, 0, sizeof(session->told));
     session->result = Ripper_Run(&session->ripper, &session->rip, &settings, session->seen, session->again);
+    session->again = session->again && !session->ripper.noted; /* it goes on from there, rather than starting over */
     bool saved = FatFiles_Unmount();
     session->card = NULL;
     if (session->result == RIP_DRIVE_GONE && host->player_here(host->context)) {
@@ -261,12 +262,13 @@ static void copy_disc(DockSession *session, MmcDrive *drive, CardDrive *card) {
         return;
     }
     bool good = session->result == RIP_DONE || session->result == RIP_ALREADY_THERE;
+    bool dirty = session->result == RIP_PARTLY || session->result == RIP_OLD_KEPT;
     CardDrive_Tell(card, &session->ripper.status);
-    if (session->stop || ((good || session->result == RIP_PARTLY) && settings.eject)) {
+    if (session->stop || ((good || dirty) && settings.eject)) {
         open_the_tray(session, drive);
     }
     set_mood(session, good ? MOOD_DONE : session->stop ? MOOD_RESTING : MOOD_FAILED, good ? 1000u : 0u);
-    session->partly = session->result == RIP_PARTLY;
+    session->partly = dirty;
 }
 
 static void check_disc(DockSession *session, MmcDrive *drive) {

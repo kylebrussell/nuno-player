@@ -10,8 +10,15 @@
  * is open for writing, and one more for reading. */
 
 typedef struct DockFile DockFile;
-typedef enum { FILES_UNKNOWN, FILES_SAME, FILES_DISTINCT } FileRelation;
+/* Only FILE_MISSING proves that something isn't there, as a card can fail to answer. */
 typedef enum { FILE_UNKNOWN, FILE_MISSING, FILE_PRESENT } FileStatus;
+typedef enum { FILES_UNKNOWN, FILES_SAME, FILES_DISTINCT } FileRelation;
+typedef enum {
+    MOVE_FAILED,
+    MOVE_DONE,             /* now or before */
+    MOVE_TAKEN,            /* something else has the new name, and both are as they were */
+    MOVE_GONE,             /* there is nothing under either name */
+} MoveResult;
 
 typedef struct {
     void *context;
@@ -23,19 +30,18 @@ typedef struct {
     uint64_t (*size)(DockFile *file);
     bool (*close)(DockFile *file);                /* false if something was not saved */
     DockFile *(*edit)(void *context, const char *path); /* an existing file, to change in place */
-    bool (*exists)(void *context, const char *path);
-    /* Only FILE_MISSING proves absence. Optional id follows a nonempty file through
-     * a rename on this volume. Zero for directories, empty files and failed lookups. */
-    FileStatus (*identify)(void *context, const char *path, uint64_t *id);
-    /* Empties an existing file without freeing its data, which another name may still need. */
-    bool (*detach)(void *context, const char *path);
-    bool (*make_folder)(void *context, const char *path); /* true if it is there afterwards */
-    bool (*rename)(void *context, const char *from, const char *to, bool replace);
-    /* Compare existing files, including FAT aliases. A failed lookup proves neither identity nor difference. */
+    FileStatus (*look)(void *context, const char *path); /* for a file or a folder */
+    /* The names in a folder, counted from 0. FILE_MISSING after the last one. */
+    FileStatus (*list)(void *context, const char *folder, unsigned index, char *name, size_t room);
+    /* Two files or two folders. Names can differ in case, or one can be left from an unfinished move. */
     FileRelation (*compare)(void *context, const char *a, const char *b);
+    bool (*make_folder)(void *context, const char *path); /* true if it is there afterwards */
+    /* A file or a folder with all that is in it. It never replaces anything. If the card is unplugged
+     * during a move, both names can lead to the same data: move it again before removing either. */
+    MoveResult (*move)(void *context, const char *from, const char *to);
     void (*remove)(void *context, const char *path);    /* a file, or an empty folder */
     void (*remove_folder)(void *context, const char *path); /* only an empty folder, never a file */
-    uint64_t (*free_bytes)(void *context);              /* the largest number if it cannot tell */
+    bool (*free_bytes)(void *context, uint64_t *bytes); /* a failed query is not a full card */
 } DockFiles;
 
 /* Makes every folder on the way to `path`, which itself is a file. */

@@ -38,6 +38,8 @@ typedef struct {
 
 /* `answer` is what READ TOC returns in format 0 with sector addresses. */
 bool Toc_Parse(Toc *toc, const uint8_t *answer, size_t size);
+/* The same from what a log has: `first`, `count` and `leadout`, and each track's `number`, `start` and `data`. */
+bool Toc_Measure(Toc *toc);
 void Toc_Identify(const Toc *toc, DiscIds *ids);
 
 void Sha1(const uint8_t *data, size_t size, uint8_t digest[20]);

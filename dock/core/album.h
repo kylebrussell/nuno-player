@@ -31,7 +31,8 @@ void Album_FromNothing(Album *album, const Toc *toc, const DiscIds *ids);
 /* Fills any gaps, so that every name has something in it. */
 void Album_Complete(Album *album, const Toc *toc);
 
-/* A folder for the album, such as "/Music/Artist/Album", safe on FAT and Windows.
+/* A folder for the disc, such as "/Music/Artist/Album", safe on FAT and Windows. In a set, the later
+ * ones are "Album (Disc 2)" and so on: the player goes by the tags and shows one album.
  * `copy` > 1 adds a number to keep two different discs apart. */
 void Album_Folder(const Album *album, unsigned copy, char out[PATH_ROOM]);
 /* "03 Title.flac", or "2-03 Title.flac" in a set. `index` counts from 0. */

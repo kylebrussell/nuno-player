@@ -91,14 +91,21 @@ static UpdateResult install(DockFile *file, const DockFiles *files, const Update
 }
 
 UpdateResult Update_Install(const DockFiles *files, const UpdateFlash *flash) {
-    DockFile *file = files->exists(files->context, UPDATE_PATH) ? files->open(files->context, UPDATE_PATH, false) : NULL;
-    if (!file) {
-        return UPDATE_NONE;
-    }
+    FileStatus status = files->look(files->context, UPDATE_PATH);
+    if (status != FILE_PRESENT) return status == FILE_MISSING ? UPDATE_NONE : UPDATE_FAILED;
+    DockFile *file = files->open(files->context, UPDATE_PATH, false);
+    if (!file) return UPDATE_FAILED;
     UpdateResult result = install(file, files, flash);
     (void)files->close(file);
     if (result == UPDATE_BAD_FILE) {
-        (void)files->rename(files->context, UPDATE_PATH, UPDATE_PATH ".bad", true);
+        /* After a cut the two names can still share the same clusters. Let move finish
+         * that rename before considering removal of a different, older bad image. */
+        MoveResult moved = files->move(files->context, UPDATE_PATH, UPDATE_PATH ".bad");
+        if (moved == MOVE_TAKEN) {
+            files->remove(files->context, UPDATE_PATH ".bad");
+            moved = files->move(files->context, UPDATE_PATH, UPDATE_PATH ".bad");
+        }
+        if (moved != MOVE_DONE) return UPDATE_FAILED;
     } else if (result != UPDATE_FAILED) {
         files->remove(files->context, UPDATE_PATH);
     }

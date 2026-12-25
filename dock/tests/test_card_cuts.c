@@ -1,5 +1,5 @@
-/* A copy to a real FAT32 or exFAT volume that is cut short. FAT replaces a file in several steps,
- * and the simulator's card, on which test_ripper cuts, does it in one. */
+/* A copy to a real FAT32 or exFAT volume that is cut short at any write. A file system changes a name
+ * in several steps, and the simulator's card, on which test_ripper cuts, does it in one. */
 #include "fat_files.h"
 #include "ripper.h"
 #include "sim_usb.h"
@@ -22,7 +22,11 @@
 #define READS 40u
 
 static const uint32_t START[] = { 0, 150, DISC }, OTHER[] = { 0, 130, DISC };
-static const char *const ONE[] = { "One", "Two" }, *const UNO[] = { "Uno", "Dos" }, *const ELSE[] = { "This", "That" };
+static const char *const ONE[] = { "One", "Two" }, *const ELSE[] = { "This", "That" };
+/* With names as long as these, a name takes up more than one sector of its folder. */
+static const char *const LONG[] = { "A Song With a Title So Long That Nobody Who Asks for It at a Concert Ever Got to the End of It Before the Next One",
+                                    "Another Song" };
+static const char LONG_ALBUM[] = "An Album With a Title So Long That the Sleeve Needed a Second Sleeve Around It Just to Have Room for the Whole of the Name";
 
 static uint8_t *s_pcm, *s_image, *s_before;
 static uint32_t *s_seen;
@@ -49,25 +53,12 @@ static bool report(void *context, const RipStatus *status) { (void)context, (voi
 
 static unsigned s_read_to_fail, s_fail_read; /* counted from when the card has been mounted; 0 = none */
 
-static bool (*s_rename)(void *context, const char *from, const char *to, bool replace);
-static bool cut_before_final_log(void *context, const char *from, const char *to, bool replace) {
-    if (s_ripper.status.stage == RIP_STAGE_FINISHING && !strcmp(from, LOG_FOLDER "/new.tmp")) {
-        s_player.gone = true;
-        return false;
-    }
-    return s_rename(context, from, to, replace);
-}
-
-static RipResult rip_until(bool again, bool cut_final_log) {
+static RipResult rip(bool again) {
     static CardDrive card;
     RipHost host = { .drive = &s_mmc, .now_ms = now_ms, .report = report };
     RipSettings settings;
     TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&card, &s_player.bot));
     TEST_ASSERT_TRUE(FatFiles_Mount(&card, &host.files));
-    if (cut_final_log) {
-        s_rename = host.files.rename;
-        host.files.rename = cut_before_final_log;
-    }
     RipSettings_Default(&settings);
     s_read_to_fail = s_fail_read;
     RipResult result = Ripper_Run(&s_ripper, &host, &settings, s_seen, again);
@@ -75,11 +66,9 @@ static RipResult rip_until(bool again, bool cut_final_log) {
     return result;
 }
 
-static RipResult rip(bool again) { return rip_until(again, false); }
-
 /* --- Where to cut ----------------------------------------------------- */
 
-/* Every write, and how many there were since the card last had to save everything. Renaming and
+/* Every write, and how many there were since the card last had to save everything. Moving and
  * removing do that every few writes, music does not. */
 typedef struct { uint32_t sectors; unsigned flushes; } Write;
 static Write s_write[20000];
@@ -141,55 +130,82 @@ static void damaged(const FLAC__StreamDecoder *d, FLAC__StreamDecoderErrorStatus
 }
 
 static uint8_t s_owned[CARD]; /* by cluster */
-static unsigned s_songs[SONGS], s_strange, s_albums, s_shared, s_freed;
+static unsigned s_songs[SONGS], s_strange, s_albums, s_hidden, s_shared, s_freed, s_lost, s_clusters;
 
-/* A file's space has to be marked as used, and nobody else may have it. */
-static void claim(FIL *file) {
-    const FATFS *fs = file->obj.fs;
-    DWORD cluster = file->obj.sclust;
-    for (FSIZE_t left = f_size(file), size = (FSIZE_t)fs->csize * 512u; left > 0u; left -= left < size ? left : size) {
-        const uint8_t *entry = s_image + fs->fatbase * 512u + cluster * 4u;
-        DWORD next = (DWORD)entry[0] | (DWORD)entry[1] << 8 | (DWORD)entry[2] << 16 | (DWORD)entry[3] << 24;
-        bool used = next != 0u;
-        if (fs->fs_type == FS_EXFAT) {
-            used = s_image[fs->bitbase * 512u + (cluster - 2u) / 8u] >> ((cluster - 2u) % 8u) & 1u;
-            if (file->obj.stat == 2u) next = cluster + 1u; /* all in a row, without a chain */
-        }
-        s_freed += !used;
+static uint32_t fat_entry(const FATFS *fs, DWORD cluster) {
+    const uint8_t *entry = s_image + fs->fatbase * 512u + cluster * 4u;
+    return (uint32_t)entry[0] | (uint32_t)entry[1] << 8 | (uint32_t)entry[2] << 16 | (uint32_t)entry[3] << 24;
+}
+
+static bool is_used(const FATFS *fs, DWORD cluster) {
+    if (fs->fs_type != FS_EXFAT) return fat_entry(fs, cluster) != 0u;
+    return s_image[fs->bitbase * 512u + (cluster - 2u) / 8u] >> ((cluster - 2u) % 8u) & 1u;
+}
+
+/* The space of a file or folder has to be marked as used, and nobody else may have it. */
+static void claim(const FFOBJID *obj, FSIZE_t bytes, bool to_the_end) {
+    const FATFS *fs = obj->fs;
+    const FSIZE_t size = (FSIZE_t)fs->csize * 512u;
+    DWORD cluster = obj->sclust;
+    for (FSIZE_t left = bytes; cluster && (to_the_end || left > 0u); left -= left < size ? left : size) {
+        s_clusters++;
         s_shared += s_owned[cluster]++ > 0u;
-        if (!used) return;
-        cluster = next & 0x0FFFFFFFu;
-        if (left > size && (cluster < 2u || cluster >= fs->n_fatent)) {
+        if (!is_used(fs, cluster)) {
             s_freed++;
+            return;
+        }
+        bool in_a_row = fs->fs_type == FS_EXFAT && obj->stat == 2u; /* without a chain */
+        cluster = in_a_row ? cluster + 1u : fat_entry(fs, cluster) & 0x0FFFFFFFu;
+        if (cluster < 2u || cluster >= fs->n_fatent) {
+            s_freed += !to_the_end && left > size;
             return;
         }
     }
 }
 
-static void look_into(char path[ROOM], const uint32_t *start) {
+static unsigned used_clusters(const FATFS *fs) {
+    unsigned used = 0;
+    for (DWORD cluster = 2; cluster < fs->n_fatent; cluster++) used += is_used(fs, cluster);
+    return used;
+}
+
+/* On FAT, a folder has the start of the one that it is in. A computer's disk check looks at that. */
+static bool knows_its_parent(const FFOBJID *obj, DWORD parent) {
+    const FATFS *fs = obj->fs;
+    const uint8_t *dots = s_image + (fs->database + (LBA_t)(obj->sclust - 2u) * fs->csize) * 512u + 32u;
+    return dots[0] == '.' && dots[1] == '.' && ((DWORD)dots[26] | (DWORD)dots[27] << 8 | (DWORD)dots[20] << 16 | (DWORD)dots[21] << 24) == parent;
+}
+
+static void look_into(char path[ROOM], DWORD parent) {
     DIR folder;
     FILINFO info;
     size_t length = strlen(path);
     unsigned songs = 0;
     TEST_ASSERT_EQUAL_MESSAGE(FR_OK, f_opendir(&folder, path), path);
+    const DWORD here = folder.obj.sclust;
+    s_lost += here && folder.obj.fs->fs_type != FS_EXFAT && !knows_its_parent(&folder.obj, parent);
+    if (!folder.obj.sclust) folder.obj.sclust = (DWORD)folder.obj.fs->dirbase; /* the root */
+    claim(&folder.obj, folder.obj.objsize, folder.obj.fs->fs_type != FS_EXFAT || !path[0]);
+    if (!path[0]) folder.obj.sclust = 0;
+    s_hidden += strncmp(path, COPY_FOLDER "/", sizeof(COPY_FOLDER)) == 0;
     while (f_readdir(&folder, &info) == FR_OK && info.fname[0]) {
         static Listener l;
         snprintf(path + length, ROOM - length, "/%s", info.fname);
         if (info.fattrib & AM_DIR) {
-            look_into(path, start);
+            look_into(path, here);
         } else {
             TEST_ASSERT_EQUAL_MESSAGE(FR_OK, f_open(&l.fil, path, FA_READ), path);
-            claim(&l.fil);
+            claim(&l.fil.obj, f_size(&l.fil), false);
             unsigned song = (unsigned)atoi(info.fname) - 1u;
-            if (strncmp(path, "/Music/Someone/Other", 20u) != 0 && strstr(info.fname, ".flac")) {
+            if (strncmp(path, "/Music/", 7u) == 0 && strncmp(path, "/Music/Someone/Other", 20u) != 0 && strstr(info.fname, ".flac")) {
                 TEST_ASSERT_LESS_THAN_MESSAGE(SONGS, song, path);
                 songs++;
-                l.at = 0u, l.want = s_pcm + start[song] * 2352u, l.same = true;
+                l.at = 0u, l.want = s_pcm + START[song] * 2352u, l.same = true;
                 FLAC__StreamDecoder *d = FLAC__stream_decoder_new();
                 FLAC__stream_decoder_init_stream(d, read_flac, NULL, NULL, NULL, NULL, heard, NULL, damaged, &l);
                 FLAC__stream_decoder_process_until_end_of_stream(d);
                 FLAC__stream_decoder_delete(d);
-                bool whole = l.same && l.at == (start[song + 1u] - start[song]) * 2352u;
+                bool whole = l.same && l.at == (START[song + 1u] - START[song]) * 2352u;
                 s_songs[song] += whole;
                 s_strange += !whole;
             }
@@ -201,25 +217,33 @@ static void look_into(char path[ROOM], const uint32_t *start) {
     s_albums += songs > 0u;
 }
 
-static void check_card(const char *when, unsigned albums) { /* each has every song once */
+static uint32_t s_wasted, s_system; /* bytes in clusters that belong to nothing: the most so far, and on an empty card */
+
+/* Each album has every song once. */
+static void check_card(const char *when, unsigned songs, unsigned albums) {
     static CardDrive card;
     DockFiles files;
+    FATFS *fs;
+    DWORD free_clusters;
     char path[ROOM] = "";
     memset(s_owned, 0, sizeof(s_owned));
     memset(s_songs, 0, sizeof(s_songs));
-    s_strange = s_albums = s_shared = s_freed = 0;
+    s_strange = s_albums = s_shared = s_freed = s_lost = s_hidden = s_clusters = 0;
     TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&card, &s_player.bot));
     TEST_ASSERT_TRUE(FatFiles_Mount(&card, &files));
-    look_into(path, START);
+    look_into(path, 0);
+    TEST_ASSERT_EQUAL(FR_OK, f_getfree("", &free_clusters, &fs));
+    uint32_t wasted = (used_clusters(fs) - s_clusters) * fs->csize * 512u - s_system;
     TEST_ASSERT_TRUE(FatFiles_Unmount());
     TEST_ASSERT_EQUAL_MESSAGE(0, s_strange, when);
     TEST_ASSERT_EQUAL_MESSAGE(0, s_freed, when);
     TEST_ASSERT_EQUAL_MESSAGE(0, s_shared, when);
-    for (unsigned i = 0; i < SONGS; i++) TEST_ASSERT_EQUAL_MESSAGE(albums, s_songs[i], when);
+    TEST_ASSERT_EQUAL_MESSAGE(0, s_lost, when);
+    for (unsigned i = 0; i < SONGS; i++) TEST_ASSERT_EQUAL_MESSAGE(songs >> i & 1u ? albums : 0u, s_songs[i], when);
     TEST_ASSERT_EQUAL_MESSAGE(albums, s_albums, when);
+    s_wasted = wasted > s_wasted ? wasted : s_wasted;
 }
 
-/* An album of ours that is all there, but not in the log, would stay without its names and covers. */
 static void check_log(const char *when) {
     static CardDrive card;
     static FIL file;
@@ -235,9 +259,10 @@ static void check_log(const char *when) {
     TEST_ASSERT_TRUE(FatFiles_Unmount());
     log[size] = '\0';
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(log, "\ncomplete\n"), when);
+    TEST_ASSERT_NULL_MESSAGE(strstr(log, "\nmissing"), when);
 }
 
-/* --- Tests ------------------------------------------------------------ */
+/* --- Situations -------------------------------------------------------- */
 
 static void plug_in(void) {
     SimUsb_Init(&s_cd), SimUsb_Init(&s_player);
@@ -248,90 +273,65 @@ static void plug_in(void) {
     CdDrive_Init(&s_mmc, &s_cd.bot);
 }
 
-static void start_with(bool album) {
+static void empty_card(void) {
     static uint8_t work[65536];
     static CardDrive card;
     MKFS_PARM how = { .fmt = s_type, .au_size = s_type == FM_FAT32 ? 512u : 0u };
-    put_in(START, "Test Disc", ONE);
     plug_in();
     memset(s_image, 0, CARD * 512u);
     TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&card, &s_player.bot));
     FatFiles_Use(&card);
     TEST_ASSERT_EQUAL(FR_OK, f_mkfs("", &how, work, sizeof(work)));
     TEST_ASSERT_TRUE(FatFiles_Unmount());
-    if (album) TEST_ASSERT_EQUAL(RIP_DONE, rip(false));
-    memcpy(s_before, s_image, CARD * 512u);
+    s_wasted = s_system = 0;
+    check_card("empty card", 0, 0);
+    s_system = s_wasted, s_wasted = 0;
 }
-
-typedef enum {
-    FINE, SCRATCHED, OTHER_DISC_FIRST, ONLY_A_HICCUP, KEEPS_A_SONG,
-    UNREADABLE_FOR_A_MOMENT, THEIRS_COPIED_OVER, THEIRS_SAME_TITLES
-} Then;
 
 static void scratch(uint32_t sectors) {
     s_drive.scratches = 1;
     s_drive.scratch[0] = (Scratch){ .first = 0, .count = sectors, .unreadable = true };
 }
 
-/* What the cut left under a temporary name, other than an empty file. */
-static void look_for_leftovers(bool *has_song, bool *has_log) {
-    static CardDrive card;
-    DockFiles files;
-    FILINFO song = {0}, log = {0};
-    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&card, &s_player.bot));
-    TEST_ASSERT_TRUE(FatFiles_Mount(&card, &files));
-    *has_song = f_stat("/.nuno/rips/copying.tmp", &song) == FR_OK && song.fsize;
-    *has_log = f_stat("/.nuno/rips/new.tmp", &log) == FR_OK && log.fsize;
-    TEST_ASSERT_TRUE(FatFiles_Unmount());
+typedef enum { FIRST_COPY, SAME_NAMES, NEW_NAMES, LATE_SONG, WAITED } Situation;
+static Situation s_situation;
+
+static void disc_goes_in(void) {
+    bool other_names = s_situation == NEW_NAMES;
+    put_in(START, other_names ? LONG_ALBUM : "Test Disc", other_names ? LONG : ONE);
 }
 
-/* The same album from another player, where its owner changed the names of the songs. */
-static const char *const THEIRS[] = { "/Music/Someone/Test Disc/01 One.flac", "/Music/Someone/Test Disc/02 Two.flac" };
-static uint8_t s_theirs[SONGS][1u << 20];
-static UINT s_theirs_size[SONGS];
-
-static void with_their_songs(void (*what)(FIL *file, unsigned song), BYTE mode, unsigned songs) {
-    static CardDrive card;
-    static FIL file;
-    DockFiles files;
-    TEST_ASSERT_EQUAL(CARD_READY, CardDrive_Open(&card, &s_player.bot));
-    TEST_ASSERT_TRUE(FatFiles_Mount(&card, &files));
-    if (mode & FA_WRITE) TEST_ASSERT_TRUE(Files_MakeWayFor(&files, THEIRS[0]));
-    for (unsigned i = 0; i < songs; i++) {
-        TEST_ASSERT_EQUAL(FR_OK, f_open(&file, THEIRS[i], mode));
-        what(&file, i);
-        TEST_ASSERT_EQUAL(FR_OK, f_close(&file));
+/* What was there before the copy that gets cut. True if the button is held for that one. */
+static bool prepare(Situation situation) {
+    empty_card();
+    s_situation = situation;
+    if (situation != FIRST_COPY) {
+        put_in(START, "Test Disc", ONE);
+        if (situation == LATE_SONG) scratch(START[1]);
+        TEST_ASSERT_EQUAL(situation == LATE_SONG ? RIP_PARTLY : RIP_DONE, rip(false));
     }
-    TEST_ASSERT_TRUE(FatFiles_Unmount());
+    if (situation == WAITED) {
+        scratch(START[1]);
+        TEST_ASSERT_EQUAL(RIP_OLD_KEPT, rip(true));
+    }
+    TEST_ASSERT_EQUAL_MEMORY(s_before + USED * 512u, s_image + USED * 512u, (CARD - USED) * 512u);
+    memcpy(s_before, s_image, USED * 512u);
+    return situation == SAME_NAMES || situation == NEW_NAMES;
 }
 
-static void take(FIL *file, unsigned song) {
-    TEST_ASSERT_EQUAL(FR_OK, f_read(file, s_theirs[song], sizeof(s_theirs[song]), &s_theirs_size[song]));
-    TEST_ASSERT_LESS_THAN(sizeof(s_theirs[song]), s_theirs_size[song]);
+typedef enum { FINE, SCRATCHED, OTHER_DISC_FIRST, ONLY_A_HICCUP, CARD_ERRORS, CUT_AGAIN } Then;
+
+static void finish_and_check(const char *when, Then then) {
+    disc_goes_in();
+    RipResult result = rip(false);
+    TEST_ASSERT_TRUE_MESSAGE(result == RIP_DONE || result == RIP_ALREADY_THERE, when);
+    check_card(when, 3, 1);
+    TEST_ASSERT_EQUAL_MESSAGE(0, s_hidden, when);
+    check_log(when);
+    if (then == FINE) TEST_ASSERT_EQUAL_MESSAGE(RIP_ALREADY_THERE, rip(false), when);
 }
 
-static void take_and_retitle(FIL *file, unsigned song) {
-    take(file, song);
-    uint8_t *title = s_theirs[song];
-    while (memcmp(title, "TITLE=", 6u) != 0) TEST_ASSERT_LESS_THAN(s_theirs[song] + 16384u, ++title);
-    title[6] = 'X';
-}
-
-static void put(FIL *file, unsigned song) {
-    UINT put = 0;
-    TEST_ASSERT_EQUAL(FR_OK, f_write(file, s_theirs[song], s_theirs_size[song], &put));
-    TEST_ASSERT_EQUAL(s_theirs_size[song], put);
-}
-
-static void compare(FIL *file, unsigned song) {
-    static uint8_t now[sizeof(s_theirs[0])];
-    UINT size = 0;
-    TEST_ASSERT_EQUAL(FR_OK, f_read(file, now, sizeof(now), &size));
-    TEST_ASSERT_EQUAL(s_theirs_size[song], size);
-    TEST_ASSERT_EQUAL_MEMORY(s_theirs[song], now, size);
-}
-
-/* The next copy starts by putting the card in order. One read fails in that, a different one each time. */
+/* What the cut left gets put in order by the next copy. One read fails in that, a different one each time. */
 static unsigned fail_every_read(const char *when) {
     static uint8_t cut[USED * 512u];
     unsigned tries = 0;
@@ -345,159 +345,123 @@ static unsigned fail_every_read(const char *when) {
         s_fail_read = s_read_to_fail = 0;
         s_player.fail_reads = 0;
         snprintf(which, sizeof(which), "%s, read %u", when, n);
-        TEST_ASSERT_NOT_EQUAL_MESSAGE(RIP_CARD_FAILED, rip(false), which);
-        check_card(which, 1);
+        finish_and_check(which, CARD_ERRORS);
         if (all) break;
     }
     return tries;
 }
 
-/* Copies, is cut short, and copies again, once for every write that matters. */
-static void cut_everywhere(bool forced, const char *album, const char *const *titles, Then then) {
-    unsigned cuts = 0, tries = 0, beside_theirs = 0;
-    bool keeps = then == KEEPS_A_SONG, hiccup = then == ONLY_A_HICCUP;
-    bool copied = then == THEIRS_COPIED_OVER || then == THEIRS_SAME_TITLES;
-    if (copied) {
-        start_with(true);
-        with_their_songs(then == THEIRS_COPIED_OVER ? take_and_retitle : take, FA_READ, SONGS);
+/* And the next copy is cut short as well, at each of its writes until it reads the disc again. */
+static unsigned cut_again(const char *when) {
+    static uint8_t cut[USED * 512u];
+    unsigned tries = 0;
+    memcpy(cut, s_image, sizeof(cut));
+    for (uint32_t n = 1; n <= 60u; n++, tries++) {
+        char which[120];
+        memcpy(s_image, cut, sizeof(cut));
+        plug_in();
+        disc_goes_in();
+        s_player.gone_after_writes = n;
+        (void)rip(false);
+        if (!s_player.gone) break;
+        SimUsb_PlugIn(&s_player);
+        s_player.gone_after_writes = 0;
+        snprintf(which, sizeof(which), "%s, then %u", when, (unsigned)n);
+        finish_and_check(which, CUT_AGAIN);
     }
-    start_with(forced);
-    put_in(START, album, titles);
-    if (keeps) scratch(START[1]);
+    return tries;
+}
+
+static unsigned s_share, s_shares = 1u; /* of the cuts */
+
+/* Copies, is cut short, and copies again, once for every write that matters. */
+static void cut_everywhere(Situation situation, Then then) {
+    unsigned cuts = 0, tries = 0, worthy = 0;
+    bool held = prepare(situation);
+    disc_goes_in();
     plug_in();
     s_writes = 0;
     s_listing = true;
-    TEST_ASSERT_EQUAL(keeps ? RIP_PARTLY : RIP_DONE, rip(forced));
+    TEST_ASSERT_EQUAL(RIP_DONE, rip(held));
     s_listing = false;
+    check_card("without a cut", 3, 1);
+    TEST_ASSERT_EQUAL(0, s_wasted);
     for (unsigned at = 0; at < s_writes; at++) {
         char when[80];
-        if (!worth_a_cut(at)) continue;
+        if (!worth_a_cut(at) || worthy++ % s_shares != s_share) continue;
         memcpy(s_image, s_before, USED * 512u);
-        put_in(START, album, titles);
-        if (keeps) scratch(START[1]);
+        disc_goes_in();
         plug_in();
         snprintf(when, sizeof(when), "write %u of %u", at + 1u, s_writes);
-        if (hiccup) {
+        if (then == ONLY_A_HICCUP) {
             s_trouble_at = s_write[at].sectors;
         } else {
             s_player.gone_after_writes = s_write[at].sectors;
         }
-        RipResult result = rip(forced);
-        if (hiccup) {
+        (void)rip(held);
+        if (then == ONLY_A_HICCUP) {
             s_trouble_at = 0;
             s_player.fail_writes = 0;
         } else {
             TEST_ASSERT_TRUE_MESSAGE(s_player.gone, when);
             SimUsb_PlugIn(&s_player);
+            s_player.gone_after_writes = 0;
         }
+        cuts++;
         if (then == OTHER_DISC_FIRST) {
             put_in(OTHER, "Other", ELSE);
             TEST_ASSERT_EQUAL_MESSAGE(RIP_DONE, rip(false), when);
         }
-        put_in(START, album, titles);
-        if (keeps) scratch(START[1]);
-        else if (then == SCRATCHED || then == OTHER_DISC_FIRST) scratch(DISC);
-        if (then == UNREADABLE_FOR_A_MOMENT) {
-            bool has_song, has_log;
-            look_for_leftovers(&has_song, &has_log);
-            if (has_song) scratch(DISC); /* so that a song that gets lost stays lost */
-            if (has_song || has_log) tries += fail_every_read(when); /* without its log, the album is copied twice */
-            continue;
+        if (then == SCRATCHED) { /* so whatever has got lost stays lost */
+            disc_goes_in();
+            scratch(DISC);
+            RipResult result = rip(false);
+            TEST_ASSERT_TRUE_MESSAGE(result != RIP_CARD_FAILED && result != RIP_CARD_FULL, when);
+            if (situation != FIRST_COPY) {
+                bool late = situation == LATE_SONG && result != RIP_DONE && result != RIP_ALREADY_THERE;
+                check_card(when, late ? 2u : 3u, 1);
+            }
         }
-        if (copied) with_their_songs(put, FA_WRITE | FA_CREATE_ALWAYS, SONGS);
-        RipResult next = rip(false);
-        TEST_ASSERT_NOT_EQUAL_MESSAGE(RIP_CARD_FAILED, next, when);
-        if (copied) { /* that is all we need, unless somebody insists */
-            if (then == THEIRS_COPIED_OVER) TEST_ASSERT_EQUAL_MESSAGE(RIP_ALREADY_THERE, next, when);
-            bool has_song, has_log;
-            look_for_leftovers(&has_song, &has_log);
-            TEST_ASSERT_FALSE_MESSAGE(has_song || has_log, when);
-            check_card(when, 1);
-            with_their_songs(compare, FA_READ, SONGS); /* before the forced copy */
-            next = rip(true);
-            TEST_ASSERT_EQUAL_MESSAGE(RIP_DONE, next, when);
-        }
-        unsigned albums = 1;
-        if (copied && strcmp(s_ripper.folder, "/Music/Someone/Test Disc") != 0) {
-            with_their_songs(compare, FA_READ, SONGS);
-            beside_theirs++;
-            albums = 2;
-        }
-        if (then == FINE || (then == ONLY_A_HICCUP && result == RIP_CARD_FAILED)) {
-            TEST_ASSERT_TRUE_MESSAGE(next == RIP_DONE || next == RIP_ALREADY_THERE, when);
-            check_log(when);
-        }
-        check_card(when, albums);
-        cuts++;
+        if (then == CARD_ERRORS) tries += fail_every_read(when);
+        else if (then == CUT_AGAIN) tries += cut_again(when);
+        else finish_and_check(when, then);
     }
-    printf("%u cuts, %u writes, %u failed reads\n", cuts, s_writes, tries);
-    TEST_ASSERT_GREATER_THAN(50, cuts + tries);
-    if (copied) TEST_ASSERT_GREATER_THAN(cuts / 2u, beside_theirs); /* else we had it all already */
+    printf("%u cuts, %u writes, %u more failures, at most %u bytes wasted\n", cuts, s_writes, tries, (unsigned)s_wasted);
+    TEST_ASSERT_GREATER_THAN(50, worthy);
+    /* What was being written or removed is marked as used and has no name any more. That is one
+     * song for each cut, and a computer's disk check gives it back. */
+    TEST_ASSERT_LESS_OR_EQUAL((then == CUT_AGAIN ? 2u : 1u) * (START[1] - START[0]) * 2352u, s_wasted);
     TEST_ASSERT_EQUAL_MEMORY(s_before + USED * 512u, s_image + USED * 512u, (CARD - USED) * 512u);
 }
 
-static void test_a_first_copy(void) { cut_everywhere(false, "Test Disc", ONE, FINE); }
-/* With names as long as these, the album's gain would begin in one sector of a song and end in the next
- * if it came after them. A cut between the two would leave half of each value. */
-static void test_long_names(void) {
-    static const char title[] = "A Song With a Title So Long That Nobody Who Asks for It at a Concert Ever Got to the End of It Before the Next %s";
-    static const char album[] = "An Album With a Title So Long That the Sleeve Needed a Second Sleeve Around It Just to Have Room for the Whole of the Name";
-    static char one[128], two[128];
-    snprintf(one, sizeof(one), title, "1"), snprintf(two, sizeof(two), title, "2");
-    cut_everywhere(false, album, (const char *const[]){ one, two }, FINE);
-}
-static void test_a_forced_copy_with_new_names(void) { cut_everywhere(true, "New Disc", UNO, FINE); }
-/* The old songs are the only others there are, so none may go before its successor is safe. */
-static void test_a_forced_copy_of_a_disc_that_is_then_scratched(void) { cut_everywhere(true, "Test Disc", ONE, SCRATCHED); }
-static void test_another_disc_goes_in_first(void) { cut_everywhere(true, "Test Disc", ONE, OTHER_DISC_FIRST); }
-static void test_a_card_that_refuses_a_few_writes(void) { cut_everywhere(true, "Test Disc", ONE, ONLY_A_HICCUP); }
+static Then s_then;
+static void test_a_first_copy(void) { cut_everywhere(FIRST_COPY, s_then); }
+static void test_a_fresh_copy(void) { cut_everywhere(SAME_NAMES, s_then); }
+static void test_a_fresh_copy_with_long_names(void) { cut_everywhere(NEW_NAMES, s_then); }
+static void test_a_late_song(void) { cut_everywhere(LATE_SONG, s_then); }
+static void test_a_fresh_copy_that_waited_for_a_song(void) { cut_everywhere(WAITED, s_then); }
 
-static void test_a_kept_song_moves_to_the_new_album(void) { cut_everywhere(true, "New Disc", UNO, KEEPS_A_SONG); }
-static void test_the_card_fails_while_it_is_put_in_order(void) {
-    cut_everywhere(true, "Test Disc", ONE, UNREADABLE_FOR_A_MOMENT);
-}
-
-static void test_the_album_is_copied_over_from_another_player(void) { cut_everywhere(false, "Test Disc", ONE, THEIRS_COPIED_OVER); }
-
-/* With unchanged titles, the only visible difference can be the album gain. */
-static void test_another_players_copy_with_the_same_titles(void) { cut_everywhere(false, "Test Disc", ONE, THEIRS_SAME_TITLES); }
-
-/* The last checkpoint has a missing song and no pending install. Supply only that song. */
-static void test_one_song_added_before_the_final_log(void) {
-    start_with(true);
-    with_their_songs(take_and_retitle, FA_READ, 1);
-    start_with(false);
-    scratch(START[1]);
-    TEST_ASSERT_EQUAL(RIP_CARD_FAILED, rip_until(false, true));
-    TEST_ASSERT_TRUE(s_player.gone);
-    SimUsb_PlugIn(&s_player);
-    s_drive.scratches = 0;
-    with_their_songs(put, FA_WRITE | FA_CREATE_NEW, 1);
-    uint32_t read = s_drive.sectors_read;
-    TEST_ASSERT_EQUAL(RIP_ALREADY_THERE, rip(false));
-    TEST_ASSERT_EQUAL(read, s_drive.sectors_read);
-    with_their_songs(compare, FA_READ, 1);
-    check_card("missing song added before final log", 1);
-}
-
+/* In parts, so that they can run side by side: test_card_cuts fat32|exfat situation then [share/shares].
+ * The share is of the cuts: 0/8 is the first of eight. Without it, all of them. */
 int main(int count, char **arguments) {
+    static const char *const then[] = { "fine", "scratched", "other_disc", "hiccup", "card_errors", "cut_again" };
     setvbuf(stdout, NULL, _IONBF, 0);
-    s_type = count > 1 && strcmp(arguments[1], "exfat") == 0 ? FM_EXFAT : FM_FAT32;
+    if (count < 4 || count > 5) return 2;
+    if (count == 5 && (sscanf(arguments[4], "%u/%u", &s_share, &s_shares) != 2 || s_share >= s_shares)) return 2;
+    s_type = strcmp(arguments[1], "exfat") == 0 ? FM_EXFAT : FM_FAT32;
+    while (strcmp(then[s_then], arguments[3]) != 0) {
+        if (++s_then > CUT_AGAIN) return 2;
+    }
     s_pcm = make_pcm(DISC);
-    s_image = malloc(CARD * 512u);
-    s_before = malloc(CARD * 512u);
+    s_image = calloc(CARD, 512u);
+    s_before = calloc(CARD, 512u);
     s_seen = malloc(READER_WINDOW * 4u);
     UNITY_BEGIN();
-    RUN_TEST(test_a_first_copy);
-    RUN_TEST(test_long_names);
-    RUN_TEST(test_a_forced_copy_with_new_names);
-    RUN_TEST(test_a_forced_copy_of_a_disc_that_is_then_scratched);
-    RUN_TEST(test_another_disc_goes_in_first);
-    RUN_TEST(test_a_card_that_refuses_a_few_writes);
-    RUN_TEST(test_a_kept_song_moves_to_the_new_album);
-    RUN_TEST(test_the_card_fails_while_it_is_put_in_order);
-    RUN_TEST(test_the_album_is_copied_over_from_another_player);
-    RUN_TEST(test_another_players_copy_with_the_same_titles);
-    RUN_TEST(test_one_song_added_before_the_final_log);
-    return UNITY_END();
+    if (strcmp(arguments[2], "first") == 0) RUN_TEST(test_a_first_copy);
+    if (strcmp(arguments[2], "same") == 0) RUN_TEST(test_a_fresh_copy);
+    if (strcmp(arguments[2], "long") == 0) RUN_TEST(test_a_fresh_copy_with_long_names);
+    if (strcmp(arguments[2], "late") == 0) RUN_TEST(test_a_late_song);
+    if (strcmp(arguments[2], "waited") == 0) RUN_TEST(test_a_fresh_copy_that_waited_for_a_song);
+    int failed = UNITY_END();
+    return Unity.NumberOfTests == 1u ? failed : 2;
 }
